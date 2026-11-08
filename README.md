@@ -48,7 +48,7 @@ Application bytes are split into fixed-size **symbols**. Each block is `k` sourc
 symbols plus `r` repair symbols computed with a systematic Reed–Solomon erasure
 code over GF(2⁸); **any `k` of the `k + r` packets rebuild the block**, so up to
 `r` lost or corrupted packets per block can be tolerated. Every packet is sealed with
-(https://en.wikipedia.org/wiki/ChaCha20-Poly1305)[ChaCha20-Poly1305] Authenticated
+[ChaCha20-Poly1305](https://en.wikipedia.org/wiki/ChaCha20-Poly1305) Authenticated
 Encryption with Associated Data (AEAD) scheme.
 
 A **pacer** emits exactly one packet every `interval` seconds whether or not there
