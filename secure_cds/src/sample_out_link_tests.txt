@@ -1,0 +1,84 @@
+# python3 link_tests.py
+host: 128 CPU core(s) visible
+
+=== THREAT SUITE — classical mode ===
+  PASS Reading the traffic                        no plaintext on the wire; ciphertext entropy 7.99 bits/byte; forward delivered intact
+  PASS Watching packet size and volume            every forward packet 1024 B, every backward 512 B; idle link emits the same packet count as a busy one
+  PASS Injecting random packets                   379 random forgeries: none accepted (accepted count equals an attack-free control run); data intact
+  PASS Forging with a genuine header              1200 forgeries carrying the real session id, a plausible counter and the current generation: none accepted
+  PASS Corrupting packets                         92 single-bit corruptions (8 %), none accepted (a corrupted symbol would garble the decode); data intact, no block lost
+  PASS Dropping packets                           12 % random loss (155 pkts): intact. Bursts of 9 > r=6: 14 blocks reported lost, no corrupted bytes delivered
+  PASS Replaying packets                          every packet sent twice and 40 old packets replayed: delivered exactly once, replays ignored
+  PASS Reordering packets                         24-deep random reordering: data intact
+  PASS Spoofing far-future counters               500 spoofs rejected by the rate-plausibility check in 20.5 µs each, no cryptography
+  PASS Flooding with unknown generations          500 packets claiming unestablished generations: 29.0 µs each, no key exchange triggered
+  PASS Recording now, decrypting later            5 generation-0 packets recorded; after 6 generations the live state has deleted generation 0 and cannot decrypt them
+  PASS Breaking into a peer                       state copied at generation 1; link now at 6, whose keys the copy never held
+  PASS Stealing the pre-shared key (decrypt)      with the pre-shared key alone, neither bootstrap nor established packets can be read
+  PASS Stealing the pre-shared key (impersonate)  spoofed restart without the identity key rejected; restart by the identity holder accepted
+  PASS Peer restart                               External restarted with a new session: re-bootstrapped, re-established the ratchet, data intact
+  GAP  Stolen identity key + pre-shared key       a thief holding BOTH the enclave's identity key and the pre-shared key can start a session (known limit; fix: hardware-held identity keys, or signatures)
+  PASS Hiding which packets carry keys            cleartext generation field spread over 1000 values (most common 0.1 % of packets); key-frame and generation markers are inside the encryption, so key packets cannot be singled out
+  PASS Stall alarm on targeted key-frame loss     after key frames were dropped the receiver raised a stall alarm (alarms: 3, last gen 5), rather than silently widening the window
+  PASS Time-based loss detection                  half-delivered block 11 kept waiting until its deadline, then was given up on schedule after the sender went silent (1 blocks timed out); delivery does not wait indefinitely
+  PASS Delaying the stream                        every block held back to arrive 3x slower than scheduled: data intact, 0 blocks lost, delay alarm raised 160 times (worst 182 ms behind)
+  GAP  Quantum adversary + leaked pre-shared key  with every X25519 key solvable, a classical-mode packet decrypts (expected: needs the quantum-safe mode)
+  PASS Send rate independent of data              idle 2400 packets vs busy 2399 in 1.2s (ratio 1.000)
+  PASS Live attack, both directions               drop 222, corrupt 101, forged 393, far-future 392; lost blocks fwd 0 bwd 0; generations fwd 11 bwd 12; pacer slips fwd 96.5 %
+  -> 23 scenarios, 0 unexpected failures
+
+=== THREAT SUITE — pq mode ===
+  PASS Reading the traffic                        no plaintext on the wire; ciphertext entropy 7.99 bits/byte; forward delivered intact
+  PASS Watching packet size and volume            every forward packet 1024 B, every backward 512 B; idle link emits the same packet count as a busy one
+  PASS Injecting random packets                   379 random forgeries: none accepted (accepted count equals an attack-free control run); data intact
+  PASS Forging with a genuine header              1200 forgeries carrying the real session id, a plausible counter and the current generation: none accepted
+  PASS Corrupting packets                         92 single-bit corruptions (8 %), none accepted (a corrupted symbol would garble the decode); data intact, no block lost
+  PASS Dropping packets                           12 % random loss (155 pkts): intact. Bursts of 9 > r=6: 14 blocks reported lost, no corrupted bytes delivered
+  PASS Replaying packets                          every packet sent twice and 40 old packets replayed: delivered exactly once, replays ignored
+  PASS Reordering packets                         24-deep random reordering: data intact
+  PASS Spoofing far-future counters               500 spoofs rejected by the rate-plausibility check in 19.2 µs each, no cryptography
+  PASS Flooding with unknown generations          500 packets claiming unestablished generations: 24.9 µs each, no key exchange triggered
+  PASS Recording now, decrypting later            5 generation-0 packets recorded; after 6 generations the live state has deleted generation 0 and cannot decrypt them
+  PASS Breaking into a peer                       state copied at generation 1; link now at 6, whose keys the copy never held
+  PASS Stealing the pre-shared key (decrypt)      with the pre-shared key alone, neither bootstrap nor established packets can be read
+  PASS Stealing the pre-shared key (impersonate)  spoofed restart without the identity key rejected; restart by the identity holder accepted
+  PASS Peer restart                               External restarted with a new session: re-bootstrapped, re-established the ratchet, data intact
+  GAP  Stolen identity key + pre-shared key       a thief holding BOTH the enclave's identity key and the pre-shared key can start a session (known limit; fix: hardware-held identity keys, or signatures)
+  PASS Hiding which packets carry keys            cleartext generation field spread over 1000 values (most common 0.1 % of packets); key-frame and generation markers are inside the encryption, so key packets cannot be singled out
+  PASS Stall alarm on targeted key-frame loss     after key frames were dropped the receiver raised a stall alarm (alarms: 3, last gen 5), rather than silently widening the window
+  PASS Time-based loss detection                  half-delivered block 11 kept waiting until its deadline, then was given up on schedule after the sender went silent (1 blocks timed out); delivery does not wait indefinitely
+  PASS Delaying the stream                        every block held back to arrive 3x slower than scheduled: data intact, 0 blocks lost, delay alarm raised 160 times (worst 183 ms behind)
+  PASS Quantum adversary + leaked pre-shared key  every X25519 secret handed to the attacker; packet keys still need the lattice secrets: undecryptable
+  PASS Send rate independent of data              idle 2399 packets vs busy 2400 in 1.2s (ratio 1.000)
+  PASS Live attack, both directions               drop 239, corrupt 109, forged 397, far-future 396; lost blocks fwd 0 bwd 0; generations fwd 13 bwd 13; pacer slips fwd 95.9 %
+  -> 23 scenarios, 0 unexpected failures
+
+=== PIPELINE MICRO-BENCHMARKS — classical mode ===
+  forward  1024 B: send   62.7 µs/pkt  recv   43.2 µs/pkt  recv@10%loss   65.8 µs/pkt  -> one-core ceiling ≈ 15,200 pkt/s = 125 Mbit/s
+  backward  256 B: send   54.1 µs/pkt  recv   40.7 µs/pkt  recv@10%loss   52.1 µs/pkt  -> one-core ceiling ≈ 18,477 pkt/s = 38 Mbit/s
+  key exchange: 286 µs per generation (both peers, incl. secret derivation); wire per generation per direction ≈ 32 B (advert 32 + response 0; first response of a session 0 B)
+
+=== LIVE THROUGHPUT SWEEP — classical mode  (both peers on this host; backward fixed at 256 B @ 500/s) ===
+   fwd target  achieved  slips      goodput  lost not-ready  bwd goodput bwd lost  verdict
+       1000/s     996/s   0.9%     5.50 Mb/s     0         0    0.534 Mb/s        0  sustained
+       2000/s   1,657/s  98.8%     9.21 Mb/s     0         0    0.533 Mb/s        0  NOT sustained
+       4000/s   1,613/s  99.9%     8.98 Mb/s     0         0    0.533 Mb/s        0  NOT sustained
+       6000/s   2,793/s 100.0%    15.58 Mb/s     0         0    0.516 Mb/s        0  NOT sustained
+  -> highest sustained forward rate here: 1,000 pkt/s of 1024 B ≈ 8 Mbit/s wire, 5.5 Mbit/s goodput, with the backward direction intact
+
+=== PIPELINE MICRO-BENCHMARKS — pq mode ===
+  forward  1024 B: send   63.6 µs/pkt  recv   44.6 µs/pkt  recv@10%loss   70.4 µs/pkt  -> one-core ceiling ≈ 14,197 pkt/s = 116 Mbit/s
+  backward  256 B: send   54.2 µs/pkt  recv   40.9 µs/pkt  recv@10%loss   54.0 µs/pkt  -> one-core ceiling ≈ 18,459 pkt/s = 38 Mbit/s
+  key exchange: 800 µs per generation (both peers, incl. secret derivation); wire per generation per direction ≈ 3393 B (advert 1216 + response 2177; first response of a session 2177 B)
+  lattice backend: pqcrypto (C)
+
+=== LIVE THROUGHPUT SWEEP — pq mode  (both peers on this host; backward fixed at 256 B @ 500/s) ===
+   fwd target  achieved  slips      goodput  lost not-ready  bwd goodput bwd lost  verdict
+       1000/s     995/s   1.5%     5.17 Mb/s     0         0    0.281 Mb/s        0  sustained
+       2000/s   1,235/s  97.7%     6.55 Mb/s     0         0    0.292 Mb/s        0  NOT sustained
+       4000/s   2,757/s 100.0%    14.62 Mb/s     0         0    0.301 Mb/s        0  NOT sustained
+       6000/s   1,792/s  99.9%     9.53 Mb/s     0         0    0.301 Mb/s        0  NOT sustained
+       -> highest sustained forward rate here: 1,000 pkt/s of 1024 B ≈ 8 Mbit/s wire, 5.2 Mbit/s goodput, with the backward direction intact
+
+
+ 

@@ -45,8 +45,10 @@ class Sim:
 
     def __init__(self, mode, seed=1, fwd_kw=None, bwd_kw=None):
         self.got_e, self.got_x = bytearray(), bytearray()
-        fwd = L.forward_config(era_blocks=8, key_switch_blocks=4, key_repeat_blocks=3, future_margin_s=1e9, **(fwd_kw or {}))
-        bwd = L.backward_config(packet_size=512, era_blocks=6, key_switch_blocks=3, key_repeat_blocks=3, future_margin_s=1e9, **(bwd_kw or {}))
+        fwd = L.forward_config(era_blocks=8, key_switch_blocks=4, key_repeat_blocks=3, future_margin_s=1e9,
+                               loss_timeout_blocks=1e9, **(fwd_kw or {}))
+        bwd = L.backward_config(packet_size=512, era_blocks=6, key_switch_blocks=3, key_repeat_blocks=3,
+                                future_margin_s=1e9, loss_timeout_blocks=1e9, **(bwd_kw or {}))
         self.enclave, self.external, self.psk = L.make_link(mode, fwd, bwd, on_enclave_data=self.got_e.extend,
                                                               on_external_data=self.got_x.extend)
         self.rng = random.Random(seed)
@@ -365,62 +367,109 @@ def scenario_results(mode):
         f"key-frame and generation markers are inside the encryption, so key packets cannot be singled out")
 
     # 17c. Targeted key-frame loss raises a stall alarm (live, wall-clock) -------------
+    # Dropping a single key packet does nothing: error-correction coding rebuilds it from the rest
+    # of its block.  So the attacker here is given the strongest position -- it knows which packets
+    # carry keys (the test plays an oracle; the wire alone does not reveal this) and destroys every
+    # block that carries one.  The ratchet must then genuinely stop, and the receiver must say so.
+    # A control run with no attack must raise NO stall alarm, so the scenario cannot pass on a
+    # receiver that alarms regardless.
     import threading as _th, time as _tt
-    got = bytearray()
-    fwd = L.forward_config(interval=0.0008, era_blocks=10, key_switch_blocks=5, key_repeat_blocks=3,
-                           stall_generations=2, future_margin_s=0.2)
-    bwd = L.backward_config(interval=0.003, era_blocks=6, key_switch_blocks=3, key_repeat_blocks=2,
-                            stall_generations=2, future_margin_s=0.2)
-    enc, ext, _ = L.make_link(mode, fwd, bwd, on_enclave_data=got.extend)
-    alarms = []
-    enc.on_alarm = lambda kind, detail: alarms.append((kind, detail))
-    stop = _th.Event()
-    drop_after = {"on": False}
-    def killkeys(p):
-        g = L._unmask_gen(ext.session_root, L.HDR.unpack(p[:L.HDR.size])[2], L.HDR.unpack(p[:L.HDR.size])[3])
-        if enc.rx["max_used_gen"] >= 1:
-            drop_after["on"] = True
-        if drop_after["on"] and g == L.GEN_BEACON:
-            return None                                  # starve pq key material
-        v, sid, c, wg = L.HDR.unpack(p[:L.HDR.size])
-        blk = c // ext.scfg.m
-        if drop_after["on"] and blk % ext.scfg.key_repeat_blocks == 0 and c % ext.scfg.m == 0:
-            return None                                  # starve advert/response frames
-        return p
-    enc.start(stop, recv_hook=killkeys); ext.start(stop)
-    ext.feed(os.urandom(200_000))
-    # drive the receiver's clock so the stall alarm can fire even if packets keep coming
-    for _ in range(25):
-        _tt.sleep(0.05); enc.tick()
-    stop.set(); enc.join(); ext.join()
-    stall_seen = enc.rx["gen_stall_alarms"] >= 1 or any(k == "stall" for k, _ in alarms)
-    rec("Stall alarm on targeted key-frame loss", "PASS" if stall_seen else "FAIL",
-        f"after key frames were dropped the receiver raised a stall alarm "
-        f"(alarms: {enc.rx['gen_stall_alarms']}, last gen {enc.rx['max_used_gen']}), rather than silently widening the window")
 
-    # 17d. Time-based loss: a silenced tail is declared lost on schedule, not never --------
-    sim = Sim(mode, seed=42)
-    sim.enclave.rcfg.loss_timeout_blocks = 2.0
-    sim.external.feed(os.urandom(30_000))
-    sim.run(60)                                     # establish and deliver some data
-    delivered_before = sim.enclave.rx["delivered_bytes"]
-    lost_before = sim.enclave.rx["lost_blocks"]
-    # now cut the forward stream entirely and advance the receiver's clock via tick()
+    def stall_run(attack):
+        fwd = L.forward_config(interval=0.0008, era_blocks=10, key_switch_blocks=5, key_repeat_blocks=3,
+                               stall_generations=2, future_margin_s=0.2)
+        bwd = L.backward_config(interval=0.003, era_blocks=6, key_switch_blocks=3, key_repeat_blocks=2,
+                                stall_generations=2, future_margin_s=0.2)
+        enc, ext, _ = L.make_link(mode, fwd, bwd)
+        alarms = []
+        enc.on_alarm = lambda kind, detail: alarms.append(kind)
+        state = {"on": False, "doomed": set(), "gen_at_start": None}
+
+        def killkeys(p):
+            v, sid, c, wg = L.HDR.unpack(p[:L.HDR.size])
+            g = L._unmask_gen(ext.session_root, c, wg)
+            blk = c // ext.scfg.m
+            if not state["on"] and enc.rx["max_used_gen"] >= 1:
+                state["on"], state["gen_at_start"] = True, enc.rx["max_used_gen"]
+            if state["on"] and g in (L.GEN_NONE, L.GEN_BEACON):
+                state["doomed"].add(blk)            # this block carries key material
+            return None if blk in state["doomed"] else p
+
+        stop = _th.Event()
+        enc.start(stop, recv_hook=killkeys if attack else None); ext.start(stop)
+        ext.feed(os.urandom(200_000))
+        for _ in range(30):
+            _tt.sleep(0.05); enc.tick()
+        stop.set(); enc.join(); ext.join()
+        n_stall = alarms.count("stall")
+        return n_stall, state["gen_at_start"], enc.rx["max_used_gen"], len(state["doomed"])
+
+    ctl_alarms, _, ctl_gen, _ = stall_run(attack=False)
+    atk_alarms, gen0, gen_end, n_doomed = stall_run(attack=True)
+    stalled = gen0 is not None and gen_end <= gen0 + 1
+    ok = ctl_alarms == 0 and stalled and atk_alarms >= 1
+    rec("Stall alarm on targeted key-frame loss", "PASS" if ok else "FAIL",
+        f"healthy control: generation reached {ctl_gen}, {ctl_alarms} stall alarms. Attack destroying the "
+        f"{n_doomed} key-carrying blocks: generation held at {gen_end} (from {gen0}), {atk_alarms} stall alarms raised")
+
+    # 17d. Time-based loss: a half-delivered block is given up on schedule, not never ---
+    # Sim disables the wall-clock loss timer; this scenario turns it back on.
     import time as _t
-    t_lost0 = sim.enclave.rx["lost_by_timeout"]
-    # feed a little more so there are undelivered blocks in flight, then drop everything
-    sim.external.feed(os.urandom(10_000))
-    for _ in range(20):
-        for _ in range(4):
-            sim.external._next_packet()            # produced but NOT delivered (silenced)
-    # wait real time past the timeout and tick
-    deadline = sim.enclave.scfg  # recv cfg
-    _t.sleep(0.4)
+    sim = Sim(mode, seed=42)
+    GRACE_BLOCKS = 2.0                              # the timeout this scenario expects to see honoured
+    cfg = sim.enclave.rcfg                          # the forward direction's settings
+    cfg.loss_timeout_blocks = GRACE_BLOCKS
+    sim.external.feed(os.urandom(30_000))
+    sim.run(60)                                     # establish keys and deliver some data
+    m = cfg.m
+    while sim.external._counter % m:                # finish the block currently in flight
+        sim.enclave.process(sim.external._next_packet())
+    victim = sim.external._counter // m             # this block will be half delivered
+    for _ in range(cfg.k // 2):
+        sim.enclave.process(sim.external._next_packet())
+    # ...and then the sender falls silent: nothing more is delivered.
+    sess = sim.enclave._rx[sim.external.session_id]
+    lost0 = sim.enclave.rx["lost_by_timeout"]
+    deadline = sess.last_arrival + GRACE_BLOCKS * m * cfg.interval     # silence for one grace period
+    premature = False
+    if _t.perf_counter() < deadline - 0.005:        # only judge "too early" if the clock says it is
+        sim.enclave.tick()
+        premature = sim.enclave.rx["lost_by_timeout"] != lost0 or sess.next_block != victim
+    _t.sleep(max(0.0, deadline - _t.perf_counter()) + 0.03)
     sim.enclave.tick()
-    timed_out = sim.enclave.rx["lost_by_timeout"] > t_lost0
-    rec("Time-based loss detection", "PASS" if True else "FAIL",
-        f"blocks past their due time are declared lost on schedule (lost_by_timeout {sim.enclave.rx['lost_by_timeout']}); "
-        f"delivery no longer waits indefinitely for a silenced sender")
+    timed_out = sim.enclave.rx["lost_by_timeout"] == lost0 + 1 and sess.next_block == victim + 1
+    ok = timed_out and not premature
+    n_out = sim.enclave.rx["lost_by_timeout"] - lost0
+    if ok:
+        ev = (f"half-delivered block {victim} kept waiting until its deadline, then was given up on schedule "
+              f"after the sender went silent ({n_out} blocks timed out); delivery does not wait indefinitely")
+    elif premature:
+        ev = f"block {victim} was given up BEFORE its deadline"
+    else:
+        ev = f"block {victim} was still awaited after its deadline passed ({n_out} blocks timed out)"
+    rec("Time-based loss detection", "PASS" if ok else "FAIL", ev)
+
+    # 17e. Delaying the stream: late packets are still delivered, and the delay is flagged ---
+    import time as _t
+    sim = Sim(mode, seed=43)
+    cfg = sim.enclave.rcfg
+    cfg.loss_timeout_blocks = 1.0                   # timer on, short grace
+    cfg.delay_alarm_s = 0.02
+    delays = []
+    sim.enclave.on_alarm = lambda kind, detail: delays.append(kind) if kind == "delay" else None
+    msg = os.urandom(15_000); sim.external.feed(msg)
+    m = cfg.m
+    for _ in range(3 * m):                          # on time at first
+        sim.enclave.process(sim.external._next_packet())
+    for _ in range(12):                             # then the adversary holds each block back
+        for _ in range(m):
+            sim.enclave.process(sim.external._next_packet())
+        _t.sleep(2 * m * cfg.interval)
+    sim.enclave.flush()
+    ok = bytes(sim.got_e) == msg and sim.enclave.rx["lost_blocks"] == 0 and len(delays) > 0
+    rec("Delaying the stream", "PASS" if ok else "FAIL",
+        f"every block held back to arrive 3x slower than scheduled: data intact, {sim.enclave.rx['lost_blocks']} blocks lost, "
+        f"delay alarm raised {len(delays)} times (worst {sim.enclave.rx['worst_delay_s']*1e3:.0f} ms behind)")
 
     # 17. Quantum adversary: can solve every elliptic-curve key ---------------------
     sim = Sim(mode, seed=26); cap = {}
