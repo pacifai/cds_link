@@ -34,6 +34,7 @@ exchange:
 - [Keys and identities](#keys-and-identities)
 - [Installation](#installation)
 - [Quick start](#quick-start)
+- [Running on two machines](#running-on-two-machines)
 - [Configuration](#configuration)
 - [Monitoring and alarms](#monitoring-and-alarms)
 - [Testing](#testing)
@@ -207,7 +208,9 @@ enclave.flush()
 print("delivered", len(received), "bytes")
 ```
 
-Running the module directly runs a smoke test of both modes:
+Running the module with no arguments runs a smoke test of both modes, as before.
+With `--enclave` or `--external` it runs one end of a link instead; see
+[Running on two machines](#running-on-two-machines).
 
 ```bash
 python3 secure_link.py
@@ -215,22 +218,189 @@ python3 secure_link.py
 
 ### Building peers yourself
 
-`make_link` is a convenience wrapper. In a real deployment the two peers run on
-different hosts, each constructed with its own identity private key and the peer's
-identity public key:
+`make_link` is a convenience wrapper that puts both peers in one process on
+loopback. In a real deployment the two peers run on different hosts, each
+constructed with its own identity private key and the peer's identity public key.
+`make_peer` builds one end and assigns the send and receive configurations from
+the role, so both hosts can use identical code:
 
 ```python
-cfg_fwd = L.forward_config()      # External -> Enclave
-cfg_bwd = L.backward_config()     # Enclave -> External
-
-external = L.Peer("external", psk, send_cfg=cfg_fwd, recv_cfg=cfg_bwd,
-                  on_data=handle_backward, static_sk=ext_id_sk,
-                  peer_static_pk=enclave_id_pk, mode="pq",
-                  bind=("0.0.0.0", 5000))
-external.dest = (enclave_host, 5001)
+# on the External host
+external = L.make_peer("external", psk,
+                       static_sk=ext_id_sk, peer_static_pk=enclave_id_pk, mode="pq",
+                       bind=("0.0.0.0", 5000),          # where this peer receives
+                       dest=(enclave_host, 5000),       # where it sends
+                       on_data=handle_backward)
+stop = threading.Event()
+external.start(stop)
+external.feed(payload)
 ```
 
-The `send_cfg` of one peer must match the `recv_cfg` of the other for a direction.
+The Enclave host does the same with `"enclave"`, its own identity private key, the
+External's identity public key, and `dest` pointing at the External.
+
+Both hosts must build the two directions from the same presets with the same
+overrides (`make_peer(..., fwd=..., bwd=...)`): the forward configuration is the
+External's send side and the Enclave's receive side, and the backward
+configuration is the reverse. Packet size, `k`, `r`, `interval`, and `era_blocks`
+all go into the wire format or the receiver's timing, so a mismatch causes every
+packet to be rejected.
+
+`Peer(...)` itself now also accepts `dest=`; `start()` raises an error if `dest`
+has not been set, rather than failing later inside the sending thread.
+
+---
+
+## Running on two machines
+
+`secure_link.py` doubles as a command-line program that runs **one end** of the
+link, so the Enclave and the External can run on separate hosts and talk over the
+network. Each end generates a stream of labelled test messages, sends them over
+the link, and logs everything it sends and receives so the two terminals can be
+compared.
+
+### Starting the two ends
+
+On the **External** host, giving the Enclave's address:
+
+```bash
+python3 secure_link.py --external 10.0.0.2:5000 --secret "correct horse battery staple"
+```
+
+On the **Enclave** host, giving the External's address:
+
+```bash
+python3 secure_link.py --enclave 10.0.0.1:5000 --secret "correct horse battery staple"
+```
+
+Each side receives on the port given in the other side's address unless `--listen`
+says otherwise, so in the example both hosts use UDP port 5000. When both ends run
+on **one** host for testing, give them different ports:
+
+```bash
+python3 secure_link.py --external 127.0.0.1:5000 --listen 5001 --secret s3cret
+python3 secure_link.py --enclave  127.0.0.1:5001 --listen 5000 --secret s3cret
+```
+
+Start the External first, so it is listening when the Enclave begins. Each
+direction is a one-way diode with no handshake, so "the External waits and the
+Enclave initiates" describes the start order rather than a connection setup: both
+ends begin their constant-rate stream (decoys) as soon as they start, and each
+holds back its test messages until it has received an authenticated packet from
+the other side. Anything the application sends before the other end is listening
+is simply lost.
+
+| Flag | Meaning |
+|---|---|
+| *(none)* | Run the loopback smoke test of both modes, as before |
+| `--external ENCLAVE_ADDR` | Run as the External; `host:port` is where the Enclave receives |
+| `--enclave EXTERNAL_ADDR` | Run as the Enclave; `host:port` is where the External receives |
+| `--mode classical\|pq` | Key exchange (default `classical`); both ends must match |
+| `--secret PASSPHRASE` | Shared passphrase both ends derive their keys from (see below) |
+| `--listen PORT` | Local UDP port to receive on (default: the port in the peer's address) |
+| `--bind ADDR` | Local interface to bind (default `0.0.0.0`) |
+| `--attack NAME` | Inject a threat model on this end's outgoing channel (see below) |
+| `--attack-rate P`, `--attack-window N`, `--attack-ms MS` | Tune the attack |
+| `--msg-rate N` | Test messages generated per second (default 2) |
+| `--seconds S` | Stop after `S` seconds (default: run until Ctrl-C) |
+
+`--enclave` and `--external` cannot be given together.
+
+### Keys on the command line
+
+To avoid copying key files between hosts, `--secret` derives the pre-shared key
+and **both** identity key pairs deterministically from one passphrase (HKDF-SHA256;
+in `pq` mode the ML-KEM-768 identity keys come from seeded key generation, which
+requires `kyber-py` even if `pqcrypto` is installed). Both ends compute the same
+keys, and each uses its own private key and the other's public key.
+
+**This is a testing convenience, not a key-management scheme.** Anyone who knows
+the passphrase knows every key, including the Enclave's identity key, which
+undoes the protections described in [Keys and identities](#keys-and-identities).
+If `--secret` is omitted, a passphrase built into the source is used and a warning
+is printed; those keys are public. For a real deployment, provision a random
+pre-shared key and separately generated identity keys out of band, keep each
+identity private key on its own host, and construct the peers with `make_peer`
+as shown in [Building peers yourself](#building-peers-yourself).
+`derive_psk(secret)` and `derive_identity(secret, label, mode)` are available from
+Python for tests that need matching keys in separate processes.
+
+### Comparing what was sent and received
+
+Each test message is a line such as `enclave#000042 9f3c01ab` (sender, sequence
+number, random token). Standard output carries one line per message sent and one
+per message received:
+
+```
+[enclave] TX  enclave#000042 9f3c01ab        on the Enclave's terminal
+[external] RX  enclave#000042 9f3c01ab       on the External's terminal
+```
+
+Startup notes, warnings, alarms, the attack report, and the final `tx=` / `rx=`
+statistics go to standard error, so redirecting standard output captures only the
+messages. To check one direction, run both ends with `--seconds` and output
+redirected to `enclave.log` and `external.log`, then compare:
+
+```bash
+diff <(grep -o 'enclave#.*' enclave.log) <(grep -o 'enclave#.*' external.log)    # Enclave -> External
+diff <(grep -o 'external#.*' external.log) <(grep -o 'external#.*' enclave.log)  # External -> Enclave
+```
+
+A correct run shows received lines identical to sent lines and in the same order.
+The last few sent lines may be missing from the receiver's log because they were
+still in flight when the run stopped; a line missing from the middle means a
+block was lost, and a received line that does not match any sent line would mean
+the link delivered altered data.
+
+### Injecting a threat model
+
+`--attack NAME` interposes an attacker on the packets **this end sends**, after
+encryption, which is what an adversary on the wire would see. Run it on the
+Enclave to attack the backward channel (Enclave → External) or on the External to
+attack the forward channel (External → Enclave). The receiving end needs no flag;
+it simply sees a hostile network.
+
+| Attack | What it does | Protection it exercises | Default |
+|---|---|---|---|
+| `tamper` | Flips one bit in the ciphertext or tag | Per-packet authentication; the damaged packet is repaired by FEC | 5% of packets |
+| `drop` | Deletes packets | FEC rebuilds a block from any `k` of `k + r` packets | 10% of packets |
+| `duplicate` | Sends packets twice | A repeated packet fills the same slot; a block is delivered once | 20% of packets |
+| `forge` | Injects random packets with a valid-looking header under the real session id | Forgeries are discarded before or at authentication | 10% extra packets |
+| `replay` | Re-sends an earlier packet (from the last 512) | Packets from finished blocks are dropped as late | 10% extra packets |
+| `reorder` | Shuffles packets within a window | Reorder window and FEC | window of 8 |
+| `delay` | Holds packets back, then releases them | Jitter tolerance and the delay alarm | 15% of packets, 40 ms |
+
+`--attack-rate` sets the per-packet probability, `--attack-window` the reorder
+window, and `--attack-ms` the delay. When the run ends the attacker reports how
+many packets it saw, emitted, and affected, and the receiver's `rx=` statistics
+show the matching effect (for example `rejected` for `tamper`, `rejected_future`
+for `forge`, `late` for `replay`).
+
+At the default rates every attack is absorbed and every message arrives intact.
+Raising a rate beyond the link's budget, for example `--attack drop
+--attack-rate 0.45`, shows the failure mode: blocks are declared lost and
+messages go missing, but the receiver never delivers a message that was not sent
+or that was altered.
+
+From Python, the same attacks are available as `make_attack(name, cfg, rate=...,
+window=..., ms=..., seed=...)`, passed as `peer.start(stop, send_hook=attack)`.
+Any callable `hook(packet, now)` that returns an iterable of packets to send can
+serve as a send hook (return nothing to drop, several packets to inject); an
+optional `flush()` method releases packets still held when the peer stops.
+
+### Network setup
+
+- **Open the ports.** Each host must accept inbound UDP on its receive port. If
+  one side is behind NAT, put both on a VPN or route a fixed port to it; the link
+  sends to a fixed address and does not follow address changes.
+- **Packet size.** The default 1024-byte forward packets stay under typical
+  Ethernet and VPN MTUs; see [Limitations](#limitations) item 10.
+- **Separate hosts help timing.** With each peer on its own machine, the two no
+  longer share one Python interpreter lock, so the constant-rate pacing holds up
+  far better than in the loopback test (see [Performance](#performance)).
+- **Windows.** If the other end is not running yet, Windows reports the ICMP
+  "port unreachable" as an error on the receiving socket; the receiver ignores
+  it and keeps running.
 
 ---
 
@@ -369,6 +539,10 @@ General shape:
     runtime with the pacer on its own core.
 12. **Throughput numbers are a lower bound**, measured with both peers sharing one
     core; separate hosts do much better.
+13. **Command-line keys are for testing only.** `--secret` derives every key,
+    both identities included, from one passphrase, and the built-in default
+    passphrase is public. Use provisioned keys and `make_peer` for anything real
+    (see [Keys on the command line](#keys-on-the-command-line)).
 
 ---
 
@@ -376,7 +550,7 @@ General shape:
 
 | File | Contents |
 |---|---|
-| `secure_link.py` | The protocol: Reed–Solomon FEC, X25519 / ML-KEM key exchange, the `Peer` class, `ProtocolConfig`, and `make_link` |
+| `secure_link.py` | The protocol: Reed–Solomon FEC, X25519 / ML-KEM key exchange, the `Peer` class, `ProtocolConfig`, `make_link` and `make_peer`; also the command-line runner for one end of a two-machine link, with test-message logging and threat-model injection |
 | `link_tests.py` | Test harness: the threat suite, micro-benchmarks, and the live throughput sweep |
 
 ---
