@@ -387,6 +387,24 @@ def packet_key(session_root, S):
                 info=b"udp-link/v6 packet key").derive(session_root)
 
 
+def _gen_mask(session_root, counter):
+    """4-byte keystream masking the generation field in the clear header, so an
+    observer cannot see which packets carry keys or which generation is in use.
+    Depends only on the session root (known to both peers from the first packet)
+    and the counter, so the receiver can unmask before it knows the generation."""
+    return HKDF(algorithm=hashes.SHA256(), length=4, salt=counter.to_bytes(8, "big"),
+                info=b"udp-link/v6 gen mask").derive(session_root)
+
+
+def _mask_gen(session_root, counter, used_gen):
+    m = int.from_bytes(_gen_mask(session_root, counter), "big")
+    return (used_gen ^ m) & 0xFFFFFFFF
+
+
+def _unmask_gen(session_root, counter, wire_gen):
+    return _mask_gen(session_root, counter, wire_gen)      # XOR is its own inverse
+
+
 def make_symbol(body, typ, payload):
     return SYM.pack(len(body), typ) + body + bytes(payload - 3 - len(body))
 
@@ -413,6 +431,9 @@ class ProtocolConfig:
     feed_buffer_chunks: int = 256
     clock_tolerance: float = 1e-4
     future_margin_s: float = 0.25
+    loss_timeout_blocks: float = 2.0   # declare a block lost this many block-times after it was due
+    stall_generations: int = 3         # alarm if the peer's generation has not advanced for this many eras
+    delay_alarm_s: float = 0.0         # alarm if a packet's lag beyond the fastest path exceeds this (0 = off)
     max_sessions: int = 1024
 
     @property
@@ -464,11 +485,15 @@ def backward_config(**kw):
 # Peer
 # =============================================================================
 class _RxSession:
-    __slots__ = ("blocks", "next_block", "high_block", "phi_min", "pending")
+    __slots__ = ("blocks", "next_block", "high_block", "phi_min", "pending",
+                 "last_gen_time", "last_gen", "worst_delay")
 
     def __init__(self, first_block):
         self.blocks, self.next_block, self.high_block, self.phi_min = {}, max(0, first_block), first_block, None
         self.pending = {}         # generation -> packets parked until its key frames arrive
+        self.last_gen_time = None  # perf_counter when the peer's generation last advanced
+        self.last_gen = -1
+        self.worst_delay = 0.0     # largest arrival lag beyond the fastest path seen, this session
 
 
 class Peer:
@@ -504,8 +529,10 @@ class Peer:
         self._peer_session, self._reasm = None, {}
         self.tx = {"sent": 0, "slips": 0, "max_late_s": 0.0, "key_bytes": 0, "key_symbols": 0, "app_bytes": 0}
         self.rx = {"accepted": 0, "rejected": 0, "rejected_future": 0, "not_ready": 0, "late": 0,
-                   "recovered_blocks": 0, "lost_blocks": 0, "delivered_bytes": 0, "key_objects": 0,
-                   "max_used_gen": -1, "bootstrap_pkts": 0}
+                   "recovered_blocks": 0, "lost_blocks": 0, "lost_by_timeout": 0, "delivered_bytes": 0,
+                   "key_objects": 0, "max_used_gen": -1, "bootstrap_pkts": 0,
+                   "gen_stall_alarms": 0, "delay_alarms": 0, "worst_delay_s": 0.0}
+        self.on_alarm = None     # optional callback(kind:str, detail:str)
 
     # ------------------------------------------------------------------ input
     def feed(self, data):
@@ -604,8 +631,10 @@ class Peer:
             self._blk = (syms, keyed)
         syms, keyed = self._blk
         used, key = keyed[idx]
-        hdr = HDR.pack(VERSION, self.session_id, self._counter, used)
-        pkt = hdr + ChaCha20Poly1305(key).encrypt(_nonce(self._counter), syms[idx], hdr)
+        wire_gen = _mask_gen(self.session_root, self._counter, used)
+        hdr = HDR.pack(VERSION, self.session_id, self._counter, wire_gen)
+        aad = hdr + used.to_bytes(4, "big")            # bind the TRUE generation, not the masked one
+        pkt = hdr + ChaCha20Poly1305(key).encrypt(_nonce(self._counter), syms[idx], aad)
         self._counter += 1
         return pkt
 
@@ -682,11 +711,12 @@ class Peer:
         if len(data) != cfg.packet_size:
             self.rx["rejected"] += 1; return
         try:
-            version, sid, counter, used = HDR.unpack(data[:HDR.size])
+            version, sid, counter, wire_gen = HDR.unpack(data[:HDR.size])
         except struct.error:
             self.rx["rejected"] += 1; return
         if version != VERSION:
             self.rx["rejected"] += 1; return
+        used = _unmask_gen(self._root_for(sid), counter, wire_gen)
         block_id, index = divmod(counter, cfg.m)
         sess = self._rx.get(sid)
         if sess is not None:
@@ -717,8 +747,9 @@ class Peer:
                         self.rx["not_ready"] += 1
                     return
             key = packet_key(self._root_for(sid), S)
+        aad = data[:HDR.size] + used.to_bytes(4, "big")
         try:
-            pt = ChaCha20Poly1305(key).decrypt(_nonce(counter), data[HDR.size:], data[:HDR.size])
+            pt = ChaCha20Poly1305(key).decrypt(_nonce(counter), data[HDR.size:], aad)
         except InvalidTag:
             self.rx["rejected"] += 1; return
         # ---- authenticated: commit ----
@@ -748,8 +779,20 @@ class Peer:
         if sess is None:
             sess = self._rx[sid] = _RxSession(max(0, block_id - cfg.reorder_window))
             sess.high_block = block_id
+            sess.last_gen_time, sess.last_gen = now, used
         phi = now - counter * cfg.interval
+        if sess.phi_min is not None:
+            lag = phi - sess.phi_min                   # how far behind the fastest path this packet arrived
+            if lag > sess.worst_delay:
+                sess.worst_delay = lag
+                self.rx["worst_delay_s"] = max(self.rx["worst_delay_s"], lag)
+            if cfg.delay_alarm_s and lag > cfg.delay_alarm_s:
+                self.rx["delay_alarms"] += 1
+                if self.on_alarm:
+                    self.on_alarm("delay", f"packet {lag*1e3:.1f} ms behind the fastest path")
         sess.phi_min = phi if sess.phi_min is None else min(sess.phi_min, phi)
+        if used != GEN_NONE and used != GEN_BEACON and used > sess.last_gen:
+            sess.last_gen, sess.last_gen_time = used, now
         sess.blocks.setdefault(block_id, {})[index] = pt
         sess.high_block = max(sess.high_block, block_id)
         self.rx["accepted"] += 1
@@ -758,7 +801,8 @@ class Peer:
             typ, body = parse_symbol(pt)
             if typ == T_KEY and len(body) >= KF.size:
                 newly = self._key_frame(body)
-        self._drain(sess)
+        self._drain(sess, now)
+        self._check_stall(sess, now)
         for g in newly:                                # keys arrived: retry parked packets
             for q in [sess.pending.pop(g, None)]:
                 for d in (q or ()):
@@ -807,16 +851,63 @@ class Peer:
             del self._reasm[key]
         return newly
 
-    def _drain(self, sess):
+    def _drain(self, sess, now=None):
         cfg = self.rcfg
+        now = now if now is not None else time.perf_counter()
         while True:
             nd = sess.next_block
             buf = sess.blocks.get(nd)
             if buf is not None and len(buf) >= cfg.k:
                 self._emit(buf); sess.blocks.pop(nd, None); sess.next_block = nd + 1; continue
-            if sess.high_block - nd > cfg.reorder_window:
-                self.rx["lost_blocks"] += 1; sess.blocks.pop(nd, None); sess.next_block = nd + 1; continue
+            overdue = False
+            if sess.phi_min is not None:
+                # the last packet of block nd is due at phi_min + (nd+1)*m*interval on our clock;
+                # give it loss_timeout_blocks * (m*interval) of extra grace for jitter.
+                due = sess.phi_min + (nd + 1) * cfg.m * cfg.interval
+                overdue = now >= due + cfg.loss_timeout_blocks * cfg.m * cfg.interval
+            if sess.high_block - nd > cfg.reorder_window or overdue:
+                self.rx["lost_blocks"] += 1
+                if overdue:
+                    self.rx["lost_by_timeout"] += 1
+                if self.on_alarm:
+                    self.on_alarm("loss", f"block {nd} unrecoverable")
+                sess.blocks.pop(nd, None); sess.next_block = nd + 1; continue
             break
+
+    def _check_stall(self, sess, now):
+        """Alarm when the peer's generation has not advanced for stall_generations eras,
+        while the session is still live. Uses the sender's own era length (recv side)."""
+        cfg = self.rcfg
+        if sess.last_gen_time is None or sess.last_gen < 0:
+            return
+        era_s = cfg.era_blocks * cfg.m * cfg.interval
+        if now - sess.last_gen_time > cfg.stall_generations * era_s:
+            self.rx["gen_stall_alarms"] += 1
+            sess.last_gen_time = now                     # re-arm; one alarm per stall interval
+            if self.on_alarm:
+                self.on_alarm("stall", f"peer generation stuck at {sess.last_gen} "
+                              f"for over {cfg.stall_generations} key periods")
+
+    def tick(self):
+        """Call periodically (e.g. every interval) so loss and stall alarms fire even when
+        no packets are arriving at all. Returns the current health view."""
+        now = time.perf_counter()
+        for sess in self._rx.values():
+            self._drain(sess, now)
+            self._check_stall(sess, now)
+        return self.health()
+
+    def gen_stalled(self):
+        now = time.perf_counter()
+        era_s = self.rcfg.era_blocks * self.rcfg.m * self.rcfg.interval
+        return any(s.last_gen_time is not None and now - s.last_gen_time > self.rcfg.stall_generations * era_s
+                   for s in self._rx.values())
+
+    def health(self):
+        return {"max_used_gen": self.rx["max_used_gen"], "gen_stalled": self.gen_stalled(),
+                "worst_delay_s": self.rx["worst_delay_s"], "lost_blocks": self.rx["lost_blocks"],
+                "lost_by_timeout": self.rx["lost_by_timeout"], "gen_stall_alarms": self.rx["gen_stall_alarms"],
+                "delay_alarms": self.rx["delay_alarms"]}
 
     def flush(self):
         for sess in self._rx.values():

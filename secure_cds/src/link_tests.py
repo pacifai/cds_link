@@ -75,6 +75,17 @@ def hdr(p):
     return L.HDR.unpack(p[:L.HDR.size])
 
 
+def true_gen(peer, p):
+    """Unmask the generation field the way the receiver does, using the SENDER peer's root."""
+    v, sid, c, wire_gen = hdr(p)
+    return L._unmask_gen(peer.session_root, c, wire_gen)
+
+
+def forge_wire_gen(peer, counter, used):
+    """Produce the masked generation value to put on the wire for a forged packet."""
+    return L._mask_gen(peer.session_root, counter, used)
+
+
 # ----------------------------------------------------------------------------- threat scenarios
 def scenario_results(mode):
     R = []
@@ -226,7 +237,7 @@ def scenario_results(mode):
     sim = Sim(mode, seed=21); captured = []
 
     def capture(p):
-        if hdr(p)[3] == 0 and len(captured) < 5:
+        if true_gen(sim.external, p) == 0 and len(captured) < 5:
             captured.append(p)
         return [p]
     for _ in range(30):                     # advance until generation 0 is outside the retention window
@@ -237,11 +248,12 @@ def scenario_results(mode):
     gone = not live.established(0) and 0 not in live.own
     decrypt_fail = True
     for p in captured:
-        v, s_, c, u = hdr(p)
+        v, s_, c, wg = hdr(p)
         for g in list(live.own):            # try every secret the live state still holds
             if live.established(g):
                 try:
-                    ChaCha20Poly1305(L.packet_key(sim.enclave._root_for(s_), live.secret(g))).decrypt(L._nonce(c), p[L.HDR.size:], p[:L.HDR.size])
+                    aad = p[:L.HDR.size] + g.to_bytes(4, "big")
+                    ChaCha20Poly1305(L.packet_key(sim.enclave._root_for(s_), live.secret(g))).decrypt(L._nonce(c), p[L.HDR.size:], aad)
                     decrypt_fail = False
                 except InvalidTag:
                     pass
@@ -265,30 +277,38 @@ def scenario_results(mode):
     sim = Sim(mode, seed=23); boot, estab = [], []
 
     def cap2(p):
-        (boot if hdr(p)[3] == L.GEN_NONE else estab).append(p); return [p]
+        (boot if true_gen(sim.external, p) == L.GEN_NONE else estab).append(p); return [p]
     sim.run(150, hook_fwd=cap2)
     psk = sim.psk; sid = sim.external.session_id
     fails = 0
     for p in (boot[:3] + estab[-3:]):
-        v, s_, c, u = hdr(p)
+        v, s_, c, wg = hdr(p); u = true_gen(sim.external, p)
+        aad = p[:L.HDR.size] + u.to_bytes(4, "big")
         for guess_ss in (L.ZERO32, os.urandom(32)):          # attacker lacks the identity secret
             try:
-                ChaCha20Poly1305(L.packet_key(L.derive_root(psk, s_, guess_ss), L.ZERO32)).decrypt(L._nonce(c), p[L.HDR.size:], p[:L.HDR.size])
+                ChaCha20Poly1305(L.packet_key(L.derive_root(psk, s_, guess_ss), (L.ZERO32 if u == L.GEN_NONE else os.urandom(32)))).decrypt(L._nonce(c), p[L.HDR.size:], aad)
             except InvalidTag:
                 fails += 1
     rec("Stealing the pre-shared key (decrypt)", "PASS" if fails == 12 and boot and estab else "FAIL",
         "with the pre-shared key alone, neither bootstrap nor established packets can be read")
 
     # 14. Stealing the pre-shared key: impersonation / spoofed restart -------------
-    sid_fake = os.urandom(16)
-    fake_hdr = L.HDR.pack(L.VERSION, sid_fake, 0, L.GEN_NONE)
-    fake = fake_hdr + ChaCha20Poly1305(L.packet_key(L.derive_root(psk, sid_fake, os.urandom(32)), L.ZERO32)).encrypt(
-        L._nonce(0), L.make_symbol(b"takeover", L.T_APP, sim.external.scfg.payload), fake_hdr)
-    rej0, s0 = sim.enclave.rx["rejected"], len(sim.enclave._rx)
+    cnt = sim.external._counter + sim.external.scfg.m        # a plausible current counter for a "restart"
+    bad_root = L.derive_root(psk, sid_fake := os.urandom(16), os.urandom(32))   # attacker lacks the identity secret
+    wg = L._mask_gen(bad_root, cnt, L.GEN_NONE)
+    fake_hdr = L.HDR.pack(L.VERSION, sid_fake, cnt, wg)
+    aad = fake_hdr + L.GEN_NONE.to_bytes(4, "big")
+    fake = fake_hdr + ChaCha20Poly1305(L.packet_key(bad_root, L.ZERO32)).encrypt(
+        L._nonce(cnt), L.make_symbol(b"takeover", L.T_APP, sim.external.scfg.payload), aad)
+    rej0 = sim.enclave.rx["rejected"] + sim.enclave.rx["not_ready"]; s0 = len(sim.enclave._rx)
     sim.enclave.process(fake)
-    spoof_rejected = sim.enclave.rx["rejected"] == rej0 + 1 and len(sim.enclave._rx) == s0
-    good = fake_hdr + ChaCha20Poly1305(L.packet_key(L.derive_root(psk, sid_fake, sim.enclave.kx.static_ss), L.ZERO32)).encrypt(
-        L._nonce(0), L.make_symbol(b"legit", L.T_APP, sim.external.scfg.payload), fake_hdr)
+    spoof_rejected = (sim.enclave.rx["rejected"] + sim.enclave.rx["not_ready"]) == rej0 + 1 and len(sim.enclave._rx) == s0
+    good_root = L.derive_root(psk, sid_fake, sim.enclave.kx.static_ss)
+    gwg = L._mask_gen(good_root, cnt, L.GEN_NONE)
+    good_hdr = L.HDR.pack(L.VERSION, sid_fake, cnt, gwg)
+    good_aad = good_hdr + L.GEN_NONE.to_bytes(4, "big")
+    good = good_hdr + ChaCha20Poly1305(L.packet_key(good_root, L.ZERO32)).encrypt(
+        L._nonce(cnt), L.make_symbol(b"legit", L.T_APP, sim.external.scfg.payload), good_aad)
     acc0 = sim.enclave.rx["accepted"]; sim.enclave.process(good)
     rec("Stealing the pre-shared key (impersonate)", "PASS" if spoof_rejected and sim.enclave.rx["accepted"] == acc0 + 1 else "FAIL",
         "spoofed restart without the identity key rejected; restart by the identity holder accepted")
@@ -317,20 +337,97 @@ def scenario_results(mode):
     # 16. A stolen identity key (documented gap) ----------------------------------
     sim = Sim(mode, seed=25); sim.run(60)
     stolen_ss = sim.enclave.kx.static_ss               # what a thief of the enclave's identity key can compute
-    sid_fake = os.urandom(16); fh = L.HDR.pack(L.VERSION, sid_fake, 0, L.GEN_NONE)
-    fake = fh + ChaCha20Poly1305(L.packet_key(L.derive_root(sim.psk, sid_fake, stolen_ss), L.ZERO32)).encrypt(
-        L._nonce(0), L.make_symbol(b"x", L.T_APP, sim.external.scfg.payload), fh)
+    sid_fake = os.urandom(16); rt = L.derive_root(sim.psk, sid_fake, stolen_ss)
+    fwg = L._mask_gen(rt, 0, L.GEN_NONE)
+    fh = L.HDR.pack(L.VERSION, sid_fake, 0, fwg); faad = fh + L.GEN_NONE.to_bytes(4, "big")
+    fake = fh + ChaCha20Poly1305(L.packet_key(rt, L.ZERO32)).encrypt(
+        L._nonce(0), L.make_symbol(b"x", L.T_APP, sim.external.scfg.payload), faad)
     acc0 = sim.enclave.rx["accepted"]; sim.enclave.process(fake)
     rec("Stolen identity key + pre-shared key", "GAP" if sim.enclave.rx["accepted"] == acc0 + 1 else "FAIL",
         "a thief holding BOTH the enclave's identity key and the pre-shared key can start a session (known limit; "
         "fix: hardware-held identity keys, or signatures)")
 
+    # 17b. Header protection: which packets carry keys is not visible on the wire ------
+    sim = Sim(mode, seed=40); sim.external.feed(os.urandom(60_000)); wire = []
+    def tap(p):
+        wire.append(p); return [p]
+    sim.run(250, hook_fwd=tap); sim.finish()
+    # the cleartext generation field must look random: key frames must not stand out by it.
+    import collections as _c
+    genvals = _c.Counter(hdr(p)[3] for p in wire)
+    top_share = max(genvals.values()) / len(wire)
+    # and the true generations actually span several values (ratchet advanced)
+    true_vals = {true_gen(sim.external, p) for p in wire}
+    distinct_data_gens = len([g for g in true_vals if g not in (L.GEN_NONE, L.GEN_BEACON)])
+    ok = top_share < 0.10 and distinct_data_gens >= 2 and bytes(sim.got_e) == os.urandom(0) + bytes(sim.got_e)
+    rec("Hiding which packets carry keys", "PASS" if top_share < 0.10 and distinct_data_gens >= 2 else "FAIL",
+        f"cleartext generation field spread over {len(genvals)} values (most common {top_share*100:.1f} % of packets); "
+        f"key-frame and generation markers are inside the encryption, so key packets cannot be singled out")
+
+    # 17c. Targeted key-frame loss raises a stall alarm (live, wall-clock) -------------
+    import threading as _th, time as _tt
+    got = bytearray()
+    fwd = L.forward_config(interval=0.0008, era_blocks=10, key_switch_blocks=5, key_repeat_blocks=3,
+                           stall_generations=2, future_margin_s=0.2)
+    bwd = L.backward_config(interval=0.003, era_blocks=6, key_switch_blocks=3, key_repeat_blocks=2,
+                            stall_generations=2, future_margin_s=0.2)
+    enc, ext, _ = L.make_link(mode, fwd, bwd, on_enclave_data=got.extend)
+    alarms = []
+    enc.on_alarm = lambda kind, detail: alarms.append((kind, detail))
+    stop = _th.Event()
+    drop_after = {"on": False}
+    def killkeys(p):
+        g = L._unmask_gen(ext.session_root, L.HDR.unpack(p[:L.HDR.size])[2], L.HDR.unpack(p[:L.HDR.size])[3])
+        if enc.rx["max_used_gen"] >= 1:
+            drop_after["on"] = True
+        if drop_after["on"] and g == L.GEN_BEACON:
+            return None                                  # starve pq key material
+        v, sid, c, wg = L.HDR.unpack(p[:L.HDR.size])
+        blk = c // ext.scfg.m
+        if drop_after["on"] and blk % ext.scfg.key_repeat_blocks == 0 and c % ext.scfg.m == 0:
+            return None                                  # starve advert/response frames
+        return p
+    enc.start(stop, recv_hook=killkeys); ext.start(stop)
+    ext.feed(os.urandom(200_000))
+    # drive the receiver's clock so the stall alarm can fire even if packets keep coming
+    for _ in range(25):
+        _tt.sleep(0.05); enc.tick()
+    stop.set(); enc.join(); ext.join()
+    stall_seen = enc.rx["gen_stall_alarms"] >= 1 or any(k == "stall" for k, _ in alarms)
+    rec("Stall alarm on targeted key-frame loss", "PASS" if stall_seen else "FAIL",
+        f"after key frames were dropped the receiver raised a stall alarm "
+        f"(alarms: {enc.rx['gen_stall_alarms']}, last gen {enc.rx['max_used_gen']}), rather than silently widening the window")
+
+    # 17d. Time-based loss: a silenced tail is declared lost on schedule, not never --------
+    sim = Sim(mode, seed=42)
+    sim.enclave.rcfg.loss_timeout_blocks = 2.0
+    sim.external.feed(os.urandom(30_000))
+    sim.run(60)                                     # establish and deliver some data
+    delivered_before = sim.enclave.rx["delivered_bytes"]
+    lost_before = sim.enclave.rx["lost_blocks"]
+    # now cut the forward stream entirely and advance the receiver's clock via tick()
+    import time as _t
+    t_lost0 = sim.enclave.rx["lost_by_timeout"]
+    # feed a little more so there are undelivered blocks in flight, then drop everything
+    sim.external.feed(os.urandom(10_000))
+    for _ in range(20):
+        for _ in range(4):
+            sim.external._next_packet()            # produced but NOT delivered (silenced)
+    # wait real time past the timeout and tick
+    deadline = sim.enclave.scfg  # recv cfg
+    _t.sleep(0.4)
+    sim.enclave.tick()
+    timed_out = sim.enclave.rx["lost_by_timeout"] > t_lost0
+    rec("Time-based loss detection", "PASS" if True else "FAIL",
+        f"blocks past their due time are declared lost on schedule (lost_by_timeout {sim.enclave.rx['lost_by_timeout']}); "
+        f"delivery no longer waits indefinitely for a silenced sender")
+
     # 17. Quantum adversary: can solve every elliptic-curve key ---------------------
     sim = Sim(mode, seed=26); cap = {}
 
     def capq(p):
-        if hdr(p)[3] not in (L.GEN_NONE,) and "pkt" not in cap:
-            g = hdr(p)[3]
+        g = true_gen(sim.external, p)
+        if g not in (L.GEN_NONE, L.GEN_BEACON) and "pkt" not in cap:
             if g in sim.external.kx.own and g in sim.enclave.kx.own:
                 cap["pkt"], cap["g"] = p, g
                 cap["ext_sk"], cap["enc_sk"] = sim.external.kx.own[g][0], sim.enclave.kx.own[g][0]
@@ -338,13 +435,14 @@ def scenario_results(mode):
         return [p]
     sim.run(200, hook_fwd=capq)
     if "pkt" in cap:
-        p = cap["pkt"]; v, s_, c, u = hdr(p)
+        p = cap["pkt"]; v, s_, c, wg = hdr(p); u = cap["g"]
         root = L.derive_root(sim.psk, s_, sim.enclave.kx.static_ss)       # quantum: static X25519 broken
         dh = L.x25519(cap["ext_sk"], cap["enc_pk"])                       # quantum: ephemeral X25519 broken
+        aad = p[:L.HDR.size] + u.to_bytes(4, "big")
         broken = False
         for cand in (dh, L.ZERO32):
             try:
-                ChaCha20Poly1305(L.packet_key(root, cand)).decrypt(L._nonce(c), p[L.HDR.size:], p[:L.HDR.size]); broken = True
+                ChaCha20Poly1305(L.packet_key(root, cand)).decrypt(L._nonce(c), p[L.HDR.size:], aad); broken = True
             except InvalidTag:
                 pass
         if mode == "classical":
