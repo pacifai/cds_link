@@ -215,6 +215,7 @@ def kem():
 ZERO32 = b"\x00" * 32
 GEN_NONE = 0xFFFFFFFF      # bootstrap: root key only
 GEN_BEACON = 0xFFFFFFFE    # key frames: root + static lattice secrets (pq) -- always derivable
+MAX_GEN = 0xFFFF0000            # real generation numbers stay below this; above are reserved markers
 ROLES = ("enclave", "external")
 
 
@@ -288,6 +289,7 @@ class PQHybridExchange:
         return xs + ks, xp + kp                       # sk = x(32)||kem_sk ; pk = x(32)||kem_pk(1184)
 
     def __init__(self, role, static_sk, peer_static_pk):
+        self.stale_resps = 0                         # responses ignored because they answered another advert
         self.role = role
         self.static_ss = x25519(static_sk[:32], peer_static_pk[:32])
         self._static_kem_sk = static_sk[32:]
@@ -311,6 +313,23 @@ class PQHybridExchange:
         o = self.own[gen]
         return o[1] + o[3]                           # 32 + 1184 bytes
 
+    BIND = 8                                         # bytes of advert fingerprint at the start of every response
+
+    @staticmethod
+    def _bind(advert, core):
+        """Fingerprint of (the advert a response answers, the response's own content).
+
+        A peer can receive a response that was not meant for it: one its partner wrote for a
+        PREVIOUS instance of this peer (a restart), still in the partner's send pipeline or delayed
+        in the network.  Its ciphertexts were made for that instance's keys, so decrypting them
+        yields a different secret; and because the first response for a generation (and the first
+        static ciphertext of a session) is kept, accepting it breaks that generation's keys, or,
+        through the static secret, every generation of the session.  Fragments of such a stale
+        response can also mix, in reassembly, with fragments of the real one.  The receiver
+        recomputes the fingerprint from its OWN advert and what it reassembled, so either case is
+        detected and the object ignored."""
+        return hashlib.sha256(b"udp-link/v7 response bind" + advert + core).digest()[:PQHybridExchange.BIND]
+
     def on_peer_advert(self, gen, data, peer_has_statics=False):
         if len(data) != 32 + _KEM.PK:
             return None
@@ -322,18 +341,27 @@ class PQHybridExchange:
         if self._ct_static_mine is None:             # once per peer session
             self._ct_static_mine, self.sss_mine = kem().encaps(self._peer_static_kem_pk)
         include_static = not peer_has_statics        # until the peer proves it holds our static secret
-        resp = bytes([1 if include_static else 0]) + ct + (self._ct_static_mine if include_static else b"")
+        core = bytes([1 if include_static else 0]) + ct + (self._ct_static_mine if include_static else b"")
+        resp = core[:1] + self._bind(data, core) + core[1:]
         self._resp[gen] = resp
         return resp
 
     def on_peer_resp(self, gen, data):
-        if gen not in self.own or len(data) < 1 + _KEM.CT:
-            return
-        ct = data[1:1 + _KEM.CT]
+        """Returns False if the response was ignored (not for our advert, or reassembled from
+        fragments of different responses), so the caller can discard it and await a clean copy."""
+        b = self.BIND
+        if gen not in self.own or len(data) < 1 + b + _KEM.CT:
+            return None
+        o = self.own[gen]
+        if data[1:1 + b] != self._bind(o[1] + o[3], data[:1] + data[1 + b:]):
+            self.stale_resps += 1
+            return False
+        ct = data[1 + b:1 + b + _KEM.CT]
         if gen not in self.kss_peer:
-            self.kss_peer[gen] = kem().decaps(self.own[gen][2], ct)
-        if data[0] == 1 and self.sss_peer is None and len(data) >= 1 + 2 * _KEM.CT:
-            self.sss_peer = kem().decaps(self._static_kem_sk, data[1 + _KEM.CT:1 + 2 * _KEM.CT])
+            self.kss_peer[gen] = kem().decaps(o[2], ct)
+        if data[0] == 1 and self.sss_peer is None and len(data) >= 1 + b + 2 * _KEM.CT:
+            self.sss_peer = kem().decaps(self._static_kem_sk, data[1 + b + _KEM.CT:1 + b + 2 * _KEM.CT])
+        return True
 
     def established(self, gen):
         return (gen in self.own and gen in self.peer_adv and gen in self.kss_mine
@@ -380,7 +408,7 @@ EXCHANGES = {"classical": ClassicalExchange, "pq": PQHybridExchange}
 #   source symbol (plaintext) = len(2) || type(1) || body        type 0 = app, 1 = key frame
 #   key frame body = kind(1) || gen(4) || idx(1) || total(1) || fragment
 # =============================================================================
-VERSION = 6
+VERSION = 7          # 7: quantum-safe responses are bound to the advert they answer (see _advert_bind)
 HDR = struct.Struct(">B16sQI")
 TAG = 16
 NONCE_PREFIX = b"\x00\x00\x00\x00"
@@ -448,6 +476,7 @@ class ProtocolConfig:
     feed_buffer_chunks: int = 256
     clock_tolerance: float = 1e-4
     future_margin_s: float = 0.25
+    key_share: float = 0.5             # at most this fraction of a block's source symbols may carry key material while data is waiting
     socket_buffer_s: float = 1.0       # kernel socket buffers sized to hold this many seconds of traffic
     loss_timeout_blocks: float = 2.0   # give up on a block this many block-times after the stream moved past it or went silent
     stall_generations: int = 3         # alarm if the peer's generation has not advanced for this many eras
@@ -475,6 +504,14 @@ class ProtocolConfig:
             raise ValueError("bad k/r or packet_size too small")
         if self.era_blocks < 1 or self.keep_generations < 2 or self.key_repeat_blocks < 1:
             raise ValueError("bad era/keep/repeat")
+        if not 0 < self.key_share <= 1:
+            raise ValueError("key_share must be in (0, 1]")
+        if self.key_switch_blocks > self.era_blocks:
+            # A new key is put into use key_switch_blocks after it is announced.  If that takes
+            # longer than a key period, generations are announced faster than they can come into
+            # use: the generation in use falls ever further behind the one being announced, and
+            # after a restart the two ends cannot reliably meet on a common generation.
+            raise ValueError(f"key_switch_blocks ({self.key_switch_blocks}) must not exceed era_blocks ({self.era_blocks})")
 
     def describe(self, name=""):
         wire = self.packet_size * 8 / self.interval
@@ -504,13 +541,14 @@ def backward_config(**kw):
 # =============================================================================
 class _RxSession:
     __slots__ = ("blocks", "next_block", "high_block", "phi_min", "phi_time", "pending",
-                 "last_gen_time", "last_gen", "worst_delay", "last_arrival", "moved_on_at")
+                 "last_gen_time", "last_gen", "worst_delay", "last_arrival", "moved_on_at", "first_block")
 
     def __init__(self, first_block):
         self.blocks, self.next_block, self.high_block, self.phi_min = {}, max(0, first_block), first_block, None
         self.phi_time = None       # perf_counter when phi_min was last updated
         self.last_arrival = None   # when the last authenticated packet of this session arrived
         self.moved_on_at = None    # when a packet from a LATER block first arrived while next_block was incomplete
+        self.first_block = first_block   # the block of the first packet seen (set when the session is created)
         self.pending = {}         # generation -> packets parked until its key frames arrive
         self.last_gen_time = None  # perf_counter when the peer's generation last advanced
         self.last_gen = -1
@@ -558,6 +596,12 @@ class Peer:
         self._inq = queue.Queue(maxsize=send_cfg.feed_buffer_chunks)
         self._buf = bytearray()
         self._counter, self._blk, self._own_gen = 0, None, -1
+        # Generation numbering.  own generation = _gen_base + (block - _gen_anchor) // era_blocks.
+        # It normally advances on this sender's own schedule, but when the peer announces a HIGHER
+        # number this side adopts it (and re-anchors its schedule there), so both ends converge on
+        # one numbering however far apart they started and however their clocks or rates differ.
+        self._gen_base, self._gen_anchor = 0, 0
+        self._gen_target = -1          # highest generation the peer has announced in this peer session
         self._objs, self._keyq, self._first_sent, self._frags = {}, collections.deque(), {}, collections.deque()
         self._okey = {}
         self._ready, self._cond = collections.deque(), threading.Condition()
@@ -568,16 +612,22 @@ class Peer:
 
         self._roots, self._ikey, self._rx = {}, {}, {}
         self._peer_session, self._reasm = None, {}
-        self.tx = {"sent": 0, "slips": 0, "max_late_s": 0.0, "key_bytes": 0, "key_symbols": 0, "app_bytes": 0}
+        self.tx = {"sent": 0, "slips": 0, "max_late_s": 0.0, "key_bytes": 0, "key_symbols": 0, "app_bytes": 0,
+                   "gen_jumps": 0}
         self.rx = {"accepted": 0, "rejected": 0, "rejected_future": 0, "not_ready": 0, "late": 0,
                    "recovered_blocks": 0, "lost_blocks": 0, "lost_by_timeout": 0, "delivered_bytes": 0,
                    "key_objects": 0, "max_used_gen": -1, "bootstrap_pkts": 0,
-                   "gen_stall_alarms": 0, "delay_alarms": 0, "worst_delay_s": 0.0}
+                   "gen_stall_alarms": 0, "delay_alarms": 0, "worst_delay_s": 0.0, "prejoin_blocks": 0}
         self.on_alarm = None     # optional callback(kind:str, detail:str)
 
     # ------------------------------------------------------------------ input
     def feed(self, data):
         self._inq.put(bytes(data))
+
+    def pending_chunks(self):
+        """How many feed() chunks are still waiting to be put into packets.  feed() blocks when
+        the queue is full; a caller that would rather pace itself can check this first."""
+        return self._inq.qsize()
 
     def _take(self, n):
         out = bytearray()
@@ -606,23 +656,30 @@ class Peer:
         for i, part in enumerate(parts):
             self._frags.append(KF.pack(kind, gen, i, len(parts)) + part)
 
-    def _next_symbol(self, block_id):
+    def _next_symbol(self, block_id, key_allowed=True):
         cfg = self.scfg
-        if not self._frags and self._keyq:
-            kind, gen, data = self._keyq.popleft()
-            self._fragment(kind, gen, data, block_id)
-        if self._frags:
-            body = self._frags.popleft()
-            self.tx["key_bytes"] += len(body); self.tx["key_symbols"] += 1
-            return make_symbol(body, T_KEY, cfg.payload), True
+        if key_allowed:
+            if not self._frags and self._keyq:
+                kind, gen, data = self._keyq.popleft()
+                self._fragment(kind, gen, data, block_id)
+            if self._frags:
+                body = self._frags.popleft()
+                self.tx["key_bytes"] += len(body); self.tx["key_symbols"] += 1
+                return make_symbol(body, T_KEY, cfg.payload), True
         app = self._take(cfg.app_per_symbol)
         self.tx["app_bytes"] += len(app)
         return make_symbol(app, T_APP, cfg.payload), False
 
     def _block_start(self, block_id):
         cfg = self.scfg
-        own_gen = block_id // cfg.era_blocks
         with self.lock:
+            own_gen = self._gen_base + (block_id - self._gen_anchor) // cfg.era_blocks
+            if self._gen_target > own_gen:
+                # The peer is ahead: adopt its number and restart this side's key period here, so
+                # the two schedules do not both add generations (which would double the key traffic).
+                own_gen = self._gen_base = self._gen_target
+                self._gen_anchor = block_id
+                self.tx["gen_jumps"] += 1
             if own_gen != self._own_gen:
                 self._own_gen = own_gen
                 self._enqueue(K_ADVERT, own_gen, self.kx.advert(own_gen))
@@ -642,11 +699,13 @@ class Peer:
             S = self.kx.secret(used) if used != GEN_NONE else ZERO32
             self._out_used = None if used == GEN_NONE else used
             est = [g for g in (self._out_used, self._in_used_max if self._in_used_max >= 0 else None) if g is not None]
-            if est:
-                floor = min(est) - cfg.keep_generations + 1
-                self.kx.prune(floor)
-                for key in [k_ for k_ in self._objs if k_[1] < floor]:
-                    self._objs.pop(key, None); self._first_sent.pop(key, None)
+            # Keep keep_generations below the oldest generation in use -- or, when none is in use
+            # (waiting for a peer, or just after it restarted), below the current one, so that
+            # keys do not pile up for as long as the wait lasts.
+            floor = (min(est) if est else own_gen) - cfg.keep_generations + 1
+            self.kx.prune(floor)
+            for key in [k_ for k_ in self._objs if k_[1] < floor]:
+                self._objs.pop(key, None); self._first_sent.pop(key, None)
             bs = self.kx.beacon_secret() if self._peer_has_beacon else None
         beacon = (GEN_NONE, ZERO32) if bs is None else (GEN_BEACON, bs)
         keys = {}
@@ -664,8 +723,14 @@ class Peer:
         if idx == 0:
             data_k, beacon_k = self._block_start(block_id)
             srcs, keyed = [], []
+            # Key material goes first, but while application data is waiting it may fill at most
+            # key_share of the block: otherwise large (quantum-safe) key objects with short key
+            # periods can occupy a small channel completely and starve the data indefinitely.
+            key_cap, n_key = max(1, int(cfg.k * cfg.key_share)), 0
             for _ in range(cfg.k):
-                sym, is_key = self._next_symbol(block_id)
+                data_waiting = bool(self._buf) or not self._inq.empty()
+                sym, is_key = self._next_symbol(block_id, n_key < key_cap or not data_waiting)
+                n_key += is_key
                 srcs.append(sym); keyed.append(beacon_k if is_key else data_k)
             syms = self.rs_tx.encode(srcs)
             keyed += [data_k] * cfg.r                  # repair symbols under the data key
@@ -747,6 +812,14 @@ class Peer:
         for t in self._threads:
             t.join(2)
 
+    def close(self):
+        """Release the UDP port (after the stop event is set and join() has returned), so another
+        Peer can bind it -- e.g. a test harness that restarts the link with different settings."""
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
     # ------------------------------------------------------------------ receive side
     def _root_for(self, sid):
         r = self._roots.get(sid)
@@ -789,7 +862,8 @@ class Peer:
                         S = self.kx.beacon_secret() if same else None
                     else:
                         S = self.kx.secret(used) if (same and self.kx.established(used)) else None
-                    near = same and used != GEN_BEACON and used <= self._in_used_max + 3
+                    near = same and used != GEN_BEACON and used < MAX_GEN and (
+                        used <= self._in_used_max + 3 or abs(used - self._own_gen) <= 3)
                 if S is None:
                     if near and sess is not None and not _reprocess:   # park until the key frame lands
                         q = sess.pending.setdefault(used, collections.deque(maxlen=4 * cfg.m))
@@ -815,6 +889,17 @@ class Peer:
                 for k_ in [k_ for k_ in self._objs if k_[0] == K_RESP]:
                     self._objs.pop(k_, None); self._first_sent.pop(k_, None)
                 self._keyq = collections.deque(x for x in self._keyq if x[0] != K_RESP)
+                self._frags = collections.deque(f for f in self._frags if KF.unpack(f[:KF.size])[0] != K_RESP)
+                # This peer has heard none of our earlier announcements (it was not there, or it
+                # has restarted and forgotten them).  Forget when they were sent, so no generation
+                # is used for data until its announcement has gone out again in THIS peer session,
+                # and send the current ones now rather than at the next scheduled repeat.
+                self._first_sent.clear()
+                queued = {(k_, g_) for k_, g_, _ in self._keyq}
+                for g_ in (self._own_gen - 1, self._own_gen):
+                    if (K_ADVERT, g_) in self._objs and (K_ADVERT, g_) not in queued:
+                        self._keyq.append((K_ADVERT, g_, self._objs[(K_ADVERT, g_)]))
+                self._gen_target = -1                  # the old peer session's numbering no longer applies
                 self._in_used_max = -1
                 self._peer_has_beacon = False
                 self._ikey = {ckey: key}
@@ -830,6 +915,7 @@ class Peer:
         if sess is None:
             sess = self._rx[sid] = _RxSession(max(0, block_id - cfg.reorder_window))
             sess.high_block = block_id
+            sess.first_block = block_id
             sess.last_gen_time = now
             # seed only from a real generation: the first packet is normally a bootstrap packet
             # (GEN_NONE = 0xFFFFFFFF), and no real generation ever compares greater than that
@@ -888,6 +974,8 @@ class Peer:
         """Feed one key-frame fragment to the reassembler.  Returns the generations that
         became established as a result (so parked packets can be retried)."""
         kind, gen, idx, total = KF.unpack(body[:KF.size])
+        if gen >= MAX_GEN:
+            return []                                  # reserved range: never a real generation
         entry = self._reasm.get((kind, gen))
         if entry is None:
             if total == 0 or total > 64:
@@ -905,11 +993,17 @@ class Peer:
         with self.lock:
             before = {g for g in self.kx.own if self.kx.established(g)}
             if kind == K_ADVERT:
+                if gen > self._gen_target:
+                    self._gen_target = gen             # the sender adopts it at its next block
                 resp = self.kx.on_peer_advert(gen, data, self._peer_has_beacon)
                 if resp is not None and (K_RESP, gen) not in self._objs:
                     self._enqueue(K_RESP, gen, resp)
             elif kind == K_RESP:
-                self.kx.on_peer_resp(gen, data)
+                if self.kx.on_peer_resp(gen, data) is not True:
+                    # Not used: stale, mixed from two responses, or for a generation we have no keys for
+                    # yet.  Forget it, so a later copy (responses are repeated) can complete and be used;
+                    # keeping the slot "complete" would make every later copy be ignored.
+                    self._reasm.pop((kind, gen), None)
             newly = [g for g in self.kx.own if self.kx.established(g) and g not in before]
             if self.kx.beacon_secret() is not None:
                 newly.append(GEN_BEACON)
@@ -939,6 +1033,13 @@ class Peer:
                       and now - sess.last_arrival >= grace)
             overdue = moved_on or silent
             if sess.high_block - nd > cfg.reorder_window or overdue:
+                # Joining a stream that was already running: blocks before the first one we saw
+                # (kept open only so early reordered packets are not discarded), and that first
+                # block itself if we caught only its tail, were sent before we were listening.
+                # They are not losses on this link, so they are counted separately, with no alarm.
+                if sess.first_block > 0 and (nd < sess.first_block and not buf or nd == sess.first_block):
+                    self.rx["prejoin_blocks"] += 1
+                    sess.blocks.pop(nd, None); self._advance(sess, nd + 1, now); continue
                 self.rx["lost_blocks"] += 1
                 if overdue:
                     self.rx["lost_by_timeout"] += 1

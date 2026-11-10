@@ -554,15 +554,56 @@ class TestPQHybridExchange(SeededTest):
         self.assertTrue(self.CLS.needs_resp)
 
     def test_response_sizes_with_and_without_static_ciphertext(self):
-        """The first response carries two ciphertexts (1 + 1088 + 1088); once the peer is
-        known to hold the static secret, responses carry one (1 + 1088)."""
+        """The first response carries two ciphertexts (1 + 8 + 1088 + 1088: flag, fingerprint,
+        ciphertexts); once the peer is known to hold the static secret, responses carry one
+        (1 + 8 + 1088)."""
         A, B = paired_exchanges(self.CLS)
         first = B.on_peer_advert(0, A.advert(0), peer_has_statics=False)
         later = B.on_peer_advert(1, A.advert(1), peer_has_statics=True)
-        self.assertEqual(len(first), 1 + 2 * 1088)
+        self.assertEqual(len(first), 1 + 8 + 2 * 1088)
         self.assertEqual(first[0], 1)
-        self.assertEqual(len(later), 1 + 1088)
+        self.assertEqual(len(later), 1 + 8 + 1088)
         self.assertEqual(later[0], 0)
+
+    def test_response_to_another_advert_is_ignored(self):
+        """A response written for a previous instance of this peer (same identity, new keys: a
+        restart) must be ignored entirely -- not its ciphertext, not its static ciphertext -- and
+        the real response accepted afterwards.  (Regression: the first response for a generation
+        was kept, so a stale one in flight across a restart broke the keys.)"""
+        e_sk, e_pk = self.CLS.generate_identity()
+        x_sk, x_pk = self.CLS.generate_identity()
+        A_old = self.CLS("enclave", e_sk, x_pk)        # the enclave before its restart ...
+        A_new = self.CLS("enclave", e_sk, x_pk)        # ... and after: same identity, fresh keys
+        B = self.CLS("external", x_sk, e_pk)
+        gen = self.rng.randint(0, 50)
+        stale = B.on_peer_advert(gen, A_old.advert(gen), peer_has_statics=False)   # B answers the OLD instance
+        A_new.advert(gen)                                                          # the new instance's own keys
+        B.reset_peer()                                                             # B notices the new peer session
+        self.assertIs(A_new.on_peer_resp(gen, stale), False)
+        self.assertNotIn(gen, A_new.kss_peer)
+        self.assertIsNone(A_new.sss_peer)
+        self.assertEqual(A_new.stale_resps, 1)
+        real = B.on_peer_advert(gen, A_new.advert(gen), peer_has_statics=False)
+        resp_a = A_new.on_peer_advert(gen, B.advert(gen))
+        self.assertIs(A_new.on_peer_resp(gen, real), True)
+        B.on_peer_resp(gen, resp_a)
+        self.assertTrue(A_new.established(gen) and B.established(gen))
+        self.assertEqual(A_new.secret(gen), B.secret(gen))
+
+    def test_response_mixed_from_two_responses_is_ignored(self):
+        """Fragments of a stale response can mix with fragments of the real one during reassembly.
+        The fingerprint covers the whole response, so a mixed object is rejected too."""
+        A, B = paired_exchanges(self.CLS)
+        gen = self.rng.randint(0, 50)
+        real = B.on_peer_advert(gen, A.advert(gen), peer_has_statics=False)
+        B.reset_peer()
+        other = B.on_peer_advert(gen, A.advert(gen), peer_has_statics=False)        # a second, different answer
+        self.assertNotEqual(real, other)
+        cut = self.rng.randrange(9 + 1, len(real) - 1)                               # keep real's fingerprint
+        mixed = real[:cut] + other[cut:]
+        self.assertIs(A.on_peer_resp(gen, mixed), False)
+        self.assertNotIn(gen, A.kss_peer)
+        self.assertIs(A.on_peer_resp(gen, other), True)
 
     def test_establishment_requires_both_responses_and_static_secrets(self):
         """A generation is established only after each side has the other's advert AND
@@ -1046,6 +1087,277 @@ class TestPeerLossAndAlarms(SeededTest):
             self.assertIn(field, h)
         self.assertFalse(h["gen_stalled"])
         self.assertEqual(h["lost_blocks"], 0)
+
+
+class TestGenerationAgreement(SeededTest):
+    """Both ends must agree on generation NUMBERS, however far apart they start, however their
+    key periods or clocks differ, and across restarts.  All on the virtual clock."""
+
+    FWD = dict(era_blocks=9, key_switch_blocks=2, key_repeat_blocks=2, future_margin_s=1e9, loss_timeout_blocks=1e9)
+    BWD = dict(era_blocks=4, key_switch_blocks=1, key_repeat_blocks=1, future_margin_s=1e9, loss_timeout_blocks=1e9)
+    # forward key period 9 x 22 x 0.5 ms = 99 ms, backward 4 x 12 x 2 ms = 96 ms: deliberately unequal
+
+    def link(self, mode="classical"):
+        self.got_e, self.got_x = bytearray(), bytearray()
+        fwd, bwd = L.forward_config(**self.FWD), L.backward_config(**self.BWD)
+        enclave, external, psk = L.make_link(mode, fwd, bwd, on_enclave_data=self.got_e.extend,
+                                             on_external_data=self.got_x.extend)
+        return enclave, external, psk, fwd, bwd
+
+    @staticmethod
+    def run_for(clock, enclave, external, seconds):
+        """Both directions on schedule: 4 forward packets (0.5 ms each) per backward packet (2 ms)."""
+        for _ in range(int(seconds / 0.002)):
+            for _ in range(4):
+                clock.advance(0.0005); enclave.process(external._next_packet())
+            external.process(enclave._next_packet())
+
+    def assert_healthy(self, enclave, external, msg_f, msg_b):
+        self.assertEqual(bytes(self.got_e), msg_f, "forward data intact")
+        self.assertEqual(bytes(self.got_x), msg_b, "backward data intact")
+        self.assertEqual(enclave.rx["lost_blocks"], 0)
+        self.assertEqual(external.rx["lost_blocks"], 0)
+        self.assertLessEqual(abs(enclave._own_gen - external._own_gen), 1, "both ends on the same generation number")
+
+    def test_peers_started_apart_converge_at_once(self):
+        """One peer runs alone for a random while (its packets going nowhere) before the other
+        starts.  They must agree on a generation within a fraction of a second -- not after a
+        delay as long as the head start -- and data sent from then on must arrive intact.
+        (Regression: generation numbers once came from each side's own packet counter, so the
+        late starter had to count up to the early one's number before any key could be agreed,
+        and data keyed in the meantime was undecryptable.)"""
+        for early in ("external", "enclave"):
+            with self.subTest(early=early), VirtualClock() as clock:
+                enclave, external, psk, fwd, bwd = self.link()
+                head_start = self.rng.uniform(3, 10)                 # seconds alone
+                first = external if early == "external" else enclave
+                cfg = first.scfg
+                for _ in range(int(head_start / cfg.interval)):
+                    clock.advance(cfg.interval); first._next_packet()   # sent into the void
+                gen_early = first._own_gen
+                self.assertGreater(gen_early, 25)
+                t0 = clock.now
+                self.run_for(clock, enclave, external, 0.5)          # link comes up
+                self.assertGreaterEqual(enclave.rx["max_used_gen"], gen_early, "enclave decrypts under the early peer's numbering")
+                self.assertGreaterEqual(external.rx["max_used_gen"], gen_early)
+                msg_f, msg_b = self.rand_bytes(20_000), self.rand_bytes(2_000)
+                external.feed(msg_f); enclave.feed(msg_b)
+                self.run_for(clock, enclave, external, 2.0)
+                enclave.flush(); external.flush()
+                self.assert_healthy(enclave, external, msg_f, msg_b)
+                self.assertEqual(enclave.rx["gen_stall_alarms"] + external.rx["gen_stall_alarms"], 0)
+
+    def test_generation_numbers_do_not_drift_apart(self):
+        """With unequal key periods the two ends must stay on the same generation number, hold
+        only a handful of key pairs, and advance at the FASTER side's rate (not the sum of both).
+        (Regression: the numbers once drifted apart without limit, and the leading side stored
+        one more key pair for every generation of drift.)"""
+        with VirtualClock() as clock:
+            enclave, external, psk, fwd, bwd = self.link()
+            seconds = 12
+            self.run_for(clock, enclave, external, seconds)
+            self.assertLessEqual(abs(enclave._own_gen - external._own_gen), 1)
+            keep = fwd.keep_generations
+            for peer in (enclave, external):
+                self.assertLessEqual(len(peer.kx.own), keep + 4, "own key pairs held stay bounded")
+                self.assertLessEqual(len(peer.kx.peer), keep + 4, "peer announcements held stay bounded")
+            faster = 1 / (bwd.era_blocks * bwd.m * bwd.interval)       # 10.4 generations per second
+            rate = enclave._own_gen / seconds
+            self.assertAlmostEqual(rate, faster, delta=0.05 * faster)
+
+    def test_restarted_peer_adopts_the_running_numbering(self):
+        """After long uptime either peer is replaced by a fresh instance (new session, counting
+        from zero).  Both directions must be back on fresh keys within half a second under the
+        survivor's numbering, and data sent after that must arrive intact with nothing lost."""
+        for role in ("enclave", "external"):
+            with self.subTest(restarted=role), VirtualClock() as clock:
+                enclave, external, psk, fwd, bwd = self.link()
+                self.run_for(clock, enclave, external, self.rng.uniform(6, 12))
+                gen_before = max(enclave._own_gen, external._own_gen)
+                old = enclave if role == "enclave" else external
+                survivor = external if role == "enclave" else enclave
+                sink = self.got_e if role == "enclave" else self.got_x
+                send_cfg, recv_cfg = (bwd, fwd) if role == "enclave" else (fwd, bwd)
+                fresh = L.Peer(role, psk, send_cfg, recv_cfg, sink.extend, old._static_sk, old._peer_static_pk)
+                fresh.dest = survivor.addr
+                enclave, external = (fresh, external) if role == "enclave" else (enclave, fresh)
+                lost0 = survivor.rx["lost_blocks"]
+                self.run_for(clock, enclave, external, 0.5)
+                self.assertGreaterEqual(fresh._own_gen, gen_before, "the restarted peer adopted the running number")
+                self.assertGreaterEqual(fresh.rx["max_used_gen"], gen_before)
+                self.assertIsNotNone(fresh._out_used); self.assertIsNotNone(survivor._out_used)
+                self.got_e.clear(); self.got_x.clear()
+                msg_f, msg_b = self.rand_bytes(20_000), self.rand_bytes(2_000)
+                external.feed(msg_f); enclave.feed(msg_b)
+                self.run_for(clock, enclave, external, 2.0)
+                enclave.flush(); external.flush()
+                self.assertEqual(bytes(self.got_e), msg_f); self.assertEqual(bytes(self.got_x), msg_b)
+                self.assertEqual(fresh.rx["lost_blocks"], 0)
+                self.assertEqual(survivor.rx["lost_blocks"], lost0)
+
+    def test_quantum_safe_restart_with_overlap_keeps_keys_consistent(self):
+        """Both ends restart, the new external briefly overlapping the old enclave before the new
+        enclave appears (as between the steps of a two-host test, or after quick restarts).  The
+        new pair must agree on every generation's keys: no authentication failures beyond a few
+        stale packets, data intact.  Overlaps are swept, because whether a stale response is in
+        flight at the switch depends on exact timing.  (Regression: a stale response was accepted
+        and broke a generation's keys, or, through the static secret, the whole session.)"""
+        try:
+            L.kem()
+        except Exception as e:
+            self.skipTest(f"no ML-KEM backend: {e}")
+        fwd = L.forward_config(future_margin_s=1e9, loss_timeout_blocks=1e9)
+        bwd = L.backward_config(future_margin_s=1e9, loss_timeout_blocks=1e9)
+        overlaps = [23] + self.rng.sample(range(2, 300), 5)       # 23 ticks reproduced the bug deterministically
+        for ov in overlaps:
+            with self.subTest(overlap_ticks=ov), VirtualClock() as clock:
+                E1, X1, psk = L.make_link("pq", fwd, bwd)
+                self.run_for(clock, E1, X1, self.rng.uniform(2, 4))
+                X2 = L.Peer("external", psk, fwd, bwd, lambda b: None, X1._static_sk, X1._peer_static_pk, mode="pq")
+                for _ in range(ov):                                  # X2 talks briefly to the OLD enclave
+                    for _ in range(4):
+                        clock.advance(fwd.interval); E1.process(X2._next_packet())
+                    X2.process(E1._next_packet())
+                got = bytearray()
+                E2 = L.Peer("enclave", psk, bwd, fwd, got.extend, E1._static_sk, E1._peer_static_pk, mode="pq")
+                self.run_for(clock, E2, X2, 1.0)
+                msg = self.rand_bytes(30_000); X2.feed(msg)
+                self.run_for(clock, E2, X2, 2.0)
+                E2.flush()
+                self.assertEqual(E2.kx.sss_peer, X2.kx.sss_mine, "static secrets agree")
+                self.assertLessEqual(E2.rx["rejected"], 2 * fwd.m, "at most a couple of blocks of stale packets rejected")
+                self.assertEqual(bytes(got), msg)
+
+    def test_joining_a_running_stream_reports_no_phantom_losses(self):
+        """A receiver that joins a stream already in progress must not report the blocks sent
+        before it was listening as lost; they are counted separately as prejoin_blocks."""
+        with VirtualClock() as clock:
+            enclave, external, psk, fwd, bwd = self.link()
+            alarms = []
+            enclave.on_alarm = lambda kind, detail: alarms.append(kind)
+            for _ in range(self.rng.randint(40, 80) * fwd.m + self.rng.randint(0, fwd.m - 1)):
+                clock.advance(fwd.interval); external._next_packet()     # before the enclave exists
+            self.run_for(clock, enclave, external, 1.0)
+            self.assertEqual(enclave.rx["lost_blocks"], 0)
+            self.assertNotIn("loss", alarms)
+            self.assertGreaterEqual(enclave.rx["prejoin_blocks"], 1)
+            self.assertLessEqual(enclave.rx["prejoin_blocks"], fwd.reorder_window + 1)
+
+    def test_key_material_cannot_starve_data(self):
+        """Quantum-safe key objects are large; with a short key period on the small backward
+        channel they could fill every block.  While data is waiting they may take at most
+        key_share of a block, so data keeps flowing.  (Regression: key material had unlimited
+        priority and could occupy the channel completely.)"""
+        try:
+            L.kem()
+        except Exception as e:
+            self.skipTest(f"no ML-KEM backend: {e}")
+        with VirtualClock() as clock:
+            fwd = L.forward_config(era_blocks=12, key_switch_blocks=6, key_repeat_blocks=4, future_margin_s=1e9, loss_timeout_blocks=1e9)
+            bwd = L.backward_config(era_blocks=6, key_switch_blocks=4, key_repeat_blocks=3, future_margin_s=1e9, loss_timeout_blocks=1e9)
+            got_x = bytearray()
+            enclave, external, _ = L.make_link("pq", fwd, bwd, on_external_data=got_x.extend)
+            seconds = 3.0
+            data_capacity = seconds / bwd.interval * bwd.k / bwd.m * bwd.app_per_symbol     # if there were no key traffic at all
+            msg = self.rand_bytes(int(1.2 * data_capacity)); enclave.feed(msg)                # more than the channel can carry
+            self.run_for(clock, enclave, external, seconds)
+            self.assertGreaterEqual(len(got_x), 0.45 * data_capacity, "data got at least ~half the channel")
+            self.assertTrue(msg.startswith(bytes(got_x)), "and what arrived is intact")
+            self.assertGreaterEqual(external.rx["max_used_gen"], 5, "while keys still advanced")
+
+    def test_switch_delay_longer_than_a_key_period_is_rejected(self):
+        """key_switch_blocks > era_blocks announces generations faster than they can come into
+        use; the configuration is refused with a clear error.  key_share must be in (0, 1]."""
+        era = self.rng.randint(1, 20)
+        with self.assertRaisesRegex(ValueError, "key_switch_blocks"):
+            L.backward_config(era_blocks=era, key_switch_blocks=era + self.rng.randint(1, 10)).validate()
+        L.backward_config(era_blocks=era, key_switch_blocks=era, key_repeat_blocks=1).validate()     # equal is allowed
+        for bad in (0, -0.1, 1.01):
+            with self.assertRaisesRegex(ValueError, "key_share"):
+                L.forward_config(key_share=bad).validate()
+
+    def test_reserved_generation_numbers_are_ignored_in_key_frames(self):
+        """A key frame naming a generation in the reserved range (at or above MAX_GEN, where the
+        bootstrap and beacon markers live) is ignored: it creates no state and moves no numbering."""
+        enclave, external, *_ = offline_link("classical", SEED)
+        pump(enclave, external, 40)
+        target0, own0 = enclave._gen_target, dict(enclave.kx.peer)
+        for gen in (L.MAX_GEN, L.GEN_BEACON, L.GEN_NONE, self.rng.randint(L.MAX_GEN, 0xFFFFFFFF)):
+            body = L.KF.pack(L.K_ADVERT, gen, 0, 1) + self.rand_bytes(32)
+            self.assertEqual(enclave._key_frame(body), [])
+        self.assertEqual(enclave._gen_target, target0)
+        self.assertEqual(enclave.kx.peer, own0)
+
+
+class TestNetworkTestsFraming(SeededTest):
+    """The record framing network_tests.py uses to tell which data was lost: everything that
+    tool reports rests on the parser finding the next good record after a hole in the stream."""
+
+    def setUp(self):
+        super().setUp()
+        try:
+            import network_tests
+        except ImportError as e:
+            self.skipTest(f"network_tests.py not found: {e}")
+        self.N = network_tests
+
+    def records(self, n):
+        pay = self.N.Payloads(SEED, 16, 600)
+        return [(seq, pay.make(seq)) for seq in range(n)], pay
+
+    def test_round_trip_in_arbitrary_pieces(self):
+        """Records fed in randomly sized pieces come out whole, in order, with nothing skipped."""
+        recs, _ = self.records(200)
+        stream = b"".join(self.N.frame(self.N.T_DATA, seq, p) for seq, p in recs)
+        parser, out, i = self.N.RecordParser(16384), [], 0
+        while i < len(stream):
+            j = i + self.rng.randint(1, 700)
+            out += parser.feed(stream[i:j]); i = j
+        self.assertEqual([(seq, p) for _, _, seq, p in out], recs)
+        self.assertEqual(parser.skipped, 0)
+        self.assertEqual(parser.bad_crc, 0)
+
+    def test_resynchronises_after_holes(self):
+        """Cutting random spans out of the stream (as a lost block does) loses only the records
+        the cut touches: every record wholly outside a cut is still delivered, intact and in order."""
+        recs, _ = self.records(300)
+        framed = [self.N.frame(self.N.T_DATA, seq, p) for seq, p in recs]
+        starts, pos = [], 0
+        for f in framed:
+            starts.append(pos); pos += len(f)
+        stream = b"".join(framed)
+        cuts = sorted((a, a + self.rng.randint(50, 1500)) for a in self.rng.sample(range(len(stream) - 2000), 6))
+        keep, last = bytearray(), 0
+        for a, b in cuts:
+            if a > last:
+                keep += stream[last:a]
+            last = max(last, b)
+        keep += stream[last:]
+        untouched = [recs[i] for i, f in enumerate(framed)
+                     if not any(a < starts[i] + len(f) and b > starts[i] for a, b in cuts)]
+        parser = self.N.RecordParser(16384)
+        got = [(seq, p) for _, _, seq, p in parser.feed(bytes(keep))]
+        self.assertEqual(got, untouched)
+        self.assertGreater(parser.skipped, 0)
+
+    def test_damaged_record_is_not_delivered(self):
+        """A record with one flipped bit fails its checksum and is dropped; its neighbours survive."""
+        recs, _ = self.records(20)
+        framed = [bytearray(self.N.frame(self.N.T_DATA, seq, p)) for seq, p in recs]
+        victim = self.rng.randrange(1, 19)
+        framed[victim][self.rng.randrange(self.N.REC.size, len(framed[victim]) - 4)] ^= 1 << self.rng.randrange(8)
+        parser = self.N.RecordParser(16384)
+        got = [seq for _, _, seq, _ in parser.feed(b"".join(bytes(f) for f in framed))]
+        self.assertEqual(got, [i for i in range(20) if i != victim])
+
+    def test_payloads_are_a_function_of_seed_and_sequence(self):
+        """Both ends derive each record's content from (seed, sequence number) alone."""
+        a, b = self.N.Payloads(SEED, 16, 900), self.N.Payloads(SEED, 16, 900)
+        other = self.N.Payloads(SEED + 1, 16, 900)
+        seqs = [self.rng.randrange(10**6) for _ in range(50)]
+        self.assertEqual([a.make(s_) for s_ in seqs], [b.make(s_) for s_ in seqs])
+        self.assertNotEqual([a.make(s_) for s_ in seqs], [other.make(s_) for s_ in seqs])
+        self.assertTrue(all(16 <= len(a.make(s_)) <= 900 for s_ in seqs))
 
 
 class TestMakeLink(SeededTest):
