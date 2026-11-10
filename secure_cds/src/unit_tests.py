@@ -802,6 +802,11 @@ class TestPeerReceiving(SeededTest):
         """Random data fed each way arrives intact, and both directions advance past bootstrap."""
         for mode in ("classical", "pq"):
             with self.subTest(mode=mode):
+                if mode == "pq":
+                    try:
+                        L.kem()
+                    except Exception as e:
+                        self.skipTest(f"no ML-KEM backend: {e}")
                 enclave, external, got_e, got_x, _ = offline_link(mode, SEED)
                 msg_f, msg_b = self.rand_bytes(40_000), self.rand_bytes(6_000)
                 external.feed(msg_f); enclave.feed(msg_b)

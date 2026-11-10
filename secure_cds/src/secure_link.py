@@ -1168,6 +1168,12 @@ def hostport(s):
 def _selftest():
     """Both peers in this process over loopback (the original demo)."""
     for mode in ("classical", "pq"):
+        if mode == "pq":
+            try:
+                kem()
+            except Exception:
+                print("[pq] skipped: no ML-KEM library is installed (pip install pqcrypto, or kyber-py)")
+                continue
         got_e, got_x = bytearray(), bytearray()
         fwd, bwd = forward_config(era_blocks=12, key_switch_blocks=6), backward_config(era_blocks=6, key_switch_blocks=4)
         enclave, external, _ = make_link(mode, fwd, bwd, on_enclave_data=got_e.extend, on_external_data=got_x.extend)
