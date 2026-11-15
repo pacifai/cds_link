@@ -11,33 +11,98 @@
     ],
   },
   "files": [
-    { "kind": "folder", "path": "secure_cds_C", "target-membership": [ "secure_cds_C" ] },
+    { "path": "README.md" },
+    {
+      "kind": "group",
+      "path": "fixed_rate_sender",
+      "children": [
+        { "kind": "folder", "path": "include" },
+        { "path": "fifo.c", "target-membership": [ "sender/compile-sources", "test_fifo/compile-sources" ] },
+        { "path": "sender.c", "target-membership": [ "sender/compile-sources" ] },
+        { "path": "receiver.c", "target-membership": [ "receiver/compile-sources" ] },
+        { "path": "Makefile" },
+      ],
+    },
+    {
+      "kind": "group",
+      "path": "tests",
+      "children": [
+        { "path": "check.h" },
+        { "path": "test_fifo.c", "target-membership": [ "test_fifo/compile-sources" ] },
+        { "path": "test_link.c", "target-membership": [ "test_link/compile-sources" ] },
+        { "path": "Makefile" },
+        { "path": "README.md" },
+      ],
+    },
     {
       "kind": "group",
       "name": "Products",
       "children": [
-        { "path": "<PRODUCTS>/secure_cds_C", "id": "78C6622B30A609D9008C13E7", "type": "compiled.mach-o.executable", "index": false },
+        { "path": "<PRODUCTS>/sender", "id": "78C6622B30A609D9008C13E7", "type": "compiled.mach-o.executable", "index": false },
+        { "path": "<PRODUCTS>/receiver", "id": "CC094DC25F455DE0981F2B13", "type": "compiled.mach-o.executable", "index": false },
+        { "path": "<PRODUCTS>/test_fifo", "id": "41B356BB02B409D6F419016B", "type": "compiled.mach-o.executable", "index": false },
+        { "path": "<PRODUCTS>/test_link", "id": "A4FE8E47084ABC8B8D5BB548", "type": "compiled.mach-o.executable", "index": false },
       ],
     },
   ],
   "targets": [
     {
-      "name": "secure_cds_C",
+      "name": "sender",
       "id": "78C6622A30A609D9008C13E7",
-      "product": "Products/secure_cds_C",
+      "product": "Products/sender",
       "product-type": "tool",
       "build-phases": [
         "compile-sources",
         "frameworks",
-        {
-          "kind": "copy",
-          "name": "Copy Files",
-          "relative-path": "/usr/share/man/man1/",
-          "scope": "install",
-        },
       ],
       "build-settings": {
         "CODE_SIGN_STYLE": "Automatic",
+        "HEADER_SEARCH_PATHS": "$(SRCROOT)/fixed_rate_sender/include",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+      },
+    },
+    {
+      "name": "receiver",
+      "id": "48A8DE9E87A3F6BB9D17ADCC",
+      "product": "Products/receiver",
+      "product-type": "tool",
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+      ],
+      "build-settings": {
+        "CODE_SIGN_STYLE": "Automatic",
+        "HEADER_SEARCH_PATHS": "$(SRCROOT)/fixed_rate_sender/include",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+      },
+    },
+    {
+      "name": "test_fifo",
+      "id": "699D13E482FF92E408EF5F05",
+      "product": "Products/test_fifo",
+      "product-type": "tool",
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+      ],
+      "build-settings": {
+        "CODE_SIGN_STYLE": "Automatic",
+        "HEADER_SEARCH_PATHS": "$(SRCROOT)/fixed_rate_sender/include",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+      },
+    },
+    {
+      "name": "test_link",
+      "id": "424F19B5126AC23E04790D54",
+      "product": "Products/test_link",
+      "product-type": "tool",
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+      ],
+      "build-settings": {
+        "CODE_SIGN_STYLE": "Automatic",
+        "HEADER_SEARCH_PATHS": "$(SRCROOT)/fixed_rate_sender/include",
         "PRODUCT_NAME": "$(TARGET_NAME)",
       },
     },

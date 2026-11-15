@@ -13,7 +13,7 @@
 # grant the binary CAP_SYS_NICE and CAP_IPC_LOCK.
 
 CC      = cc
-SRC_DIR = ../secure_cds_C/fixed_rate_sender
+SRC_DIR = ../fixed_rate_sender
 CFLAGS  = -std=c11 -O2 -g -Wall -Wextra -I$(SRC_DIR)/include
 LDFLAGS = -pthread
 

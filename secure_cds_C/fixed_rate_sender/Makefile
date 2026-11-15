@@ -2,7 +2,7 @@
 #
 #   make          build both programs
 #   make clean    remove what make built
-#   The tests are in ../../tests (see the README there).
+#   The tests are in ../tests (see the README there).
 #
 # Run:  ./receiver PORT > output.txt                           (Ctrl-C to stop)
 #       ./sender DEST_IP DEST_PORT PACKETS_PER_SECOND [CPU] < input.txt

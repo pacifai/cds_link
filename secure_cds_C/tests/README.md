@@ -4,13 +4,13 @@ Two test programs:
 
 - **`test_fifo`**: unit tests for the lock-free, single-producer /
   single-consumer FIFO in
-  [`../secure_cds_C/fixed_rate_sender/fifo.c`](../secure_cds_C/fixed_rate_sender/fifo.c)
-  and [`include/fifo.h`](../secure_cds_C/fixed_rate_sender/include/fifo.h).
+  [`../fixed_rate_sender/fifo.c`](../fixed_rate_sender/fifo.c)
+  and [`include/fifo.h`](../fixed_rate_sender/include/fifo.h).
   The FIFO sits between the application, which enqueues data, and the
   sender's pacer thread, which dequeues one item per packet (or a dummy when
   there is nothing to send).
 - **`test_link`**: end-to-end tests of the real sender program
-  ([`sender.c`](../secure_cds_C/fixed_rate_sender/sender.c)) over UDP on
+  ([`sender.c`](../fixed_rate_sender/sender.c)) over UDP on
   loopback.  These check the size of every packet, the rate and spacing of
   the packets, that data and dummies leave at the same time relative to
   their tick, and what happens when the sender is held up.
@@ -30,7 +30,7 @@ make clean   # remove the built binaries
 
 The only requirements are a C11 compiler (`cc`) and POSIX threads, `fork`
 and `pipe`.  Everything runs on macOS and Linux.  `make link` builds its
-own copy of the sender from `../secure_cds_C/fixed_rate_sender/` and runs
+own copy of the sender from `../fixed_rate_sender/` and runs
 it, so there is no need to build the sender first.  The link tests take
 about ten seconds.
 
