@@ -11,12 +11,15 @@ CC      = cc
 CFLAGS  = -std=c11 -O2 -Wall -Wextra -Iinclude
 LDFLAGS = -pthread
 
-HEADERS = include/constants.h include/fifo.h
+HEADERS  = include/constants.h include/fifo.h include/platform.h
+
+# Both platform files are always compiled; the one for the other OS is empty.
+PLATFORM = platform/sender_linux.c platform/sender_mac.c
 
 all: sender receiver
 
-sender: sender.c fifo.c $(HEADERS)
-	$(CC) $(CFLAGS) $(LDFLAGS) sender.c fifo.c -o sender
+sender: sender.c fifo.c $(PLATFORM) $(HEADERS)
+	$(CC) $(CFLAGS) $(LDFLAGS) sender.c fifo.c $(PLATFORM) -o sender
 
 receiver: receiver.c include/constants.h
 	$(CC) $(CFLAGS) receiver.c -o receiver

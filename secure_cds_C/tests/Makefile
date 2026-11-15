@@ -50,8 +50,10 @@ test_link: test_link.c check.h $(SRC_DIR)/include/constants.h
 	$(CC) $(CFLAGS) $(LDFLAGS) test_link.c -o $@ -lm
 
 # The sender under test, built here from its sources.
-sender: $(SRC_DIR)/sender.c $(SRC_DIR)/fifo.c $(HEADERS)
-	$(CC) $(CFLAGS) $(LDFLAGS) $(SRC_DIR)/sender.c $(SRC_DIR)/fifo.c -o $@
+SENDER_SOURCES = $(SRC_DIR)/sender.c $(SRC_DIR)/fifo.c \
+                 $(SRC_DIR)/platform/sender_linux.c $(SRC_DIR)/platform/sender_mac.c
+sender: $(SENDER_SOURCES) $(HEADERS) $(SRC_DIR)/include/platform.h
+	$(CC) $(CFLAGS) $(LDFLAGS) $(SENDER_SOURCES) -o $@
 
 clean:
 	rm -rf test_fifo test_fifo_asan test_fifo_tsan test_link sender *.dSYM

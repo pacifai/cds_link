@@ -25,19 +25,26 @@
           ],
         },
         { "path": "sender.c", "target-membership": [ "sender/compile-sources" ] },
+        { "kind": "folder", "path": "platform", "target-membership": [ "sender" ] },
         { "path": "receiver.c", "target-membership": [ "receiver/compile-sources" ] },
         { "path": "Makefile" },
         { "path": "README.md" },
       ],
     }, {
-      "kind": "group",
+      "kind": "folder",
       "path": "tests",
-      "children": [
-        { "path": "check.h" },
-        { "path": "test_fifo.c", "target-membership": [ "test_fifo/compile-sources" ] },
-        { "path": "test_link.c", "target-membership": [ "test_link/compile-sources" ] },
-        { "path": "Makefile" },
-        { "path": "README.md" },
+      "membership-exceptions": [
+        {
+          "target": "test_fifo",
+          "inclusions": [
+            "test_fifo.c",
+          ],
+        }, {
+          "target": "test_link",
+          "inclusions": [
+            "test_link.c",
+          ],
+        },
       ],
     }, {
       "kind": "group",

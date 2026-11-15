@@ -1,7 +1,7 @@
 /*
  * sender.c -- sends one fixed-size UDP packet at every tick, never fragmented.
  *
- * The application (main) reads lines from standard input and enqueues each
+ * The default runnable (main) reads lines from standard input and enqueues each
  * as one item.  The sender thread dequeues one item per tick and sends it.
  * When nothing is queued, the FIFO supplies a dummy (all zeros), so a packet
  * goes out at every tick regardless.  The program ends at end of input, once
@@ -12,24 +12,26 @@
  *                                            on its own CPU core)
  *
  * Holding the rate.  The sender thread
- *   - runs at real-time priority, so ordinary processes cannot delay it;
- *   - works in memory locked in place, so it never waits for a page fault;
- *   - sleeps until just before each tick, then watches the clock to the tick;
+ *   - runs at real-time priority, so ordinary processes cannot delay it
+ *   - works in memory locked in place, so it never waits for a page fault
+ *   - sleeps until just before each tick, then watches the clock to the tick
  *   - prepares each packet during the interval before its tick, so that at
- *     the tick itself the only work is send();
- *   - on Linux, runs only on its own CPU core, and the main thread is kept
- *     off it.
- * The first two are required: the program refuses to start without them,
+ *     the tick itself the only work is send()
+ *   - (Linux only) runs only on its own CPU core, separate from the main thread.
+ * The first two items above are required: the program refuses to start without them,
  * because a sender that can be delayed by other work shows those delays on
  * the wire.  The core is requested, and a warning is printed if it cannot be
- * had (macOS cannot pin a thread to a core at all).
+ * had (e.g. macOS cannot pin a thread to a core).
  *
- * What a program cannot do: stop the operating system from running other
- * work on the sender's core.  For that, reserve the core when the machine
- * boots, e.g. kernel parameters  isolcpus=3 nohz_full=3 rcu_nocbs=3  for
- * core 3, and steer network-card interrupts to other cores.
+ * Limitations:
+ * - The operating system can run other work on the sender's core, causing interference.
+ *   * Mitigate in hardware or by reserving the core when the machine
+ *   * boots, e.g. kernel parameters  isolcpus=3 nohz_full=3 rcu_nocbs=3  for
+ *   * core 3, and steer network-card interrupts to other cores.
  *
- * Build:  cc -std=c11 -O2 -Wall -Wextra -pthread -Iinclude sender.c fifo.c -o sender
+ * Build:  cc -std=c11 -O2 -Wall -Wextra -pthread -Iinclude \
+ *            sender.c fifo.c platform/sender_linux.c platform/sender_mac.c -o sender
+ *         (or: make)
  * Run:    ./sender DEST_IP DEST_PORT PACKETS_PER_SECOND [CPU] < input.txt
  *         ./sender 127.0.0.1 5000 1000 < input.txt      (CPU chosen automatically)
  *         ./sender 127.0.0.1 5000 1000 3 < input.txt    (sender on CPU 3; Linux only)
@@ -37,12 +39,13 @@
  * CAP_SYS_NICE and CAP_IPC_LOCK, or matching "ulimit -r" and "ulimit -l"
  * limits.  On macOS an ordinary user can have both.
  *
- * Runs on Linux and macOS.  The parts that differ are gathered in the
- * "Platform" section below; everything else is common.
+ * Runs on Linux and macOS.  The parts that differ are declared in
+ * include/platform.h and implemented in platform/sender_linux.c and
+ * platform/sender_mac.c; everything here is common.
  */
 
 #if defined(__linux__)
-#define _GNU_SOURCE /* for CPU affinity (pthread_setaffinity_np) and getline() */
+#define _GNU_SOURCE /* for getline() */
 #endif
 
 #include <arpa/inet.h>
@@ -56,22 +59,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/types.h>
-#include <time.h>
 #include <unistd.h>
-
-#if defined(__APPLE__)
-#include <mach/mach.h>
-#include <mach/mach_time.h>
-#include <mach/thread_policy.h>
-#elif !defined(__linux__)
-#error "sender.c supports Linux and macOS"
-#endif
 
 #include "constants.h"
 #include "fifo.h"
+#include "platform.h"
 
 /* ------------------------------------------------------------------------ */
 /* The sender                                                               */
@@ -81,292 +75,33 @@
 typedef struct {
     const char *destination_ip;
     uint16_t    destination_port;
-    long        packets_per_second;   /* PACKETS_PER_SECOND_MIN to _MAX       */
+    long        packets_per_second;   /* in the range PACKETS_PER_SECOND_MIN ... _MAX       */
     int         cpu;                  /* core for the sender thread; -1: none */
 } sender_config_t;
 
+/* Sender thread totals.  Not thread-safe: read only after sender_stop(). */
 typedef struct {
-    uint64_t packets;            /* every packet sent                         */
-    uint64_t data_packets;
-    uint64_t dummy_packets;
-    uint64_t late_packets;       /* sent over half an interval after its tick */
-    uint64_t missed_ticks;       /* ticks skipped, no packet sent (see sender_thread) */
-    int64_t  worst_lateness_ns;
-    uint64_t send_errors;
+    uint64_t packets;            /* # of packets sent so far (including failed sends) */
+    uint64_t data_packets;       /* # of packets carrying queued data                 */
+    uint64_t dummy_packets;      /* # of dummy packets sent when the FIFO was empty   */
+    uint64_t late_packets;       /* # of packets sent over half an interval late      */
+    uint64_t missed_ticks;       /* # of ticks skipped with no packet sent            */
+    int64_t  worst_lateness_ns;  /* the greatest delay of any packet sent, in ns      */
+    uint64_t send_errors;        /* # of  failed or incomplete sends                  */
 } sender_stats_t;
 
-/* What the sender thread obtained when it started (see realtime_setup). */
+/* One sender: its settings, its thread, and the state shared with main. */
 typedef struct {
-    bool on_own_cpu;             /* pinned to config.cpu                      */
-    bool realtime;               /* running at real-time priority             */
-    int  pin_error;              /* errno values, if not                      */
-    int  realtime_error;
-} realtime_status_t;
-
-typedef struct {
-    sender_config_t   config;
-    long              interval_ns;        /* whole nanoseconds per tick        */
-    long              interval_remainder; /* see next_interval_ns()            */
-    fifo_t            fifo;               /* main enqueues; sender dequeues    */
-    int               socket_fd;
-    pthread_t         thread;
-    atomic_bool       started;            /* realtime_status is filled in      */
-    atomic_bool       stop_requested;
-    realtime_status_t realtime_status;
-    sender_stats_t    stats;              /* final once the thread has ended   */
+    sender_config_t   config;             /* settings passed to sender_start()           */
+    fifo_t            fifo;               /* data to send: main adds, sender removes     */
+    int               socket_fd;          /* UDP socket, connected to the destination    */
+    pthread_t         thread;             /* the sender thread                           */
+    atomic_bool       started;            /* set by the sender once realtime_status
+                                             is ready to read                            */
+    atomic_bool       stop_requested;     /* set by main to tell the sender to stop      */
+    realtime_status_t realtime_status;    /* the core and priority the sender got        */
+    sender_stats_t    stats;              /* totals; read only after sender_stop()       */
 } sender_t;
-
-/* ------------------------------------------------------------------------ */
-/* Platform.  Everything that differs between Linux and macOS.              */
-/* ------------------------------------------------------------------------ */
-
-/* Nanoseconds on a monotonic clock, in one int64_t. */
-static int64_t now_ns(void);
-
-/* Sleeps until `deadline_ns` on that clock; returns at once if it has passed. */
-static void sleep_until(int64_t deadline_ns);
-
-/* Sets "don't fragment" on a UDP socket.  Returns 0, or -1 after printing the reason. */
-static int set_dont_fragment(int fd);
-
-/*
- * Pins the calling thread to `cpu` (if cpu >= 0) and raises it to real-time
- * priority, for a thread that runs once per `interval_ns`.  Each step is
- * tried on its own; the result says which succeeded and why the others did
- * not.  Called by the sender thread on itself.
- */
-static realtime_status_t realtime_setup(int cpu, long interval_ns);
-
-/* Keeps the calling thread (main) off `cpu`.  Returns 0, or an errno value. */
-static int keep_off_cpu(int cpu);
-
-/* A core to give the sender when none is named, or -1 if none can be kept separate. */
-static int choose_cpu(void);
-
-/* Whether this process may run on `cpu`. */
-static bool cpu_is_usable(long cpu);
-
-/* Why choose_cpu() may return -1, for the warning. */
-static const char *no_separate_core_reason;
-
-/*
- * Locks in memory everything the sender thread touches while it runs.
- * Called from main after the thread has started.  Returns 0, or an errno value.
- */
-static int lock_memory(sender_t *sender);
-
-#if defined(__linux__)
-
-static int64_t now_ns(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (int64_t)now.tv_sec * NANOSECONDS_PER_SECOND + now.tv_nsec;
-}
-
-static void sleep_until(int64_t deadline_ns)
-{
-    struct timespec deadline = {
-        .tv_sec  = (time_t)(deadline_ns / NANOSECONDS_PER_SECOND),
-        .tv_nsec = (long)(deadline_ns % NANOSECONDS_PER_SECOND)
-    };
-    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, NULL) == EINTR) {
-        /* A signal woke us early.  Sleep again until the same deadline. */
-    }
-}
-
-static int set_dont_fragment(int fd)
-{
-    /*
-     * IP_PMTUDISC_PROBE sets the DF flag on every packet and never splits
-     * one on this host.  It also ignores "packet too big" messages from the
-     * network, which are not authenticated: with IP_PMTUDISC_DO instead, a
-     * forged one could make every send() fail.
-     */
-    int dont_fragment = IP_PMTUDISC_PROBE;
-    if (setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &dont_fragment, sizeof dont_fragment) != 0) {
-        perror("setsockopt(IP_MTU_DISCOVER)");
-        return -1;
-    }
-    return 0;
-}
-
-static realtime_status_t realtime_setup(int cpu, long interval_ns)
-{
-    (void)interval_ns;   /* SCHED_FIFO has no notion of a period */
-    realtime_status_t status = {0};
-
-    if (cpu >= 0) {
-        cpu_set_t only_this_cpu;
-        CPU_ZERO(&only_this_cpu);
-        CPU_SET((size_t)cpu, &only_this_cpu);        /* cpu >= 0 here */
-        status.pin_error  = pthread_setaffinity_np(pthread_self(), sizeof only_this_cpu, &only_this_cpu);
-        status.on_own_cpu = (status.pin_error == 0);
-    }
-
-    /* SCHED_FIFO: runs as soon as it is ready, ahead of every ordinary thread. */
-    struct sched_param priority = { .sched_priority = SENDER_REALTIME_PRIORITY };
-    status.realtime_error = pthread_setschedparam(pthread_self(), SCHED_FIFO, &priority);
-    status.realtime       = (status.realtime_error == 0);
-    return status;
-}
-
-static int keep_off_cpu(int cpu)
-{
-    cpu_set_t allowed;
-    if (sched_getaffinity(0, sizeof allowed, &allowed) != 0) {
-        return errno;
-    }
-    CPU_CLR((size_t)cpu, &allowed);                  /* callers pass cpu >= 0 */
-    return pthread_setaffinity_np(pthread_self(), sizeof allowed, &allowed);
-}
-
-/*
- * The highest-numbered core this process may use, so that core 0, where the
- * system tends to put its own work, is avoided.  -1 if the process may use
- * only one core, since then no core can be kept separate.
- */
-static int choose_cpu(void)
-{
-    cpu_set_t allowed;
-    if (sched_getaffinity(0, sizeof allowed, &allowed) != 0 || CPU_COUNT(&allowed) < 2) {
-        return -1;
-    }
-    for (int cpu = CPU_SETSIZE - 1; cpu >= 0; cpu--) {
-        if (CPU_ISSET((size_t)cpu, &allowed)) {
-            return cpu;
-        }
-    }
-    return -1;
-}
-
-static bool cpu_is_usable(long cpu)
-{
-    cpu_set_t allowed;
-    return cpu >= 0 && cpu < CPU_SETSIZE
-        && sched_getaffinity(0, sizeof allowed, &allowed) == 0
-        && CPU_ISSET((size_t)cpu, &allowed);
-}
-
-static const char *no_separate_core_reason = "this process may use only one core (see: taskset -p $$)";
-
-static int lock_memory(sender_t *sender)
-{
-    /*
-     * Lock everything now mapped: the sender's stack and the FIFO included.
-     * Only MCL_CURRENT: with MCL_FUTURE, every later allocation would count
-     * against the lock limit and fail once it was reached.  The sender
-     * thread allocates nothing.
-     */
-    (void)sender;
-    return mlockall(MCL_CURRENT) == 0 ? 0 : errno;
-}
-
-#elif defined(__APPLE__)
-
-/* mach_absolute_time() ticks per nanosecond, as a fraction numer/denom. */
-static mach_timebase_info_data_t timebase;
-
-static uint64_t ns_to_mach(int64_t ns)
-{
-    if (timebase.denom == 0) {
-        mach_timebase_info(&timebase);
-    }
-    return (uint64_t)ns * timebase.denom / timebase.numer;
-}
-
-static int64_t now_ns(void)
-{
-    /* CLOCK_UPTIME_RAW is mach_absolute_time() in nanoseconds: the clock mach_wait_until() uses. */
-    return (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-}
-
-static void sleep_until(int64_t deadline_ns)
-{
-    if (deadline_ns > now_ns()) {
-        mach_wait_until(ns_to_mach(deadline_ns));
-    }
-}
-
-static int set_dont_fragment(int fd)
-{
-    /* macOS has no path-MTU mode to choose; this sets the DF flag on every packet. */
-    int dont_fragment = 1;
-    if (setsockopt(fd, IPPROTO_IP, IP_DONTFRAG, &dont_fragment, sizeof dont_fragment) != 0) {
-        perror("setsockopt(IP_DONTFRAG)");
-        return -1;
-    }
-    return 0;
-}
-
-static realtime_status_t realtime_setup(int cpu, long interval_ns)
-{
-    realtime_status_t status = {0};
-
-    /* macOS cannot pin a thread to a core; the affinity API is only a hint, and ignored on Apple silicon. */
-    if (cpu >= 0) {
-        status.pin_error = ENOTSUP;
-    }
-
-    /*
-     * The time-constraint policy is how macOS schedules audio and other
-     * periodic real-time threads: a thread that, every `period`, needs up to
-     * `computation` of CPU time, finished within `constraint` of the tick.
-     * Ask for a tenth of the interval, done within half of it.
-     */
-    thread_time_constraint_policy_data_t policy = {
-        .period      = (uint32_t)ns_to_mach(interval_ns),
-        .computation = (uint32_t)ns_to_mach(interval_ns / 10 > 0 ? interval_ns / 10 : 1),
-        .constraint  = (uint32_t)ns_to_mach(interval_ns / 2 > 0 ? interval_ns / 2 : 1),
-        .preemptible = 0
-    };
-    kern_return_t result = thread_policy_set(pthread_mach_thread_np(pthread_self()),
-                                             THREAD_TIME_CONSTRAINT_POLICY,
-                                             (thread_policy_t)&policy,
-                                             THREAD_TIME_CONSTRAINT_POLICY_COUNT);
-    status.realtime       = (result == KERN_SUCCESS);
-    status.realtime_error = status.realtime ? 0 : EPERM;
-    return status;
-}
-
-static int keep_off_cpu(int cpu)
-{
-    (void)cpu;
-    return ENOTSUP;
-}
-
-static int choose_cpu(void)
-{
-    return -1;
-}
-
-static bool cpu_is_usable(long cpu)
-{
-    (void)cpu;
-    return false;
-}
-
-static const char *no_separate_core_reason = "macOS cannot pin a thread to a core";
-
-static int lock_memory(sender_t *sender)
-{
-    /*
-     * macOS has no mlockall(), so lock the two regions the sender thread
-     * touches: the sender (FIFO included) and the thread's own stack.
-     * pthread_get_stackaddr_np() returns the top of the stack.
-     */
-    if (mlock(sender, sizeof *sender) != 0) {
-        return errno;
-    }
-    char  *stack_top  = pthread_get_stackaddr_np(sender->thread);
-    size_t stack_size = pthread_get_stacksize_np(sender->thread);
-    if (mlock(stack_top - stack_size, stack_size) != 0) {
-        return errno;
-    }
-    return 0;
-}
-
-#endif
 
 /* ------------------------------------------------------------------------ */
 /* Packet builder                                                           */
@@ -466,6 +201,12 @@ static void wait_until(int64_t deadline_ns)
     }
 }
 
+/* Whole nanoseconds per interval, rounded down. */
+static long whole_interval_ns(const sender_t *sender)
+{
+    return NANOSECONDS_PER_SECOND / sender->config.packets_per_second;
+}
+
 /*
  * The length of the next interval, in nanoseconds.
  *
@@ -477,8 +218,8 @@ static void wait_until(int64_t deadline_ns)
  */
 static long next_interval_ns(const sender_t *sender, long *carried)
 {
-    long interval = sender->interval_ns;
-    *carried += sender->interval_remainder;
+    long interval = whole_interval_ns(sender);
+    *carried += NANOSECONDS_PER_SECOND % sender->config.packets_per_second;
     if (*carried >= sender->config.packets_per_second) {
         *carried -= sender->config.packets_per_second;
         interval += 1;
@@ -528,7 +269,7 @@ static void *sender_thread(void *argument)
 {
     sender_t *sender = argument;
 
-    sender->realtime_status = realtime_setup(sender->config.cpu, sender->interval_ns);
+    sender->realtime_status = realtime_setup(sender->config.cpu, whole_interval_ns(sender));
     atomic_store(&sender->started, true);
 
     uint8_t     packet[PACKET_BYTES];
@@ -536,7 +277,7 @@ static void *sender_thread(void *argument)
     uint64_t    counter       = 0;
     long        carried       = 0;
     int64_t     deadline_ns   = now_ns();
-    int64_t     late_after_ns = sender->interval_ns / 2;
+    int64_t     late_after_ns = whole_interval_ns(sender) / 2;
 
     /* The packet for the first tick. */
     fifo_dequeue(&sender->fifo, &item);
@@ -637,9 +378,7 @@ static int sender_start(sender_t *sender, const sender_config_t *config)
     }
 
     memset(sender, 0, sizeof *sender);
-    sender->config             = *config;
-    sender->interval_ns        = NANOSECONDS_PER_SECOND / config->packets_per_second;
-    sender->interval_remainder = NANOSECONDS_PER_SECOND % config->packets_per_second;
+    sender->config = *config;
     fifo_init(&sender->fifo);
 
     sender->socket_fd = open_dont_fragment_socket(config->destination_ip, config->destination_port);
@@ -666,7 +405,7 @@ static int sender_start(sender_t *sender, const sender_config_t *config)
     }
 
     /* Lock the memory the sender thread uses, so sending never waits for a page fault. */
-    int memory_error = lock_memory(sender);
+    int memory_error = lock_memory(sender, sizeof *sender, sender->thread);
 
     /* Report what was obtained. */
     const realtime_status_t *rt = &sender->realtime_status;
@@ -715,7 +454,7 @@ static sender_t sender;
 /* Sleeps for one packet interval. */
 static void sleep_one_interval(void)
 {
-    sleep_until(now_ns() + sender.interval_ns);
+    sleep_until(now_ns() + whole_interval_ns(&sender));
 }
 
 /*
