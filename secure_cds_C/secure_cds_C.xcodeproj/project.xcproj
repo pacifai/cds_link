@@ -17,13 +17,19 @@
       "path": "fixed_rate_sender",
       "children": [
         { "kind": "folder", "path": "include" },
-        { "path": "fifo.c", "target-membership": [ "sender/compile-sources", "test_fifo/compile-sources" ] },
+        {
+          "path": "fifo.c",
+          "target-membership": [
+            "sender/compile-sources",
+            "test_fifo/compile-sources",
+          ],
+        },
         { "path": "sender.c", "target-membership": [ "sender/compile-sources" ] },
         { "path": "receiver.c", "target-membership": [ "receiver/compile-sources" ] },
         { "path": "Makefile" },
+        { "path": "README.md" },
       ],
-    },
-    {
+    }, {
       "kind": "group",
       "path": "tests",
       "children": [
@@ -33,8 +39,7 @@
         { "path": "Makefile" },
         { "path": "README.md" },
       ],
-    },
-    {
+    }, {
       "kind": "group",
       "name": "Products",
       "children": [
@@ -60,8 +65,7 @@
         "HEADER_SEARCH_PATHS": "$(SRCROOT)/fixed_rate_sender/include",
         "PRODUCT_NAME": "$(TARGET_NAME)",
       },
-    },
-    {
+    }, {
       "name": "receiver",
       "id": "48A8DE9E87A3F6BB9D17ADCC",
       "product": "Products/receiver",
@@ -75,8 +79,7 @@
         "HEADER_SEARCH_PATHS": "$(SRCROOT)/fixed_rate_sender/include",
         "PRODUCT_NAME": "$(TARGET_NAME)",
       },
-    },
-    {
+    }, {
       "name": "test_fifo",
       "id": "699D13E482FF92E408EF5F05",
       "product": "Products/test_fifo",
@@ -90,8 +93,7 @@
         "HEADER_SEARCH_PATHS": "$(SRCROOT)/fixed_rate_sender/include",
         "PRODUCT_NAME": "$(TARGET_NAME)",
       },
-    },
-    {
+    }, {
       "name": "test_link",
       "id": "424F19B5126AC23E04790D54",
       "product": "Products/test_link",

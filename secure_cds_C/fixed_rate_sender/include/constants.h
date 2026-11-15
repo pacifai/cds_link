@@ -1,7 +1,7 @@
 /*
  * constants.h -- every number the fixed-rate link depends on, in one place.
  * written by Ari Trachtenberg with assistance from Claude
- * verified by Ari Trachtenberg
+ * verified by Ari Trachtenberg.
  *
  * Grouped by what they control.  Each entry states its valid range and why it
  * has its present value.  Ranges the code relies on are enforced by
