@@ -1,0 +1,158 @@
+/*
+ * bench.c -- microseconds per operation for the parts of a packet's path,
+ * in the units of secure_cds/Overview.pptx slide 11 (the Python reference
+ * measures 62.7 us to build and 43.2 us to receive one 1,024-byte packet).
+ *
+ * Forward-channel sizes: 979-byte symbols (1024 - 29 header - 16 tag),
+ * k = 16, r = 6.  Each figure is the median of several runs of a loop.
+ * Build and run with `make bench`.
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "chacha20poly1305.h"
+#include "kdf.h"
+#include "rs.h"
+#include "sha256.h"
+#include "x25519.h"
+
+enum { SYMBOL = 979, K = 16, R = 6, M = 22, RUNS = 7 };
+
+static uint8_t  symbols[M][SYMBOL];
+static uint8_t  decoded[K][SYMBOL];
+static rs_t     rs;
+static uint8_t  key[32], nonce[12], aad[33], ct[SYMBOL], tag[16], pt[SYMBOL];
+
+/** @return the monotonic clock in nanoseconds */
+static int64_t now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+/** @return a < b, for qsort */
+static int compare_i64(const void *a, const void *b)
+{
+    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return (x > y) - (x < y);
+}
+
+/**
+ * Times `iterations` calls of `fn`, RUNS times, and prints the median per-call cost.
+ *
+ * @param name        what is measured
+ * @param fn          the operation
+ * @param iterations  calls per run
+ */
+static void measure(const char *name, void (*fn)(void), int iterations)
+{
+    int64_t per_call[RUNS];
+    for (int run = 0; run < RUNS; run++) {
+        int64_t start = now_ns();
+        for (int i = 0; i < iterations; i++) {
+            fn();
+        }
+        per_call[run] = (now_ns() - start) / iterations;
+    }
+    qsort(per_call, RUNS, sizeof per_call[0], compare_i64);
+    printf("  %-44s %8.2f us\n", name, (double)per_call[RUNS / 2] / 1000.0);
+}
+
+static void op_rs_encode(void)
+{
+    const uint8_t *src[K];
+    uint8_t       *rep[R];
+    for (int j = 0; j < K; j++) {
+        src[j] = symbols[j];
+    }
+    for (int i = 0; i < R; i++) {
+        rep[i] = symbols[K + i];
+    }
+    rs_encode(&rs, src, rep, SYMBOL);
+}
+
+static void op_rs_decode_6_erasures(void)
+{
+    const uint8_t *sym[M];
+    uint8_t       *out[K];
+    for (int i = 0; i < M; i++) {
+        sym[i] = i < R ? NULL : symbols[i];   /* the first 6 sources lost: the worst case, 6 rows rebuilt */
+    }
+    for (int j = 0; j < K; j++) {
+        out[j] = decoded[j];
+    }
+    rs_decode(&rs, sym, SYMBOL, out);
+}
+
+static void op_rs_decode_no_loss(void)
+{
+    const uint8_t *sym[M];
+    uint8_t       *out[K];
+    for (int i = 0; i < M; i++) {
+        sym[i] = symbols[i];
+    }
+    for (int j = 0; j < K; j++) {
+        out[j] = decoded[j];
+    }
+    rs_decode(&rs, sym, SYMBOL, out);
+}
+
+static void op_seal(void)
+{
+    chacha20poly1305_seal(key, nonce, aad, sizeof aad, symbols[0], SYMBOL, ct, tag);
+}
+
+static void op_open(void)
+{
+    chacha20poly1305_open(key, nonce, aad, sizeof aad, ct, SYMBOL, tag, pt);
+}
+
+static void op_gen_mask(void)
+{
+    (void)kdf_gen_mask(key, 12345);
+}
+
+static void op_sha256_1k(void)
+{
+    uint8_t digest[32];
+    sha256(symbols[0], SYMBOL, digest);
+}
+
+static void op_x25519(void)
+{
+    uint8_t out[32];
+    x25519(out, key, symbols[1]);
+}
+
+int main(void)
+{
+    for (int i = 0; i < M; i++) {
+        for (int b = 0; b < SYMBOL; b++) {
+            symbols[i][b] = (uint8_t)(i * 31 + b * 7);
+        }
+    }
+    for (int i = 0; i < 32; i++) {
+        key[i] = (uint8_t)i;
+    }
+    nonce_from_counter(777, nonce);
+    memset(aad, 7, sizeof aad);
+    rs_init(&rs, K, M);
+    op_rs_encode();
+    op_seal();
+
+    printf("Forward channel: %d-byte symbols, k = %d, r = %d  (median of %d runs)\n", SYMBOL, K, R, RUNS);
+    measure("rs_encode, one block (6 repair symbols)", op_rs_encode, 200);
+    measure("rs_decode, 6 sources lost (one block)", op_rs_decode_6_erasures, 200);
+    measure("rs_decode, nothing lost (copies through)", op_rs_decode_no_loss, 200);
+    measure("chacha20poly1305_seal, one packet", op_seal, 2000);
+    measure("chacha20poly1305_open, one packet", op_open, 2000);
+    measure("kdf_gen_mask, one packet", op_gen_mask, 2000);
+    measure("sha256 of one symbol", op_sha256_1k, 2000);
+    measure("x25519 (once per key generation)", op_x25519, 50);
+    return 0;
+}

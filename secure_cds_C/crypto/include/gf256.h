@@ -1,0 +1,94 @@
+/*
+ * gf256.h -- arithmetic in GF(2^8), the field the Reed-Solomon code works in.
+ *
+ * A field element is one byte.  Addition is XOR.  Multiplication is
+ * polynomial multiplication modulo the primitive polynomial
+ *
+ *     x^8 + x^4 + x^3 + x^2 + 1       (0x11D)
+ *
+ * with 2 (the polynomial x) as the generator: its powers 2^0, 2^1, ... 2^254
+ * run through every non-zero element once.  These are the same choices as
+ * the Python reference (secure_link.py, `_PRIM` and `_init_gf`, lines 65-80),
+ * so the two implementations compute identical repair symbols.
+ *
+ * Two multiplications are provided:
+ *   gf_mul          by logarithm tables, as the Python does.  One table
+ *                   lookup each way, no conditionals on the operands.
+ *   gf_mul_bitwise  shift-and-reduce, eight fixed steps of AND, XOR and
+ *                   shift with no tables.  This is the form that maps
+ *                   directly onto hardware, and the reference the tests
+ *                   check gf_mul against.
+ *
+ * See src/gf256.c.
+ */
+
+#ifndef GF256_H
+#define GF256_H
+
+#include <stdint.h>
+
+/* ------------------------------------------------------------------------ */
+/* Constants                                                                */
+/* ------------------------------------------------------------------------ */
+
+enum {
+    GF_PRIMITIVE_POLYNOMIAL = 0x11D,  /* x^8 + x^4 + x^3 + x^2 + 1; the 0x100 bit is x^8 */
+    GF_ORDER                = 256,    /* elements in the field                            */
+    GF_MULTIPLICATIVE_ORDER = 255     /* non-zero elements: 2^255 == 1                    */
+};
+
+/* ------------------------------------------------------------------------ */
+/* Tables                                                                   */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * GF_EXP[i] = 2^i for i in 0 ... 254, repeated once more in 255 ... 509 so
+ * that GF_EXP[GF_LOG[a] + GF_LOG[b]] never needs a reduction modulo 255
+ * (the sum of two logarithms is at most 508).  GF_LOG[GF_EXP[i]] = i;
+ * GF_LOG[0] is unused and left 0.  Filled by gf256_init().
+ */
+extern uint8_t GF_EXP[2 * GF_ORDER];
+extern uint8_t GF_LOG[GF_ORDER];
+
+/* ------------------------------------------------------------------------ */
+/* Functions                                                                */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Fills GF_EXP and GF_LOG.  Call once before any other function here; calling
+ * it again is harmless.  Mirrors `_init_gf` in secure_link.py.
+ */
+void gf256_init(void);
+
+/**
+ * Multiplies by table lookup: 2^(log a + log b), or 0 if either factor is 0.
+ * Mirrors `_gf_mul` in secure_link.py.
+ *
+ * @param a  a field element
+ * @param b  a field element
+ * @return the product
+ */
+uint8_t gf_mul(uint8_t a, uint8_t b);
+
+/**
+ * Multiplies without tables: for each bit of `b`, from the lowest, XOR in `a`
+ * if the bit is set, then shift `a` left and reduce by the primitive
+ * polynomial if it overflowed 8 bits.  Exactly eight steps for any input.
+ *
+ * @param a  a field element
+ * @param b  a field element
+ * @return the product
+ */
+uint8_t gf_mul_bitwise(uint8_t a, uint8_t b);
+
+/**
+ * The multiplicative inverse: 2^(255 - log a), so that a * inv(a) = 1.
+ * Mirrors `gf_inv` in secure_link.py.
+ *
+ * @param a  a non-zero field element (0 has no inverse; the result for 0 is
+ *           unspecified, as in the Python)
+ * @return the inverse
+ */
+uint8_t gf_inv(uint8_t a);
+
+#endif /* GF256_H */

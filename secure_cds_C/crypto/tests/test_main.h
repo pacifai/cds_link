@@ -1,0 +1,116 @@
+/*
+ * test_main.h -- what every test program here shares: the CHECK macros of
+ * fixed_rate_sender/tests/check.h, a byte-array check, a hex decoder for
+ * the vectors quoted from RFCs, and the runner that test_fifo.c's main()
+ * uses, so that each test file is only its tests and a table of them.
+ *
+ * Usage:
+ *     #include "test_main.h"
+ *     static void test_x(void) { CHECK(...); }
+ *     static const test_case_t tests[] = { TEST(test_x) };
+ *     TEST_MAIN(tests)
+ */
+
+#ifndef TEST_MAIN_H
+#define TEST_MAIN_H
+
+#include "check.h"
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/**
+ * Checks two byte arrays for equality, reporting the first differing byte.
+ *
+ * @param a       first array
+ * @param b       second array
+ * @param length  bytes to compare
+ */
+#define CHECK_BYTES(a, b, length)                                              \
+    do {                                                                       \
+        const uint8_t *a_ = (const uint8_t *)(a), *b_ = (const uint8_t *)(b);  \
+        size_t n_ = (length), i_ = 0;                                          \
+        while (i_ < n_ && a_[i_] == b_[i_]) {                                  \
+            i_++;                                                              \
+        }                                                                      \
+        if (i_ < n_) {                                                         \
+            fprintf(stderr, "    %s:%d: CHECK_BYTES failed: %s vs %s differ "  \
+                    "at byte %zu (0x%02x != 0x%02x)\n", __FILE__, __LINE__,    \
+                    #a, #b, i_, a_[i_], b_[i_]);                               \
+            checks_failed++;                                                   \
+        }                                                                      \
+    } while (0)
+
+/**
+ * Decodes a hex string (spaces and colons allowed, as RFCs print them).
+ *
+ * @param hex  the text
+ * @param out  receives the bytes; must have room for strlen(hex) / 2
+ * @return the number of bytes written
+ */
+static inline size_t hex_to_bytes(const char *hex, uint8_t *out)
+{
+    size_t n = 0;
+    int    high = -1;
+    for (; *hex != '\0'; hex++) {
+        int v;
+        if (*hex >= '0' && *hex <= '9') {
+            v = *hex - '0';
+        } else if (*hex >= 'a' && *hex <= 'f') {
+            v = *hex - 'a' + 10;
+        } else if (*hex >= 'A' && *hex <= 'F') {
+            v = *hex - 'A' + 10;
+        } else {
+            continue;   /* separator */
+        }
+        if (high < 0) {
+            high = v;
+        } else {
+            out[n++] = (uint8_t)(high << 4 | v);
+            high = -1;
+        }
+    }
+    return n;
+}
+
+/**
+ * Fills a buffer with a pattern that depends on `seed`, so inputs are
+ * distinct and reproducible (the same formula as tests/gen_vectors.py).
+ *
+ * @param buf     buffer to fill
+ * @param length  bytes to fill
+ * @param seed    selects the pattern
+ */
+static inline void fill_pattern(uint8_t *buf, size_t length, uint32_t seed)
+{
+    for (size_t i = 0; i < length; i++) {
+        buf[i] = (uint8_t)(seed * 131u + i * 7u + (i * i) / 3u);
+    }
+}
+
+/**
+ * Defines main(): runs every test in the table and exits non-zero if any
+ * check failed.  Same output as fixed_rate_sender/tests/test_fifo.c.
+ *
+ * @param table  the test_case_t array
+ */
+#define TEST_MAIN(table)                                                       \
+    int main(void)                                                             \
+    {                                                                          \
+        size_t n_tests = sizeof (table) / sizeof (table)[0];                   \
+        size_t n_failed = 0;                                                   \
+        for (size_t i = 0; i < n_tests; i++) {                                 \
+            checks_failed = 0;                                                 \
+            (table)[i].fn();                                                   \
+            printf("[%s] %s\n", checks_failed == 0 ? "PASS" : "FAIL", (table)[i].name); \
+            if (checks_failed != 0) {                                          \
+                n_failed++;                                                    \
+            }                                                                  \
+        }                                                                      \
+        printf("\n%zu/%zu tests passed\n", n_tests - n_failed, n_tests);       \
+        return n_failed == 0 ? EXIT_SUCCESS : EXIT_FAILURE;                    \
+    }
+
+#endif /* TEST_MAIN_H */
