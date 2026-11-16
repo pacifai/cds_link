@@ -1,5 +1,5 @@
 /*
- * test_fifo.c -- unit tests for fixed_rate_sender/fifo.c (see fifo.h).
+ * test_fifo.c -- unit tests for fixed_rate_sender/src/fifo.c (see fifo.h).
  *
  * Self-contained: no test framework is needed.  Each test is a function
  * registered in `tests[]` at the bottom; main() runs them all and exits
@@ -21,7 +21,11 @@
 /* Helpers                                                                  */
 /* ------------------------------------------------------------------------ */
 
-/* fifo_t is ~260 KB: allocate on the heap rather than the stack. */
+/**
+ * Allocates and initialises a FIFO on the heap (it is ~260 KB); exits on failure.
+ *
+ * @return the FIFO; free() it when done
+ */
 static fifo_t *new_fifo(void)
 {
     fifo_t *fifo = malloc(sizeof *fifo);
@@ -33,7 +37,13 @@ static fifo_t *new_fifo(void)
     return fifo;
 }
 
-/* Fills `buf` with a pattern that depends on `seed`, so items are distinct. */
+/**
+ * Fills a buffer with a pattern that depends on `seed`, so items are distinct.
+ *
+ * @param buf     buffer to fill
+ * @param length  bytes to fill
+ * @param seed    selects the pattern
+ */
 static void fill_pattern(uint8_t *buf, size_t length, uint32_t seed)
 {
     for (size_t i = 0; i < length; i++) {
@@ -41,6 +51,11 @@ static void fill_pattern(uint8_t *buf, size_t length, uint32_t seed)
     }
 }
 
+/**
+ * @param buf     bytes to test
+ * @param length  number of bytes
+ * @return 1 if every byte is zero, else 0
+ */
 static int all_zero(const uint8_t *buf, size_t length)
 {
     for (size_t i = 0; i < length; i++) {
@@ -51,7 +66,11 @@ static int all_zero(const uint8_t *buf, size_t length)
     return 1;
 }
 
-/* Checks that `item` is a dummy: kind KIND_DUMMY, length 0, data all zero. */
+/**
+ * Checks that an item is a dummy: kind KIND_DUMMY, length 0, data all zero.
+ *
+ * @param item  the item to check
+ */
 static void check_dummy(const fifo_item_t *item)
 {
     CHECK_EQ(item->kind, KIND_DUMMY);
@@ -59,7 +78,13 @@ static void check_dummy(const fifo_item_t *item)
     CHECK(all_zero(item->data, PAYLOAD_BYTES));
 }
 
-/* Checks that `item` holds `length` bytes of pattern `seed`, then zeros. */
+/**
+ * Checks that an item is data holding the given pattern, then zeros.
+ *
+ * @param item    the item to check
+ * @param length  expected data length
+ * @param seed    expected pattern (see fill_pattern)
+ */
 static void check_data(const fifo_item_t *item, size_t length, uint32_t seed)
 {
     uint8_t expected[PAYLOAD_BYTES];
@@ -70,7 +95,14 @@ static void check_data(const fifo_item_t *item, size_t length, uint32_t seed)
     CHECK(all_zero(item->data + length, PAYLOAD_BYTES - length));
 }
 
-/* Enqueues `length` bytes of pattern `seed`; returns the result. */
+/**
+ * Enqueues bytes of a pattern.
+ *
+ * @param fifo    the FIFO
+ * @param length  bytes to enqueue
+ * @param seed    the pattern (see fill_pattern)
+ * @return fifo_enqueue()'s result
+ */
 static fifo_result_t enqueue_pattern(fifo_t *fifo, size_t length, uint32_t seed)
 {
     uint8_t buf[PAYLOAD_BYTES];
@@ -78,7 +110,12 @@ static fifo_result_t enqueue_pattern(fifo_t *fifo, size_t length, uint32_t seed)
     return fifo_enqueue(fifo, buf, length);
 }
 
-/* Sets both counters to `start`, as if `start` items had already passed through. */
+/**
+ * Sets both counters, as if `start` items had already passed through.
+ *
+ * @param fifo   an empty FIFO
+ * @param start  the counter value
+ */
 static void set_counters(fifo_t *fifo, uint32_t start)
 {
     atomic_store(&fifo->enqueue_count, start);
@@ -89,6 +126,7 @@ static void set_counters(fifo_t *fifo, uint32_t start)
 /* fifo_init                                                                */
 /* ------------------------------------------------------------------------ */
 
+/** fifo_init() on garbage memory leaves an empty FIFO with zeroed slots. */
 static void test_init_empties_fifo(void)
 {
     fifo_t *fifo = malloc(sizeof *fifo);
@@ -103,6 +141,7 @@ static void test_init_empties_fifo(void)
     free(fifo);
 }
 
+/** fifo_init() on a FIFO holding items empties it. */
 static void test_init_resets_used_fifo(void)
 {
     fifo_t *fifo = new_fifo();
@@ -122,6 +161,7 @@ static void test_init_resets_used_fifo(void)
 /* fifo_dequeue on an empty FIFO                                            */
 /* ------------------------------------------------------------------------ */
 
+/** Dequeuing from an empty FIFO overwrites every field with a dummy. */
 static void test_dequeue_empty_gives_dummy(void)
 {
     fifo_t *fifo = new_fifo();
@@ -133,6 +173,7 @@ static void test_dequeue_empty_gives_dummy(void)
     free(fifo);
 }
 
+/** Repeated dummies leave the counters alone, and the FIFO still works afterwards. */
 static void test_dequeue_empty_repeatedly(void)
 {
     fifo_t *fifo = new_fifo();
@@ -153,6 +194,7 @@ static void test_dequeue_empty_repeatedly(void)
     free(fifo);
 }
 
+/** Once drained, the FIFO gives a dummy, not the stale item still in the slot. */
 static void test_dequeue_after_drain_gives_dummy(void)
 {
     fifo_t *fifo = new_fifo();
@@ -171,6 +213,7 @@ static void test_dequeue_after_drain_gives_dummy(void)
 /* fifo_enqueue: lengths                                                    */
 /* ------------------------------------------------------------------------ */
 
+/** One item goes in and comes out intact; the count follows. */
 static void test_enqueue_dequeue_one(void)
 {
     fifo_t *fifo = new_fifo();
@@ -183,6 +226,7 @@ static void test_enqueue_dequeue_one(void)
     free(fifo);
 }
 
+/** A zero-length item (with NULL data) is accepted and comes out as data. */
 static void test_enqueue_zero_length(void)
 {
     fifo_t *fifo = new_fifo();
@@ -198,6 +242,7 @@ static void test_enqueue_zero_length(void)
     free(fifo);
 }
 
+/** A one-byte item round-trips. */
 static void test_enqueue_one_byte(void)
 {
     fifo_t *fifo = new_fifo();
@@ -208,6 +253,7 @@ static void test_enqueue_one_byte(void)
     free(fifo);
 }
 
+/** A PAYLOAD_BYTES item round-trips. */
 static void test_enqueue_max_length(void)
 {
     fifo_t *fifo = new_fifo();
@@ -218,6 +264,7 @@ static void test_enqueue_max_length(void)
     free(fifo);
 }
 
+/** Over-long items return DATA_TOO_LONG and leave the FIFO untouched. */
 static void test_enqueue_too_long(void)
 {
     fifo_t *fifo = new_fifo();
@@ -237,6 +284,7 @@ static void test_enqueue_too_long(void)
     free(fifo);
 }
 
+/** An over-long item on a full FIFO returns DATA_TOO_LONG, not FIFO_FULL. */
 static void test_enqueue_too_long_checked_before_full(void)
 {
     /* When both errors apply, DATA_TOO_LONG wins: retrying would never help. */
@@ -249,6 +297,7 @@ static void test_enqueue_too_long_checked_before_full(void)
     free(fifo);
 }
 
+/** Enqueue copies the data, so the caller may reuse its buffer at once. */
 static void test_enqueue_copies_data(void)
 {
     /* The caller's buffer may be reused immediately after enqueue. */
@@ -263,6 +312,7 @@ static void test_enqueue_copies_data(void)
     free(fifo);
 }
 
+/** Enqueue does not write to the caller's buffer. */
 static void test_enqueue_does_not_modify_input(void)
 {
     fifo_t *fifo = new_fifo();
@@ -278,6 +328,7 @@ static void test_enqueue_does_not_modify_input(void)
 /* Ordering and capacity                                                    */
 /* ------------------------------------------------------------------------ */
 
+/** Items come out in the order they went in. */
 static void test_fifo_order(void)
 {
     fifo_t *fifo = new_fifo();
@@ -294,6 +345,7 @@ static void test_fifo_order(void)
     free(fifo);
 }
 
+/** Exactly FIFO_SLOTS items fit; the count tracks each one. */
 static void test_fill_to_capacity(void)
 {
     fifo_t *fifo = new_fifo();
@@ -305,6 +357,7 @@ static void test_fill_to_capacity(void)
     free(fifo);
 }
 
+/** A full FIFO returns FIFO_FULL and stays byte-for-byte unchanged. */
 static void test_full_rejects_and_leaves_fifo_unchanged(void)
 {
     fifo_t *fifo = new_fifo();
@@ -332,6 +385,7 @@ static void test_full_rejects_and_leaves_fifo_unchanged(void)
     free(fifo);
 }
 
+/** After FIFO_FULL, one dequeue frees exactly one slot for a retry. */
 static void test_full_then_retry_after_dequeue(void)
 {
     fifo_t *fifo = new_fifo();
@@ -357,6 +411,7 @@ static void test_full_then_retry_after_dequeue(void)
     free(fifo);
 }
 
+/** fifo_count() stays right over a long pseudo-random mix of operations. */
 static void test_count_tracks_interleaved_ops(void)
 {
     fifo_t *fifo = new_fifo();
@@ -392,6 +447,7 @@ static void test_count_tracks_interleaved_ops(void)
 /* Slot reuse and wrap-around                                               */
 /* ------------------------------------------------------------------------ */
 
+/** Items stay correct as the slot index wraps past the end of slots[]. */
 static void test_slot_index_wraps(void)
 {
     /* Push 5 * FIFO_SLOTS items through, keeping a few queued, so every slot
@@ -413,6 +469,7 @@ static void test_slot_index_wraps(void)
     free(fifo);
 }
 
+/** A short item in a reused slot carries none of the previous item's bytes. */
 static void test_reused_slot_has_no_stale_bytes(void)
 {
     /* A long item followed, in the same slot, by a short one: the tail of the
@@ -447,6 +504,7 @@ static void test_reused_slot_has_no_stale_bytes(void)
     free(fifo);
 }
 
+/** Order and count survive the 32-bit counters wrapping to 0. */
 static void test_counter_wrap_ordering(void)
 {
     /* Start the counters just below UINT32_MAX so they wrap to 0 mid-test. */
@@ -468,6 +526,7 @@ static void test_counter_wrap_ordering(void)
     free(fifo);
 }
 
+/** FIFO_FULL is detected when the fill crosses the counter wrap. */
 static void test_counter_wrap_full_detection(void)
 {
     /* Fill across the wrap: FIFO_FULL must still be detected. */
@@ -488,6 +547,7 @@ static void test_counter_wrap_full_detection(void)
     free(fifo);
 }
 
+/** Counters at UINT32_MAX wrap to exactly 0 on the next operation. */
 static void test_counter_wrap_exact_boundary(void)
 {
     /* Both counters at UINT32_MAX: one item takes enqueue_count to 0. */
@@ -520,9 +580,19 @@ typedef struct {
     int       errors;      /* written by the consumer only */
 } stress_t;
 
-/* Item n has length n % (PAYLOAD_BYTES + 1) and pattern seed n. */
+/**
+ * @param n  item number; its pattern seed is also n
+ * @return the length of item n, cycling through 0 ... PAYLOAD_BYTES
+ */
 static size_t stress_length(uint32_t n) { return n % (PAYLOAD_BYTES + 1); }
 
+/**
+ * Enqueues STRESS_ITEMS items, spinning while the FIFO is full; aborts on
+ * any other error.
+ *
+ * @param arg  the stress_t
+ * @return NULL
+ */
 static void *stress_producer(void *arg)
 {
     stress_t *s = arg;
@@ -542,6 +612,13 @@ static void *stress_producer(void *arg)
     return NULL;
 }
 
+/**
+ * Dequeues until STRESS_ITEMS data items have arrived, counting any wrong
+ * item or malformed dummy in s->errors.
+ *
+ * @param arg  the stress_t
+ * @return NULL
+ */
 static void *stress_consumer(void *arg)
 {
     stress_t *s = arg;
@@ -576,6 +653,11 @@ static void *stress_consumer(void *arg)
     return NULL;
 }
 
+/**
+ * Runs a producer and a consumer thread on one FIFO and checks the result.
+ *
+ * @param start  initial counter value, to place the run across a wrap
+ */
 static void run_stress(uint32_t start)
 {
     stress_t s = { .fifo = new_fifo(), .start = start, .errors = 0 };
@@ -593,11 +675,13 @@ static void run_stress(uint32_t start)
     free(s.fifo);
 }
 
+/** One producer and one consumer thread pass every item intact. */
 static void test_concurrent_spsc(void)
 {
     run_stress(0);
 }
 
+/** As test_concurrent_spsc, with the counters wrapping mid-run. */
 static void test_concurrent_spsc_across_wrap(void)
 {
     run_stress(UINT32_MAX - STRESS_ITEMS / 2);
@@ -633,6 +717,10 @@ typedef struct {
     int          write_failed;  /* written by the pacer only */
 } e2e_sender_t;
 
+/**
+ * @param item    the item to encode
+ * @param record  receives RECORD_BYTES bytes
+ */
 static void encode_record(const fifo_item_t *item, uint8_t *record)
 {
     record[0] = item->kind;
@@ -641,6 +729,10 @@ static void encode_record(const fifo_item_t *item, uint8_t *record)
     memcpy(record + 3, item->data, PAYLOAD_BYTES);
 }
 
+/**
+ * @param record  RECORD_BYTES bytes, as written by encode_record()
+ * @param item    receives the item
+ */
 static void decode_record(const uint8_t *record, fifo_item_t *item)
 {
     item->kind   = record[0];
@@ -648,7 +740,14 @@ static void decode_record(const uint8_t *record, fifo_item_t *item)
     memcpy(item->data, record + 3, PAYLOAD_BYTES);
 }
 
-/* Writes all `length` bytes, retrying short writes.  Returns 0 on success. */
+/**
+ * Writes every byte, retrying short writes.
+ *
+ * @param fd      where to write
+ * @param buf     the bytes
+ * @param length  number of bytes
+ * @return 0, or -1 on error
+ */
 static int write_all(int fd, const uint8_t *buf, size_t length)
 {
     while (length > 0) {
@@ -662,8 +761,14 @@ static int write_all(int fd, const uint8_t *buf, size_t length)
     return 0;
 }
 
-/* Reads exactly `length` bytes.  Returns 1 if read, 0 at a clean end of
- * file, and -1 on an error or a record cut short. */
+/**
+ * Reads exactly `length` bytes.
+ *
+ * @param fd      where to read
+ * @param buf     receives the bytes
+ * @param length  number of bytes
+ * @return 1 if read, 0 at a clean end of file, -1 on error or a short record
+ */
 static int read_all(int fd, uint8_t *buf, size_t length)
 {
     size_t got = 0;
@@ -680,9 +785,14 @@ static int read_all(int fd, uint8_t *buf, size_t length)
     return 1;
 }
 
-/* The sender's pacer thread: dequeues and sends until main is done and the
- * FIFO is drained.  `done` is read before the count, so an item enqueued
- * just before `done` was set is always seen. */
+/**
+ * The sender's pacer thread: dequeues and writes records until main is done
+ * and the FIFO is drained.  `done` is read before the count, so an item
+ * enqueued just before `done` was set is always seen.
+ *
+ * @param arg  the e2e_sender_t
+ * @return NULL
+ */
 static void *e2e_pacer(void *arg)
 {
     e2e_sender_t *s = arg;
@@ -703,8 +813,13 @@ static void *e2e_pacer(void *arg)
     return NULL;
 }
 
-/* The child: runs the sender and exits.  Exit status 0 means it sent every
- * item without error. */
+/**
+ * The child: runs the sender and exits, with status 0 if every item was
+ * sent without error.  Never returns.
+ *
+ * @param fd     write end of the pipe
+ * @param start  initial counter value
+ */
 static void e2e_sender_process(int fd, uint32_t start)
 {
     alarm(E2E_TIMEOUT_SECONDS);
@@ -736,6 +851,11 @@ static void e2e_sender_process(int fd, uint32_t start)
     _exit(ok && !s.write_failed ? 0 : 1);
 }
 
+/**
+ * Forks a sender process and checks, as the receiver, everything it sends.
+ *
+ * @param start  initial counter value for the sender's FIFO
+ */
 static void run_end_to_end(uint32_t start)
 {
     int fds[2];
@@ -800,11 +920,13 @@ static void run_end_to_end(uint32_t start)
     CHECK_EQ(WIFEXITED(status) ? WEXITSTATUS(status) : -1, 0);
 }
 
+/** Every item crosses from a sender process to a receiver process intact. */
 static void test_end_to_end(void)
 {
     run_end_to_end(0);
 }
 
+/** As test_end_to_end, with the counters wrapping mid-run. */
 static void test_end_to_end_across_wrap(void)
 {
     run_end_to_end(UINT32_MAX - STRESS_ITEMS / 2);
@@ -844,6 +966,11 @@ static const test_case_t tests[] = {
     TEST(test_end_to_end_across_wrap),
 };
 
+/**
+ * Runs every test in tests[].
+ *
+ * @return EXIT_SUCCESS if all passed, else EXIT_FAILURE
+ */
 int main(void)
 {
     size_t n_tests = sizeof tests / sizeof tests[0];

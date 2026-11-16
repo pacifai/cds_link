@@ -26,6 +26,12 @@
 /* mach_absolute_time() ticks per nanosecond, as a fraction numer/denom. */
 static mach_timebase_info_data_t timebase;
 
+/**
+ * Converts nanoseconds to mach_absolute_time() ticks.
+ *
+ * @param ns  nanoseconds, >= 0
+ * @return the equivalent number of ticks
+ */
 static uint64_t ns_to_mach(int64_t ns)
 {
     if (timebase.denom == 0) {
@@ -88,20 +94,34 @@ realtime_status_t realtime_setup(int cpu, long interval_ns)
     return status;
 }
 
-/* Does nothing on a Mac. */
+/**
+ * Not supported on macOS.
+ *
+ * @param cpu  ignored
+ * @return ENOTSUP
+ */
 int keep_off_cpu(int cpu)
 {
     (void)cpu; // mention the parameter to avoid a compilation warning
     return ENOTSUP;
 }
 
-/* Does nothing on a Mac. */
+/**
+ * Not supported on macOS.
+ *
+ * @return -1
+ */
 int choose_cpu(void)
 {
     return -1;
 }
 
-/* Does nothing on a Mac. */
+/**
+ * Not supported on macOS.
+ *
+ * @param cpu  ignored
+ * @return false
+ */
 bool cpu_is_usable(long cpu)
 {
     (void)cpu; // mention the parameter to avoid a compilation warning

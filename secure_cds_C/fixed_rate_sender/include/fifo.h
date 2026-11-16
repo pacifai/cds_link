@@ -78,28 +78,40 @@ typedef enum {
 /* Functions                                                                */
 /* ------------------------------------------------------------------------ */
 
-/* Empties the FIFO.  Call once, before any other thread uses it. */
+/**
+ * Empties the FIFO.  Call once, before any other thread uses it.
+ *
+ * @param fifo  the FIFO to set up
+ */
 void fifo_init(fifo_t *fifo);
 
-/*
- * Queues `length` bytes of `data` as one item.  Never blocks.
- * `length` may be 0, and `data` is then not read.
- * At most one thread may be enqueuing at any time (in the sender, main).
- * The FIFO does not check this.
+/**
+ * Queues `length` bytes of `data` as one item.  Never blocks.  At most one
+ * thread may enqueue at a time (unchecked).
+ *
+ * @param fifo    the FIFO
+ * @param data    bytes to copy; not read if `length` is 0
+ * @param length  0 to PAYLOAD_BYTES
+ * @return FIFO_ENQUEUED, FIFO_FULL or DATA_TOO_LONG; on error the FIFO is unchanged
  */
 fifo_result_t fifo_enqueue(fifo_t *fifo, const uint8_t *data, size_t length);
 
-/*
- * Writes the next item to `*item`.  Never blocks and never fails.
- * If nothing is queued, the item is a dummy: kind KIND_DUMMY, length 0, and
- * all PAYLOAD_BYTES of data zero.  Encryption, applied when the packet is
- * built, is what makes a dummy indistinguishable from data on the wire.
- * At most one thread may be dequeuing at any time (in the sender, the pacer
- * thread).  The FIFO does not check this.
+/**
+ * Removes the oldest item, or produces a dummy (KIND_DUMMY, length 0, data
+ * zeroed) if the FIFO is empty.  Never blocks or fails.  At most one thread
+ * may dequeue at a time (unchecked).
+ *
+ * @param fifo  the FIFO
+ * @param item  receives the item
  */
 void fifo_dequeue(fifo_t *fifo, fifo_item_t *item);
 
-/* Items queued and not yet dequeued: 0 to FIFO_SLOTS.  Safe from either thread. */
+/**
+ * Safe from either thread.
+ *
+ * @param fifo  the FIFO
+ * @return items queued and not yet dequeued, 0 to FIFO_SLOTS
+ */
 uint32_t fifo_count(fifo_t *fifo);
 
 #endif /* FIFO_H */

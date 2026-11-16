@@ -87,10 +87,11 @@ int keep_off_cpu(int cpu)
     return pthread_setaffinity_np(pthread_self(), sizeof allowed, &allowed);
 }
 
-/*
- * The highest-numbered core this process may use, so that core 0, where the
- * system tends to put its own work, is avoided.  -1 if the process may use
- * only one core, since then no core can be kept separate.
+/**
+ * Picks the highest-numbered allowed core, avoiding core 0, where the system
+ * tends to put its own work.
+ *
+ * @return that core, or -1 if the process may use only one core
  */
 int choose_cpu(void)
 {

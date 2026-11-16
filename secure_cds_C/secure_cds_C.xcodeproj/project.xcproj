@@ -13,36 +13,42 @@
   "files": [
     { "path": "README.md" },
     {
-      "kind": "group",
-      "path": "fixed_rate_sender",
-      "children": [
-        { "kind": "folder", "path": "include" },
-        {
-          "path": "fifo.c",
-          "target-membership": [
-            "sender/compile-sources",
-            "test_fifo/compile-sources",
-          ],
-        },
-        { "path": "sender.c", "target-membership": [ "sender/compile-sources" ] },
-        { "kind": "folder", "path": "platform", "target-membership": [ "sender" ] },
-        { "path": "receiver.c", "target-membership": [ "receiver/compile-sources" ] },
-        { "path": "Makefile" },
-        { "path": "README.md" },
-      ],
-    }, {
       "kind": "folder",
-      "path": "tests",
+      "path": "fixed_rate_sender",
       "membership-exceptions": [
         {
+          "target": "sender",
+          "inclusions": [
+            "main.c",
+            "src/fifo.c",
+            "src/packet.c",
+            "src/platform/sender_linux.c",
+            "src/platform/sender_mac.c",
+            "src/receiver.c",
+            "src/sender.c",
+          ],
+        }, {
+          "target": "receiver",
+          "inclusions": [
+            "main.c",
+            "src/fifo.c",
+            "src/packet.c",
+            "src/platform/sender_linux.c",
+            "src/platform/sender_mac.c",
+            "src/receiver.c",
+            "src/sender.c",
+          ],
+        }, {
           "target": "test_fifo",
           "inclusions": [
-            "test_fifo.c",
+            "src/fifo.c",
+            "tests/test_fifo.c",
           ],
         }, {
           "target": "test_link",
           "inclusions": [
-            "test_link.c",
+            "src/packet.c",
+            "tests/test_link.c",
           ],
         },
       ],

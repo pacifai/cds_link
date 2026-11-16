@@ -4,8 +4,8 @@
  * These functions cover the parts of the sender that differ between Linux
   * and macOS.  There is one implementation of each per platform:
   *
-  *     ../platform/sender_linux.c   (Linux)
-  *     ../platform/sender_mac.c     (macOS)
+  *     ../src/platform/sender_linux.c   (Linux)
+  *     ../src/platform/sender_mac.c     (macOS)
   *
   * Each of those files is guarded by an #if on its own platform macro
   * (__linux__ or __APPLE__), so the build can compile both files on every
@@ -33,40 +33,72 @@ typedef struct {
     int  realtime_error;  /* why real-time priority failed (errno); 0 if it worked */
 } realtime_status_t;
 
-/* Nanoseconds on a monotonic clock, in one int64_t. */
+/**
+ * @return nanoseconds on a monotonic clock
+ */
 int64_t now_ns(void);
 
-/* Sleeps until `deadline_ns` on that clock; returns at once if it has passed. */
+/**
+ * Sleeps until the deadline; returns at once if it has passed.
+ *
+ * @param deadline_ns  when to wake, on the now_ns() clock
+ */
 void sleep_until(int64_t deadline_ns);
 
-/* Sets "don't fragment" on a UDP socket `fd`.  Returns 0, or -1 after printing the reason. */
+/**
+ * Sets "don't fragment" on a UDP socket.
+ *
+ * @param fd  the socket
+ * @return 0 (success), or -1 (failure) after printing the reason
+ */
 int set_dont_fragment(int fd);
 
-/*
- * Pins the calling thread to `cpu` (if cpu >= 0) and raises it to real-time
- * priority, for a thread that runs once per `interval_ns`.  Each step is
- * tried on its own; the result says which succeeded and why the others did
- * not.  Called by the sender thread on itself.
+/**
+ * Pins the calling thread to a core and raises it to real-time priority.
+ * Each step is tried independently.  Called by the sender thread on itself.
+ *
+ * @param cpu          core to pin to; -1 to skip pinning
+ * @param interval_ns  how often the thread runs (used by macOS scheduling)
+ * @return which steps succeeded, and the errno of any that failed
  */
 realtime_status_t realtime_setup(int cpu, long interval_ns);
 
-/* Keeps the calling thread (main) off `cpu`.  Returns 0, or an errno value. */
+/**
+ * Keeps the calling thread off a core.
+ *
+ * @param cpu  the core to avoid, >= 0
+ * @return 0, or an errno value
+ */
 int keep_off_cpu(int cpu);
 
-/* A core to give the sender when none is named, or -1 if none can be kept separate. */
+/**
+ * Picks a core for the sender thread to have to itself, for when the user
+ * does not name one on the command line.  The main thread is then kept
+ * off that core (see `keep_off_cpu`).
+ *
+ * @return the core to pin the sender to, or -1 if the sender cannot have a
+ *         core to itself (the process may use only one core, or the
+ *         platform cannot pin threads); `no_separate_core_reason` says why
+ */
 int choose_cpu(void);
 
-/* Whether this process may run on `cpu`. */
+/**
+ * @param cpu  a core number
+ * @return whether this process may run on `cpu`
+ */
 bool cpu_is_usable(long cpu);
 
 /* The reason provided when choose_cpu() returns -1. */
 extern const char *const no_separate_core_reason;
 
-/*
- * Locks in memory everything the sender thread touches while it runs: the
- * `size` bytes at `region` (the sender and its FIFO) and the stack of
- * `thread`.  Called from `main` after the thread has started.
- * Returns 0 or an errno value.
+/**
+ * Locks in memory everything the sender thread touches.  Called from main
+ * after the thread has started.
+ *
+ * @param region  start of the sender memory region (FIFO included)
+ * @param size    bytes at `region`
+ * @param thread  the sender thread, whose stack is also locked
+ * @return 0, or an errno value
  */
 int lock_memory(const void *region, size_t size, pthread_t thread);
 

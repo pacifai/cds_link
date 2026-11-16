@@ -4,25 +4,27 @@ Two test programs:
 
 - **`test_fifo`**: unit tests for the lock-free, single-producer /
   single-consumer FIFO in
-  [`../fixed_rate_sender/fifo.c`](../fixed_rate_sender/fifo.c)
-  and [`include/fifo.h`](../fixed_rate_sender/include/fifo.h).
+  [`../src/fifo.c`](../src/fifo.c)
+  and [`include/fifo.h`](../include/fifo.h).
   The FIFO sits between the application, which enqueues data, and the
   sender's pacer thread, which dequeues one item per packet (or a dummy when
   there is nothing to send).
-- **`test_link`**: end-to-end tests of the real sender program
-  ([`sender.c`](../fixed_rate_sender/sender.c)) over UDP on
+- **`test_link`**: end-to-end tests of the real sender (`cdslink
+  --sender`, built from [`main.c`](../main.c) and
+  [`src/sender.c`](../src/sender.c)) over UDP on
   loopback.  These check the size of every packet, the rate and spacing of
   the packets, that data and dummies leave at the same time relative to
   their tick, and what happens when the sender is held up.
 
 ## Running
 
-From this directory:
+From this directory (`fixed_rate_sender/tests`):
 
 ```sh
 make         # run all the tests (same as `make test`)
 make fifo    # the FIFO unit tests only
 make link    # the end-to-end sender tests only
+make DEBUG=1 link   # the same, with the sender's statistics printed on stderr
 make asan    # the FIFO tests with AddressSanitizer + UndefinedBehaviorSanitizer
 make tsan    # the FIFO tests with ThreadSanitizer
 make clean   # remove the built binaries
@@ -30,9 +32,12 @@ make clean   # remove the built binaries
 
 The only requirements are a C11 compiler (`cc`) and POSIX threads, `fork`
 and `pipe`.  Everything runs on macOS and Linux.  `make link` builds its
-own copy of the sender from `../fixed_rate_sender/` and runs
+own copy of the sender from `..` (`fixed_rate_sender/`) and runs
 it, so there is no need to build the sender first.  The link tests take
-about ten seconds.
+about ten seconds.  By default that copy is the production build, with no
+packet statistics compiled in; `DEBUG=1` restores them (see
+[`../README.md`](../README.md)).  The
+tests never read the sender's standard error, so they pass either way.
 
 **Permissions for the link tests.**  The sender refuses to run without
 real-time priority and locked memory.  On macOS an ordinary user has both,
@@ -51,8 +56,9 @@ docker run --rm -v "$PWD/..":/src -w /src/tests --cap-add=SYS_NICE \
     --ulimit rtprio=99 --ulimit memlock=-1 gcc:14 make CC=gcc
 ```
 
-Each test prints `[PASS]` or `[FAIL]`, and a failed check prints its file,
-line, and expression.  The program exits with status 0 only if every test
+Each test prints `[PASS]` or `[FAIL]`.  A failed check prints its file,
+line and expression; in the link tests, it prints a `FAIL` row with the
+measured value and the limit.  The program exits with status 0 only if every test
 passes, so `make` can be used in CI or a pre-commit hook.
 
 ## Layout
@@ -61,7 +67,7 @@ passes, so `make` can be used in CI or a pre-commit hook.
 |---|---|
 | `check.h` | The minimal `CHECK` / `CHECK_EQ` / `TEST` harness both programs use |
 | `test_fifo.c` | The FIFO tests and their `main()` |
-| `test_link.c` | The end-to-end sender tests and their `main()`; takes the path to the sender as its argument |
+| `test_link.c` | The end-to-end sender tests and their `main()`; takes the path to `cdslink` as its argument and runs it with `--sender` |
 | `Makefile` | Builds and runs both; sanitizer builds of the FIFO tests |
 
 No test framework is used.  Each test is a `static void test_...(void)`
@@ -150,25 +156,65 @@ of hanging it.
 - `test_end_to_end`: as described.
 - `test_end_to_end_across_wrap`: the same, with the sender's counters rolling over partway through.
 
-These do not exercise the UDP, timing or packet-counter code in `sender.c` and
-`receiver.c`; they test the FIFO as the sender uses it.  The link tests below test the sender itself.
+These do not exercise the UDP, timing or packet-counter code in `src/sender.c`,
+`src/receiver.c` and `src/packet.c`; they test the FIFO as the sender uses it.  The link tests below test the sender itself.
 
 ## Link tests (`test_link`)
 
-Each test runs the sender as a child process at 1,000 packets a second,
-pointed at a UDP socket on 127.0.0.1 that the test opens, in place of
-`receiver.c`.  The sender runs with real-time priority and locked memory,
+Each test runs `cdslink --sender` as a child process at 1,000 packets
+a second, pointed at a UDP socket on 127.0.0.1 that the test opens, in place
+of `cdslink --receiver`.  The sender runs with real-time priority and locked memory,
 as it would in use.  A thread feeds the sender 1,500 lines of every length from
 0 to `PAYLOAD_BYTES` on standard input, pausing for a second halfway so that
 the sender also sends dummies.  The kernel timestamps every packet as it
 arrives (`SO_TIMESTAMP`), so delays in the test program itself do not
-distort the timing.  A summary of each run is printed, e.g.
+distort the timing.  Each test prints its findings as plain sentences under
+short headings.  A checked row starts with `ok` or `FAIL` and states the
+measured value and the limit.  A row with no verdict is context only.
+Everything goes to standard output, so it stays in order when piped.  For
+example:
 
 ```
-    2016 packets (1500 data, 516 dummy), 2016 ticks, 0 missed; tick rate 1000.01/s (asked 1000)
-    gaps (us): min 963, median 1000, p99 1022, max 1041; 0 short, 0 off schedule
-    offset from schedule (us): data mean -0.22 (n=1500), dummies mean +0.63 (n=515), t = -2.22
+=== test_steady_rate ===
+Every line arrives intact, at the requested rate, with no bursts.
+
+  Delivery
+          2011 packets received: 1500 carrying data, 511 dummies.
+    ok    The sender exited with status 0 (want: 0).
+    ok    0 packets were not 1024 bytes long (want: 0).
+    ok    1500 data packets arrived for the 1500 lines sent (want: one each).
+    ...
+
+  Rate (one packet per tick; one tick = 1000 us)
+    ok    The packet counter advanced 999.99 ticks a second (want: 990 to 1010).
+    ok    The counter went backwards or repeated 0 times (want: 0).
+    ok    0 of 2011 ticks had no packet (allowed: 20, i.e. 1%).
+
+  Spacing between packets
+          Usually 1000 us apart; shortest 891 us, longest 1103 us; 99% were 1064 us or less.
+    ok    0 of 2010 packets arrived more than half a tick (500 us) early or late,
+          judged from the packet before (allowed: 20, i.e. 1%).
+    ok    0 packets arrived less than 500 us after the one before, i.e. in a burst
+          (allowed: 2, i.e. 0.1%).
+
+[PASS] test_steady_rate
 ```
+
+The timing test adds a section that explains its statistic in words:
+
+```
+  Departure timing (does a packet leave later after its tick if it carries data?)
+          ...
+          Data packets were on average 0.56 us late (1500 packets).
+          Dummies were on average 0.38 us early (2204 packets).
+    ok    Enough of each kind to compare (want: at least 100 of each).
+    ok    Data packets left 0.94 us later than dummies, +/- 0.78 us of random jitter.
+          The difference is 1.2 times the noise, so the two kinds are indistinguishable.
+          (Fails only if it is over 2.0 us AND over 4.5 times the noise.)
+```
+
+"Times the noise" is Welch's t: the difference divided by its standard
+error.  At the end, the program lists any tests that failed.
 
 Every run checks:
 

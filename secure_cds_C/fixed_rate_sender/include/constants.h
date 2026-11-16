@@ -105,7 +105,7 @@ enum {
 };
 
 /* ------------------------------------------------------------------------ */
-/* 4. Timing.  The packet rate itself is chosen at run time (sender.c).     */
+/* 4. Timing.  The packet rate itself is chosen at run time (main.c).       */
 /* ------------------------------------------------------------------------ */
 
 enum {

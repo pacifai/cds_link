@@ -1,30 +1,42 @@
-# Makefile -- builds the fixed-rate link: the sender and the receiver.
+# Makefile -- builds the fixed-rate link: one program that runs as the
+# sender or the receiver.
 #
-#   make          build both programs
-#   make clean    remove what make built
-#   The tests are in ../tests (see the README there).
+#   make          build cdslink (production: no packet statistics compiled in)
+#   make DEBUG=1  build cdslink with the packet-statistics reports compiled in
+#   make test     build and run the tests in tests/ (see the README there)
+#   make clean    remove what make built, here and in tests/
 #
-# Run:  ./receiver PORT > output.txt                           (Ctrl-C to stop)
-#       ./sender DEST_IP DEST_PORT PACKETS_PER_SECOND [CPU] < input.txt
+# Run:  ./cdslink --receiver PORT > output.txt          (Ctrl-C to stop)
+#       ./cdslink --sender DEST_IP DEST_PORT PACKETS_PER_SECOND [CPU] < input.txt
 
 CC      = cc
 CFLAGS  = -std=c11 -O2 -Wall -Wextra -Iinclude
 LDFLAGS = -pthread
 
-HEADERS  = include/constants.h include/fifo.h include/platform.h
+# DEBUG=1 compiles in the packet-statistics reports printed on stderr (see
+# README.md).  Without it nothing that depends on the traffic is ever printed.
+ifeq ($(DEBUG),1)
+CFLAGS += -DDEBUG
+endif
+
+HEADERS  = include/constants.h include/fifo.h include/packet.h include/platform.h \
+           include/receiver.h include/sender.h include/util.h
 
 # Both platform files are always compiled; the one for the other OS is empty.
-PLATFORM = platform/sender_linux.c platform/sender_mac.c
+PLATFORM = src/platform/sender_linux.c src/platform/sender_mac.c
 
-all: sender receiver
+SOURCES  = main.c src/sender.c src/receiver.c src/packet.c src/fifo.c $(PLATFORM)
 
-sender: sender.c fifo.c $(PLATFORM) $(HEADERS)
-	$(CC) $(CFLAGS) $(LDFLAGS) sender.c fifo.c $(PLATFORM) -o sender
+all: cdslink
 
-receiver: receiver.c include/constants.h
-	$(CC) $(CFLAGS) receiver.c -o receiver
+cdslink: $(SOURCES) $(HEADERS)
+	$(CC) $(CFLAGS) $(LDFLAGS) $(SOURCES) -o cdslink
+
+test:
+	$(MAKE) -C tests
 
 clean:
-	rm -f sender receiver
+	rm -f cdslink
+	$(MAKE) -C tests clean
 
-.PHONY: all clean
+.PHONY: all test clean

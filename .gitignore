@@ -9,5 +9,13 @@ build/
 *.dSYM/
 test_runner
 
+# Binaries built by the fixed_rate_sender Makefiles
+/secure_cds_C/fixed_rate_sender/cdslink
+/secure_cds_C/fixed_rate_sender/tests/cdslink
+/secure_cds_C/fixed_rate_sender/tests/test_fifo
+/secure_cds_C/fixed_rate_sender/tests/test_fifo_asan
+/secure_cds_C/fixed_rate_sender/tests/test_fifo_tsan
+/secure_cds_C/fixed_rate_sender/tests/test_link
+
 # macOS
 .DS_Store
