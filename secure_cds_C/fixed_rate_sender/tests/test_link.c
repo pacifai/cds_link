@@ -788,7 +788,7 @@ static void check_run(const received_t *r, const timing_t *t, int status, uint64
     row(r->no_timestamp == 0, "%u packets had no kernel arrival timestamp (want: 0).", r->no_timestamp);
 
     section("Rate (one packet per tick; one tick = %d us)", (int)INTERVAL_US);
-    double rate_min = RATE_PPS * (1 - RATE_TOLERANCE), rate_max = RATE_PPS * (1 + RATE_TOLERANCE);
+    double rate_min = (double)RATE_PPS * (1 - RATE_TOLERANCE), rate_max = (double)RATE_PPS * (1 + RATE_TOLERANCE);
     row(t->tick_rate > rate_min && t->tick_rate < rate_max,
         "The packet counter advanced %.2f ticks a second (want: %.0f to %.0f).",
         t->tick_rate, rate_min, rate_max);
@@ -931,7 +931,7 @@ static void test_stall_drops_missed_ticks(void)
         "to within %lld us (want: within one tick, %d us): the missed ticks were\n"
         "dropped, not sent late.",
         (unsigned long long)t.largest_gap_ticks,
-        (double)t.largest_gap_ticks * INTERVAL_US / 1000,
+        (double)t.largest_gap_ticks * (double)INTERVAL_US / 1000,
         (long long)(off < 0 ? -off : off), (int)INTERVAL_US);
     free(r.arrivals);
 }
