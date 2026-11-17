@@ -610,5 +610,4 @@ Reported as GAP by the threat suite.
 
 ---
 
-*This is a research reference. Have it reviewed by a cryptography engineer before
-using it to protect anything real.*
+*This is a research reference. It is not ready for production use.*
