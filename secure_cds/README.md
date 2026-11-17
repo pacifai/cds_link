@@ -12,3 +12,6 @@ It is designed to have the following properties:
 This specific directory contains the following elements:
  - **Overview.pptx** - A presentation overviewing the approach, together with some sample experimental findings.
  - **src** - Source code for a python implementation of the approach, together with a rigorous testing and benchmarking regime, and documentation for the programmatic use of the channel.
+
+# Note
+Much of this code is Claude generated from author designs.

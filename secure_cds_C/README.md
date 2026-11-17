@@ -10,3 +10,6 @@ linking a Weights Enclave to an External environment in an [SL5](https://sl5.org
 ## Testing
 
 `make test` at this level runs every suite in turn: the [primitives](primitives) tests, then the [fixed_rate_sender](fixed_rate_sender/tests) FIFO and loopback link tests.  `make asan` runs the sanitizer builds of both.  Each directory's own Makefile runs its suite alone.
+
+# Note
+Much of this code is Claude generated from author designs.  However, it has also been manually checked by the author.
