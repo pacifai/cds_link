@@ -9,10 +9,12 @@
  * streaming in odd-sized pieces, random keys and seeds.  It is always
  * built from src/ (never from the shims), whatever BACKEND the rest of the
  * suite uses.
+ *
+ * `make longtest` runs the same checks with longer inputs (MAX_LEN) and
+ * more keys and seeds; see SHORT_OR_LONG in test_main.h.
  */
 
 #include "test_main.h"
-
 #include "chacha20.h"
 #include "chacha20poly1305.h"
 #include "hkdf_sha256.h"
@@ -22,10 +24,9 @@
 #include "poly1305.h"
 #include "sha256.h"
 #include "x25519.h"
-
 #include "libprims.h"
 
-enum { MAX_LEN = 300 };   /* past several SHA-256 and Keccak blocks */
+enum { MAX_LEN = SHORT_OR_LONG(300, 4096) };   /* longest input tested, in bytes; spans several SHA-256 and Keccak blocks */
 
 /** Feeds `data` to a SHA-256 context in pieces of growing size. */
 static void sha256_in_pieces(sha256_t *ctx, const uint8_t *data, size_t length, size_t first_piece)
@@ -119,7 +120,13 @@ static void test_chacha20_agrees(void)
     fill_pattern(key, sizeof key, 7);
     fill_pattern(nonce, sizeof nonce, 8);
     fill_pattern(in, sizeof in, 9);
-    static const uint32_t counters[] = { 0, 1, 7, 0xFFFFFFFEu };
+    /*
+     * Counters stay far enough below 2^32 that no message here crosses it:
+     * RFC 8439 does not define what happens when the 32-bit block counter
+     * overflows, and the two implementations differ there (ours wraps, Monocypher
+     * carries into the nonce).  The protocol encrypts at most one packet per nonce.
+     */
+    static const uint32_t counters[] = { 0, 1, 7, 0xFFFFFFFFu - (MAX_LEN / 64 + 1) };   /* the last: as high as MAX_LEN allows */
     for (size_t c = 0; c < sizeof counters / sizeof counters[0]; c++) {
         chacha20_block(key, counters[c], nonce, ours);
         lib_chacha20_block(key, counters[c], nonce, theirs);
@@ -137,7 +144,7 @@ static void test_poly1305_agrees(void)
 {
     uint8_t key[32], data[MAX_LEN], ours[16], theirs[16];
     fill_pattern(data, sizeof data, 10);
-    for (uint32_t seed = 11; seed < 15; seed++) {
+    for (uint32_t seed = 11; seed < 11 + SHORT_OR_LONG(4, 16); seed++) {
         fill_pattern(key, sizeof key, seed);
         if (seed == 13) {
             memset(key, 0xFF, 16);         /* an unclamped r of all ones: the clamping must agree */
@@ -154,7 +161,7 @@ static void test_poly1305_agrees(void)
             poly1305_final(&ctx, ours);
             CHECK_BYTES(ours, theirs, 16);
 
-            uint8_t lib_ctx[LIB_POLY1305_CTX_BYTES] __attribute__((aligned(8)));
+            uint64_t lib_ctx[LIB_POLY1305_CTX_BYTES / 8];   /* 8-byte aligned storage for the library's context */
             lib_poly1305_init(lib_ctx, key);
             lib_poly1305_update(lib_ctx, data, len % 5);
             lib_poly1305_update(lib_ctx, data + len % 5, len - len % 5);
@@ -195,7 +202,7 @@ static void test_aead_agrees(void)
 static void test_x25519_agrees(void)
 {
     uint8_t scalar[32], point[32], ours[32], theirs[32];
-    for (uint32_t seed = 30; seed < 46; seed++) {
+    for (uint32_t seed = 30; seed < 30 + SHORT_OR_LONG(16, 30000); seed++) {
         fill_pattern(scalar, sizeof scalar, seed);
         fill_pattern(point, sizeof point, seed + 100);
         if (seed % 3 == 0) {
@@ -217,7 +224,7 @@ static void test_keccak_agrees(void)
     uint8_t  data[MAX_LEN], ours[64], theirs[64];
     fill_pattern((uint8_t *)s1, sizeof s1, 50);
     memcpy(s2, s1, sizeof s2);
-    for (int round = 0; round < 4; round++) {
+    for (int round = 0; round < SHORT_OR_LONG(4, 10000); round++) {
         keccak_f1600(s1);
         lib_keccak_f1600(s2);
         CHECK_BYTES(s1, s2, sizeof s1);
@@ -263,7 +270,7 @@ static void test_keccak_agrees(void)
 static void test_mlkem768_agrees(void)
 {
     uint8_t d[32], z[32], m[32], ek1[1184], ek2[1184], dk1[2400], dk2[2400], ct1[1088], ct2[1088], ss1[32], ss2[32];
-    for (uint32_t seed = 60; seed < 72; seed++) {
+    for (uint32_t seed = 60; seed < 60 + SHORT_OR_LONG(12, 20000); seed++) {
         fill_pattern(d, 32, seed);
         fill_pattern(z, 32, seed + 100);
         fill_pattern(m, 32, seed + 200);

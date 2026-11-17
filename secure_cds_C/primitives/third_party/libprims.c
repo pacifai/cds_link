@@ -13,6 +13,9 @@
 #include "kyber/kem.h"
 #include "kyber/params.h"
 
+/* xkcp/Keccak-readable-and-compact.c has no header; this is its permutation, on 200 bytes of little-endian lanes. */
+void KeccakF1600_StatePermute(void *state);
+
 /* ------------------------------------------------------------------------ */
 /* RFC 6234                                                                 */
 /* ------------------------------------------------------------------------ */
@@ -177,12 +180,32 @@ void lib_x25519_base(uint8_t public_key[32], const uint8_t secret_key[32])
 }
 
 /* ------------------------------------------------------------------------ */
-/* pq-crystals reference: fips202.c and the ML-KEM-768 KEM                  */
+/* XKCP compact FIPS 202 (the permutation), and the pq-crystals reference:  */
+/* fips202.c and the ML-KEM-768 KEM                                         */
 /* ------------------------------------------------------------------------ */
 
+/*
+ * The Kyber reference keeps its permutation static, so the permutation
+ * alone comes from the Keccak team's compact implementation, which works
+ * on the state as 200 bytes (lane i at bytes 8i ... 8i+7, little-endian).
+ * The lanes are converted explicitly so that this is right on any host.
+ */
 void lib_keccak_f1600(uint64_t state[25])
 {
-    KeccakF1600_StatePermute(state);
+    uint8_t bytes[200];
+    for (int i = 0; i < 25; i++) {
+        for (int b = 0; b < 8; b++) {
+            bytes[8 * i + b] = (uint8_t)(state[i] >> (8 * b));
+        }
+    }
+    KeccakF1600_StatePermute(bytes);
+    for (int i = 0; i < 25; i++) {
+        uint64_t lane = 0;
+        for (int b = 7; b >= 0; b--) {
+            lane = (lane << 8) | bytes[8 * i + b];
+        }
+        state[i] = lane;
+    }
 }
 
 void lib_sha3_256(const uint8_t *data, size_t length, uint8_t digest[32])

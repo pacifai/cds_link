@@ -5,7 +5,8 @@
  *
  * Forward-channel sizes: 979-byte symbols (1024 - 29 header - 16 tag),
  * k = 16, r = 6.  Each figure is the median of several runs of a loop.
- * Build and run with `make bench`.
+ * Build and run with `make bench` (`make bench BACKEND=lib` for the third-party
+ * libraries).
  */
 
 #include <stdint.h>
@@ -21,7 +22,12 @@
 #include "sha256.h"
 #include "x25519.h"
 
-enum { SYMBOL = 979, K = 16, R = 6, M = 22, RUNS = 7 };
+/* The Makefile names the library linked in (src/ or, with BACKEND=lib, the third-party libraries). */
+#ifndef CRYPTO_BACKEND
+#define CRYPTO_BACKEND "unknown (not built by the Makefile)"
+#endif
+
+enum { SYMBOL = 979, K = 16, R = 6, M = 22, RUNS = 250 };
 
 static uint8_t  symbols[M][SYMBOL];
 static uint8_t  decoded[K][SYMBOL];
@@ -45,7 +51,31 @@ static int compare_i64(const void *a, const void *b)
 }
 
 /**
- * Times `iterations` calls of `fn`, RUNS times, and prints the median per-call cost.
+ * Half-width, in sorted positions, of the 95% confidence interval for the
+ * median of RUNS values: the smallest d with d >= 1.96 sqrt(RUNS) / 2,
+ * found with integers (d^2 >= 0.9604 RUNS) so that no libm is needed.
+ */
+static int median_ci_offset(void)
+{
+    int d = 0;
+    while ((int64_t)d * d * 10000 < (int64_t)9604 * RUNS) {
+        d++;
+    }
+    return d;
+}
+
+/**
+ * Times `iterations` calls of `fn`, RUNS times, and prints the median
+ * per-call cost with its 95% confidence interval.
+ *
+ * The interval is the distribution-free one for a median: with the runs
+ * sorted, positions RUNS/2 - 1 - d and RUNS/2 + d (d from
+ * median_ci_offset) bracket the true median with probability about 95%
+ * (the normal approximation to the binomial).  It assumes nothing about
+ * the shape of the timing distribution, so an occasional slow run (an
+ * interrupt, a context switch) does not widen it.  The interval need not
+ * be symmetric; the larger side is printed as +/-, so median +/- that
+ * value contains it.
  *
  * @param name        what is measured
  * @param fn          the operation
@@ -62,7 +92,13 @@ static void measure(const char *name, void (*fn)(void), int iterations)
         per_call[run] = (now_ns() - start) / iterations;
     }
     qsort(per_call, RUNS, sizeof per_call[0], compare_i64);
-    printf("  %-44s %8.2f us\n", name, (double)per_call[RUNS / 2] / 1000.0);
+
+    int     d      = median_ci_offset();
+    int64_t median = per_call[RUNS / 2];
+    int64_t below  = median - per_call[RUNS / 2 - 1 - d];
+    int64_t above  = per_call[RUNS / 2 + d] - median;
+    int64_t spread = below > above ? below : above;
+    printf("  %-44s %8.2f us +/- %6.2f us\n", name, (double)median / 1000.0, (double)spread / 1000.0);
 }
 
 static void op_rs_encode(void)
@@ -164,7 +200,8 @@ int main(void)
     op_mlkem_keygen();
     op_mlkem_encaps();
 
-    printf("Forward channel: %d-byte symbols, k = %d, r = %d  (median of %d runs)\n", SYMBOL, K, R, RUNS);
+    printf("Backend: %s\n", CRYPTO_BACKEND);
+    printf("Forward channel: %d-byte symbols, k = %d, r = %d  (median of %d runs, +/- 95%% confidence interval)\n", SYMBOL, K, R, RUNS);
     measure("rs_encode, one block (6 repair symbols)", op_rs_encode, 200);
     measure("rs_decode, 6 sources lost (one block)", op_rs_decode_6_erasures, 200);
     measure("rs_decode, nothing lost (copies through)", op_rs_decode_no_loss, 200);

@@ -8,7 +8,7 @@
  *    and 896-bit messages) and the one-million-'a' message:
  *    https://csrc.nist.gov/projects/cryptographic-standards-and-guidelines/example-values
  *  - NIST, SHA-2 Additional Algorithm Examples (SHA2_Additional.pdf), SHA-256
- *    test data #1 - #10:
+ *    test data #1 - #10, and #11 - #13 under `make longtest`:
  *    https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/SHA2_Additional.pdf
  */
 
@@ -83,7 +83,8 @@ static void test_million_a_streamed(void)
 
 /**
  * NIST SHA-2 Additional Algorithm Examples, SHA-256 cases #1 - #10.  Cases
- * #11 - #13 (512 MiB and more) are omitted for run time.  The lengths
+ * #11 - #13 (512 MiB and more) run only under `make longtest`, in
+ * test_nist_long_messages.  The lengths
  * straddle the padding boundaries (55, 56, 57, 64) and the multi-block
  * paths; #10 is streamed in 1000-byte pieces.
  */
@@ -122,6 +123,37 @@ static void test_nist_additional_examples(void)
     CHECK_EQ(hex_to_bytes("d29751f2649b32ff572b5e0a9f541ea660a50f94ff0beedfb0b692b924cc8025", expected), 32);
     CHECK_BYTES(digest, expected, SHA256_DIGEST_BYTES);
 }
+
+#if LONG_TEST
+/**
+ * NIST SHA-2 Additional Algorithm Examples, SHA-256 cases #11 - #13: 512 MiB
+ * to 1.5 GiB of one repeated byte, streamed 1 MiB at a time.  #13's length
+ * is not a multiple of the block size, so its last call is partial.
+ */
+static void test_nist_long_messages(void)
+{
+    static const struct { uint8_t fill; size_t length; const char *digest; } cases[] = {
+        { 0x5a,  536870912, "15a1868c12cc53951e182344277447cd0979536badcc512ad24c67e9b2d4f3dd" },   /* #11 */
+        { 0x00, 1090519040, "461c19a93bd4344f9215f5ec64357090342bc66b15a148317d276e31cbc20b53" },   /* #12 */
+        { 0x42, 1610612798, "c23ce8a7895f4b21ec0daf37920ac0a262a220045a03eb2dfed48ef9b05aabea" },   /* #13 */
+    };
+    static uint8_t chunk[1 << 20];
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        uint8_t  expected[SHA256_DIGEST_BYTES], digest[SHA256_DIGEST_BYTES];
+        sha256_t ctx;
+        memset(chunk, cases[i].fill, sizeof chunk);
+        sha256_init(&ctx);
+        for (size_t remaining = cases[i].length; remaining > 0;) {
+            size_t n = remaining < sizeof chunk ? remaining : sizeof chunk;
+            sha256_update(&ctx, chunk, n);
+            remaining -= n;
+        }
+        sha256_final(&ctx, digest);
+        CHECK_EQ(hex_to_bytes(cases[i].digest, expected), 32);
+        CHECK_BYTES(digest, expected, SHA256_DIGEST_BYTES);
+    }
+}
+#endif
 
 /** Splitting the input at any point gives the same digest as one call. */
 static void test_streaming_matches_one_shot(void)
@@ -166,6 +198,9 @@ static const test_case_t tests[] = {
     TEST(test_three_blocks),
     TEST(test_million_a_streamed),
     TEST(test_nist_additional_examples),
+#if LONG_TEST
+    TEST(test_nist_long_messages),
+#endif
     TEST(test_streaming_matches_one_shot),
     TEST(test_padding_boundaries),
 };

@@ -80,6 +80,7 @@
         "LIBRARY_SEARCH_PATHS": [
           "$(inherited)",
           "$(PROJECT_DIR)/primitives",
+          "$(PROJECT_DIR)/primitives/build/lib",
         ],
         "PRODUCT_NAME": "$(TARGET_NAME)",
       },
@@ -98,6 +99,7 @@
         "LIBRARY_SEARCH_PATHS": [
           "$(inherited)",
           "$(PROJECT_DIR)/primitives",
+          "$(PROJECT_DIR)/primitives/build/lib",
         ],
         "PRODUCT_NAME": "$(TARGET_NAME)",
       },

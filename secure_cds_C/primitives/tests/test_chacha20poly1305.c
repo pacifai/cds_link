@@ -371,18 +371,24 @@ static void test_aead_rejects_tampering(void)
     fill_pattern(pt, sizeof pt, 4);
     chacha20poly1305_seal(key, nonce, aad, sizeof aad, pt, sizeof pt, ct, tag);
 
-    for (size_t i = 0; i < sizeof ct; i += 13) {        /* a flipped ciphertext bit */
-        ct[i] ^= 0x01;
-        memset(out, 0xEE, sizeof out);
-        CHECK(!chacha20poly1305_open(key, nonce, aad, sizeof aad, ct, sizeof ct, tag, out));
-        CHECK_EQ(out[0], 0);
-        CHECK_EQ(out[sizeof out - 1], 0);
-        ct[i] ^= 0x01;
+    /* A flipped ciphertext bit: bit 0 of every 13th byte, or every bit under `make longtest`. */
+    for (size_t i = 0; i < sizeof ct; i += SHORT_OR_LONG(13, 1)) {
+        for (unsigned bit = 0; bit < SHORT_OR_LONG(1, 8); bit++) {
+            ct[i] ^= (uint8_t)(1u << bit);
+            memset(out, 0xEE, sizeof out);
+            CHECK(!chacha20poly1305_open(key, nonce, aad, sizeof aad, ct, sizeof ct, tag, out));
+            CHECK_EQ(out[0], 0);
+            CHECK_EQ(out[sizeof out - 1], 0);
+            ct[i] ^= (uint8_t)(1u << bit);
+        }
     }
-    for (size_t i = 0; i < sizeof tag; i++) {           /* every tag bit, one at a time (first bit of each byte) */
-        tag[i] ^= 0x80;
-        CHECK(!chacha20poly1305_open(key, nonce, aad, sizeof aad, ct, sizeof ct, tag, out));
-        tag[i] ^= 0x80;
+    /* A flipped tag bit, one at a time: the top bit of each byte, or every bit under `make longtest`. */
+    for (size_t i = 0; i < sizeof tag; i++) {
+        for (unsigned bit = 0; bit < SHORT_OR_LONG(1, 8); bit++) {
+            tag[i] ^= (uint8_t)(0x80u >> bit);
+            CHECK(!chacha20poly1305_open(key, nonce, aad, sizeof aad, ct, sizeof ct, tag, out));
+            tag[i] ^= (uint8_t)(0x80u >> bit);
+        }
     }
     aad[7] ^= 0x10;                                     /* associated data altered */
     CHECK(!chacha20poly1305_open(key, nonce, aad, sizeof aad, ct, sizeof ct, tag, out));

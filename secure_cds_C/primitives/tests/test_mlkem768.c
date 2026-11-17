@@ -87,12 +87,13 @@ static void test_zeta_table_rule(void)
     CHECK_EQ((128u * INV_128) % Q, 1);
 }
 
-/** fq_reduce(x) == x mod q over [0, 2^20), near every multiple of q up to 2^32, and at 2^32 - 1; fq_add and fq_sub on a grid. */
+/** fq_reduce(x) == x mod q over [0, 2^20) (every 32-bit x under `make longtest`), near every multiple of q up to 2^32, and at 2^32 - 1; fq_add and fq_sub on a grid. */
 static void test_barrett_reduce(void)
 {
     unsigned mismatches = 0;
-    for (uint32_t x = 0; x < (1u << 20); x++) {
-        mismatches += fq_reduce(x) != x % Q;
+    for (uint64_t x = 0; x < SHORT_OR_LONG(UINT64_C(1) << 20, UINT64_C(1) << 32); x++) {
+        uint32_t v = (uint32_t)x;
+        mismatches += fq_reduce(v) != v % Q;
     }
     CHECK_EQ(mismatches, 0);
     for (uint64_t k = 0; k * Q < (UINT64_C(1) << 32); k += 997) {
@@ -286,14 +287,14 @@ static void test_sample_poly_cbd(void)
 
 /**
  * sample_ntt against Algorithm 7 written out over an unbounded SHAKE128
- * stream, for 16 seeds and all 9 index pairs: it succeeds, every
+ * stream, for 16 seeds (2000 under `make longtest`) and all 9 index pairs: it succeeds, every
  * coefficient is below q, and the values agree.  And the cap is as
  * documented.
  */
 static void test_sample_ntt_bound(void)
 {
     CHECK_EQ(XOF_BLOCKS_MAX, 5);
-    for (uint32_t seed = 90; seed < 106; seed++) {
+    for (uint32_t seed = 90; seed < 90 + SHORT_OR_LONG(16, 2000); seed++) {
         uint8_t rho[32];
         fill_pattern(rho, sizeof rho, seed);
         for (uint8_t i = 0; i < K; i++) {
@@ -431,11 +432,11 @@ static void test_encaps_decaps_match_python(void)
 /* Properties of the whole scheme                                           */
 /* ------------------------------------------------------------------------ */
 
-/** Both sides get the same non-zero secret for several seeds, and different messages give different ciphertexts. */
+/** Both sides get the same non-zero secret for several seeds (20000 under `make longtest`), and different messages give different ciphertexts. */
 static void test_roundtrip_seeds(void)
 {
     static const uint8_t zero[32] = {0};
-    for (uint32_t seed = 200; seed < 208; seed++) {
+    for (uint32_t seed = 200; seed < 200 + SHORT_OR_LONG(8, 20000); seed++) {
         uint8_t d[32], z[32], m[32], m2[32], ek[1184], dk[2400], ct[1088], ct2[1088], ss[32], ss2[32];
         fill_pattern(d, 32, seed);
         fill_pattern(z, 32, seed + 1000);

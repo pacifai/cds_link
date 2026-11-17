@@ -1,14 +1,15 @@
 /*
  * libprims.h -- the primitives of this library as implemented by the
  * vendored third-party libraries, behind `lib_`-prefixed names that mirror
- * the library's own API (include/*.h) argument for argument.
+ * the library's own API (the headers in include/) argument for argument.
  *
  * Three well-known, permissively licensed C libraries stand in for the
  * modules in src/ (see README.md in this directory):
  *
  *   Monocypher 4.0.3          ChaCha20 (IETF), Poly1305, ChaCha20-Poly1305, X25519
  *   RFC 6234 reference code   SHA-256, HMAC-SHA256, HKDF-SHA256
- *   pq-crystals ML-KEM ref    Keccak-f[1600], SHA3-256/512, SHAKE128/256, ML-KEM-768
+ *   pq-crystals ML-KEM ref    SHA3-256/512, SHAKE128/256, ML-KEM-768
+ *   XKCP compact FIPS 202     the Keccak-f[1600] permutation itself
  *
  * This header includes none of their headers, so a file may include it
  * next to this library's own headers without name clashes (the Kyber
@@ -33,6 +34,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+
 /* ---- SHA-256, HMAC, HKDF: RFC 6234 ------------------------------------- */
 
 void lib_sha256(const uint8_t *data, size_t length, uint8_t digest[32]);
@@ -53,6 +55,7 @@ void lib_hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data, si
 /** HKDF-SHA256 extract-and-expand; any okm_len the RFC allows (up to 255 * 32). */
 void lib_hkdf_sha256(const uint8_t *salt, size_t salt_len, const uint8_t *ikm, size_t ikm_len,
                      const uint8_t *info, size_t info_len, uint8_t *okm, size_t okm_len);
+
 
 /* ---- ChaCha20, Poly1305, AEAD, X25519: Monocypher ---------------------- */
 
@@ -76,6 +79,7 @@ bool lib_chacha20poly1305_open(const uint8_t key[32], const uint8_t nonce[12], c
 
 void lib_x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t point[32]);
 void lib_x25519_base(uint8_t public_key[32], const uint8_t secret_key[32]);
+
 
 /* ---- Keccak, SHA-3, SHAKE, ML-KEM-768: pq-crystals reference ---------- */
 

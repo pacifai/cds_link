@@ -21,6 +21,31 @@
 
 #include "check.h"
 
+/*
+ * LONG_TEST is 1 when `make longtest` builds the tests: loops then run
+ * over more inputs, longer messages and more seeds, and a few tests that
+ * take seconds each are added.  Plain `make test` leaves it 0.
+ */
+#ifndef LONG_TEST
+#define LONG_TEST 0
+#endif
+
+/**
+ * Picks a bound by test length: `normal` for `make test`, `extended` for
+ * `make longtest`.  Both must be integer constants, so the result can size
+ * an array.
+ */
+#define SHORT_OR_LONG(normal, extended) (LONG_TEST ? (extended) : (normal))
+
+/*
+ * CRYPTO_BACKEND names the implementation a test program is linked
+ * against.  The Makefile defines it per program, from BACKEND, and
+ * TEST_MAIN prints it first, so every run shows which code it tested.
+ */
+#ifndef CRYPTO_BACKEND
+#define CRYPTO_BACKEND "unknown (not built by the Makefile)"
+#endif
+
 /**
  * Checks two byte arrays for equality, reporting the first differing byte.
  *
@@ -91,8 +116,9 @@ static inline void fill_pattern(uint8_t *buf, size_t length, uint32_t seed)
 }
 
 /**
- * Defines main(): runs every test in the table and exits non-zero if any
- * check failed.  Same output as fixed_rate_sender/tests/test_fifo.c.
+ * Defines main(): prints the backend under test, runs every test in the
+ * table and exits non-zero if any check failed.  Otherwise the same output
+ * as fixed_rate_sender/tests/test_fifo.c.
  *
  * @param table  the test_case_t array
  */
@@ -101,6 +127,8 @@ static inline void fill_pattern(uint8_t *buf, size_t length, uint32_t seed)
     {                                                                          \
         size_t n_tests = sizeof (table) / sizeof (table)[0];                   \
         size_t n_failed = 0;                                                   \
+        printf("Backend: %s%s\n\n", CRYPTO_BACKEND,                            \
+               LONG_TEST ? "  [long test]" : "");                              \
         for (size_t i = 0; i < n_tests; i++) {                                 \
             checks_failed = 0;                                                 \
             (table)[i].fn();                                                   \

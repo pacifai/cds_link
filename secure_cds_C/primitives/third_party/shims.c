@@ -1,25 +1,36 @@
 /*
- * shims.c -- this library's public API (include/*.h) implemented over the
- * vendored libraries (libprims.h), for `make BACKEND=lib`.
+ * shims.c -- an alternate implementation of this library's public API
+ * (the headers in include/), built from vendored third-party code instead
+ * of the code in src/.
  *
- * In that build libcrypto.a is made of this file, libprims.c, the vendored
- * sources, and the three protocol-specific modules that no library
- * provides (gf256, rs, kdf; kdf then runs over the library-backed HKDF and
- * SHA-256).  Every test in tests/ runs unchanged against it, so a vector
- * that passes under both backends was met by two independent
- * implementations, and a test that fails under one backend only has found
- * a disagreement between them.
+ * Purpose: to test src/ against independent implementations.  Running
+ * `make BACKEND=lib` builds libcrypto.a from this file instead of src/,
+ * and the tests in tests/ then run unchanged against it.  As a result:
+ *   - a test vector that passes under both backends has been matched by
+ *     two independent implementations;
+ *   - a test that fails under only one backend shows that they disagree.
  *
- * The shims keep this library's context layouts (sha256_t, shake_t, ...)
- * and pass their fields to the library functions, so a context started by
- * one backend is not usable by the other, but no header changes.
+ * Contents of the BACKEND=lib build:
+ *   - this file, which wraps each API function around a libprims.h call;
+ *   - libprims.c and the vendored sources (Monocypher, RFC 6234, XKCP,
+ *     the Kyber reference);
+ *   - gf256, rs, and kdf from src/, which no library provides (kdf then
+ *     runs over the library-backed HKDF and SHA-256).
  *
- * Where this library's API promises more than the library does, the shim
- * supplies the difference and says so: HMAC streaming is built on the
- * library's SHA-256 streaming (the RFC's HMAC context is larger than
- * hmac_sha256_t); hkdf_sha256 refuses outputs longer than one block; the
- * AEAD zeroes the plaintext on a bad tag; ML-KEM gets the FIPS 203 §7.2 and
- * §7.3 input checks the reference omits.
+ * Context structs: the shims keep this library's layouts (sha256_t,
+ * shake_t, ...) and pass their fields to the library functions, so no
+ * header changes.  A context started under one backend therefore cannot
+ * be continued under the other.
+ *
+ * Where this library's API promises more than the vendored code does,
+ * the shim adds the difference:
+ *   - HMAC streaming is built on the library's SHA-256 streaming, because
+ *     the RFC 6234 HMAC context does not fit in hmac_sha256_t;
+ *   - hkdf_sha256 refuses outputs longer than one block
+ *     (HKDF_OUTPUT_BYTES_MAX), as src/ does;
+ *   - AEAD open zeroes the plaintext when the tag is bad;
+ *   - ML-KEM gets the FIPS 203 §7.2 (encapsulation key) and §7.3
+ *     (decapsulation key) input checks that the reference code omits.
  */
 
 #include <string.h>
