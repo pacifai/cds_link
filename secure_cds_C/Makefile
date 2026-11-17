@@ -1,6 +1,6 @@
 # Makefile -- runs every test suite in this repository, one after the other.
 #
-#   make test     primitives tests (8 programs), then the fixed_rate_sender tests
+#   make test     primitives tests (9 programs), then the fixed_rate_sender tests
 #                 (FIFO unit tests, then the end-to-end link tests on loopback)
 #   make asan     the sanitizer builds of both suites
 #   make clean    remove what the suites built

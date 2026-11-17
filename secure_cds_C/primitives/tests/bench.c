@@ -16,6 +16,7 @@
 
 #include "chacha20poly1305.h"
 #include "kdf.h"
+#include "mlkem768.h"
 #include "rs.h"
 #include "sha256.h"
 #include "x25519.h"
@@ -26,6 +27,7 @@ static uint8_t  symbols[M][SYMBOL];
 static uint8_t  decoded[K][SYMBOL];
 static rs_t     rs;
 static uint8_t  key[32], nonce[12], aad[33], ct[SYMBOL], tag[16], pt[SYMBOL];
+static uint8_t  kem_ek[MLKEM768_EK_BYTES], kem_dk[MLKEM768_DK_BYTES], kem_ct[MLKEM768_CT_BYTES], kem_ss[MLKEM768_SS_BYTES];
 
 /** @return the monotonic clock in nanoseconds */
 static int64_t now_ns(void)
@@ -129,6 +131,21 @@ static void op_x25519(void)
     x25519(out, key, symbols[1]);
 }
 
+static void op_mlkem_keygen(void)
+{
+    mlkem768_keygen(key, symbols[2], kem_ek, kem_dk);
+}
+
+static void op_mlkem_encaps(void)
+{
+    mlkem768_encaps(kem_ek, symbols[3], kem_ct, kem_ss);
+}
+
+static void op_mlkem_decaps(void)
+{
+    mlkem768_decaps(kem_dk, kem_ct, kem_ss);
+}
+
 int main(void)
 {
     for (int i = 0; i < M; i++) {
@@ -144,6 +161,8 @@ int main(void)
     rs_init(&rs, K, M);
     op_rs_encode();
     op_seal();
+    op_mlkem_keygen();
+    op_mlkem_encaps();
 
     printf("Forward channel: %d-byte symbols, k = %d, r = %d  (median of %d runs)\n", SYMBOL, K, R, RUNS);
     measure("rs_encode, one block (6 repair symbols)", op_rs_encode, 200);
@@ -154,5 +173,8 @@ int main(void)
     measure("kdf_gen_mask, one packet", op_gen_mask, 2000);
     measure("sha256 of one symbol", op_sha256_1k, 2000);
     measure("x25519 (once per key generation)", op_x25519, 50);
+    measure("mlkem768_keygen (once per key generation)", op_mlkem_keygen, 50);
+    measure("mlkem768_encaps (once per key generation)", op_mlkem_encaps, 50);
+    measure("mlkem768_decaps (once per key generation)", op_mlkem_decaps, 50);
     return 0;
 }

@@ -38,7 +38,8 @@
  *                                   bind" || advert || response).
  *   - Testing only: the pre-shared key and identity keys from a passphrase,
  *       HKDF(salt = "secure-link/derive", secret = passphrase,
- *            "psk" or "id/x25519/" || role).
+ *            "psk", "id/x25519/" || role, or for the ML-KEM seeds
+ *            "id/mlkem-d/" || role and "id/mlkem-z/" || role).
  */
 
 #include <string.h>
@@ -46,6 +47,7 @@
 #include "kdf.h"
 #include "bytes.h"
 #include "hkdf_sha256.h"
+#include "mlkem768.h"
 #include "sha256.h"
 #include "x25519.h"
 
@@ -165,17 +167,55 @@ void kdf_demo_psk(const uint8_t *secret, size_t length, uint8_t psk[KDF_KEY_BYTE
     demo_kdf(secret, length, LABEL("psk"), psk);
 }
 
+/**
+ * _kdf(secret, prefix + label): one identity-key derivation, the info
+ * string being a fixed prefix followed by the role.
+ *
+ * @param secret      the passphrase bytes
+ * @param length      their length
+ * @param prefix      "id/x25519/", "id/mlkem-d/" or "id/mlkem-z/"
+ * @param prefix_len  its length
+ * @param label       the role
+ * @param label_len   its length
+ * @param out         receives 32 bytes
+ */
+static void demo_identity_kdf(const uint8_t *secret, size_t length, const uint8_t *prefix, size_t prefix_len,
+                              const uint8_t *label, size_t label_len, uint8_t out[KDF_KEY_BYTES])
+{
+    enum { PREFIX_BYTES_MAX = 16, LABEL_BYTES_MAX = 32 };
+    uint8_t info[PREFIX_BYTES_MAX + LABEL_BYTES_MAX];
+    if (prefix_len > PREFIX_BYTES_MAX) {
+        prefix_len = PREFIX_BYTES_MAX;   /* the prefixes above are 10 and 11 bytes */
+    }
+    if (label_len > LABEL_BYTES_MAX) {
+        label_len = LABEL_BYTES_MAX;     /* roles are "enclave" and "external"; anything longer is a caller error */
+    }
+    memcpy(info, prefix, prefix_len);
+    memcpy(info + prefix_len, label, label_len);
+    demo_kdf(secret, length, info, prefix_len + label_len, out);
+}
+
 void kdf_demo_x25519_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
                               uint8_t secret_key[KDF_KEY_BYTES], uint8_t public_key[KDF_KEY_BYTES])
 {
     /* x_sk = _kdf(secret, b"id/x25519/" + label); x_pk = its public key   lines 1206-1209 */
-    enum { PREFIX_BYTES = 10, LABEL_BYTES_MAX = 32 };
-    uint8_t info[PREFIX_BYTES + LABEL_BYTES_MAX];
-    if (label_len > LABEL_BYTES_MAX) {
-        label_len = LABEL_BYTES_MAX;   /* roles are "enclave" and "external"; anything longer is a caller error */
-    }
-    memcpy(info, "id/x25519/", PREFIX_BYTES);
-    memcpy(info + PREFIX_BYTES, label, label_len);
-    demo_kdf(secret, length, info, PREFIX_BYTES + label_len, secret_key);
+    demo_identity_kdf(secret, length, LABEL("id/x25519/"), label, label_len, secret_key);
     x25519_base(public_key, secret_key);
+}
+
+bool kdf_demo_pq_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
+                          uint8_t secret_key[KDF_PQ_SK_BYTES], uint8_t public_key[KDF_PQ_PK_BYTES])
+{
+    /*
+     * ek, dk = K._keygen_internal(_kdf(secret, b"id/mlkem-d/" + label), _kdf(secret, b"id/mlkem-z/" + label))
+     * return x_sk + bytes(dk), x_pk + bytes(ek)                                              lines 1218-1219
+     */
+    uint8_t d[MLKEM768_SEED_BYTES], z[MLKEM768_SEED_BYTES];
+    kdf_demo_x25519_identity(secret, length, label, label_len, secret_key, public_key);
+    demo_identity_kdf(secret, length, LABEL("id/mlkem-d/"), label, label_len, d);
+    demo_identity_kdf(secret, length, LABEL("id/mlkem-z/"), label, label_len, z);
+    bool ok = mlkem768_keygen(d, z, public_key + X25519_BYTES, secret_key + X25519_BYTES);
+    secure_zero(d, sizeof d);
+    secure_zero(z, sizeof z);
+    return ok;
 }

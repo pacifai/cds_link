@@ -24,6 +24,7 @@
 
 #include "test_main.h"
 #include "kdf.h"
+#include "mlkem768.h"
 #include "x25519.h"
 #include "vectors/kdf_vectors.h"
 
@@ -125,6 +126,34 @@ static void test_passphrase_derivations(void)
     x25519(ss2, PYV_KDF_EXTERNAL_SK, PYV_KDF_ENCLAVE_PK);
     CHECK_BYTES(ss1, PYV_KDF_STATIC_SS_DEMO, 32);
     CHECK_BYTES(ss2, PYV_KDF_STATIC_SS_DEMO, 32);
+}
+
+/**
+ * derive_identity in pq mode: the X25519 identity followed by the ML-KEM
+ * key pair, byte for byte as the Python lays them out, for both roles; and
+ * the two halves of one identity work together.
+ */
+static void test_passphrase_pq_identity(void)
+{
+    uint8_t sk[KDF_PQ_SK_BYTES], pk[KDF_PQ_PK_BYTES], ct[MLKEM768_CT_BYTES], ss1[32], ss2[32], m[32];
+    CHECK_EQ(sizeof PYV_KDF_ENCLAVE_PQ_SK, KDF_PQ_SK_BYTES);
+    CHECK_EQ(sizeof PYV_KDF_ENCLAVE_PQ_PK, KDF_PQ_PK_BYTES);
+
+    CHECK(kdf_demo_pq_identity(PYV_KDF_PASSPHRASE, sizeof PYV_KDF_PASSPHRASE, (const uint8_t *)"enclave", 7, sk, pk));
+    CHECK_BYTES(sk, PYV_KDF_ENCLAVE_PQ_SK, KDF_PQ_SK_BYTES);
+    CHECK_BYTES(pk, PYV_KDF_ENCLAVE_PQ_PK, KDF_PQ_PK_BYTES);
+    CHECK_BYTES(sk, PYV_KDF_ENCLAVE_SK, 32);             /* the classical identity is the first 32 bytes */
+    CHECK_BYTES(pk, PYV_KDF_ENCLAVE_PK, 32);
+
+    CHECK(kdf_demo_pq_identity(PYV_KDF_PASSPHRASE, sizeof PYV_KDF_PASSPHRASE, (const uint8_t *)"external", 8, sk, pk));
+    CHECK_BYTES(sk, PYV_KDF_EXTERNAL_PQ_SK, KDF_PQ_SK_BYTES);
+    CHECK_BYTES(pk, PYV_KDF_EXTERNAL_PQ_PK, KDF_PQ_PK_BYTES);
+
+    /* Encapsulating to the external's ML-KEM key, the external decapsulates the same secret. */
+    fill_pattern(m, sizeof m, 9);
+    CHECK(mlkem768_encaps(pk + 32, m, ct, ss1));
+    CHECK(mlkem768_decaps(sk + 32, ct, ss2));
+    CHECK_BYTES(ss2, ss1, 32);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -253,6 +282,7 @@ static const test_case_t tests[] = {
     TEST(test_pq_secrets),
     TEST(test_response_bind),
     TEST(test_passphrase_derivations),
+    TEST(test_passphrase_pq_identity),
     TEST(test_nonce_from_counter_known_answers),
     TEST(test_hkdf_derivations_openssl),
     TEST(test_sha256_derivations_openssl),

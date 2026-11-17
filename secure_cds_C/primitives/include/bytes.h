@@ -131,24 +131,30 @@ static inline void store_u64_be(uint8_t *dest, uint64_t value)
 /* Rotation                                                                 */
 /* ------------------------------------------------------------------------ */
 
+/*
+ * The right shift's count is masked to the word size so that a rotation by
+ * 0 is defined (a shift by the full width is undefined in C); Keccak's lane
+ * (0, 0) has rotation offset 0.  Compilers recognize the idiom as a rotate.
+ */
+
 /**
  * @param value  the word
- * @param bits   1 to 31
+ * @param bits   0 to 31
  * @return `value` rotated left by `bits`
  */
 static inline uint32_t rotl32(uint32_t value, unsigned bits)
 {
-    return (value << bits) | (value >> (32 - bits));
+    return (value << bits) | (value >> ((32 - bits) & 31));
 }
 
 /**
  * @param value  the word
- * @param bits   1 to 63
+ * @param bits   0 to 63
  * @return `value` rotated left by `bits`
  */
 static inline uint64_t rotl64(uint64_t value, unsigned bits)
 {
-    return (value << bits) | (value >> (64 - bits));
+    return (value << bits) | (value >> ((64 - bits) & 63));
 }
 
 /* ------------------------------------------------------------------------ */

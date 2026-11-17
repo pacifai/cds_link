@@ -17,24 +17,25 @@ Every constant, label, byte order and construction here is taken from the [Pytho
 | `chacha20` | ChaCha20 stream cipher | RFC 8439 §2.1-2.4 | inside the AEAD |
 | `poly1305` | Poly1305 one-time authenticator | RFC 8439 §2.5 | inside the AEAD |
 | `chacha20poly1305` | AEAD: seal and open | RFC 8439 §2.8 | protects every packet |
-| `keccak` | Keccak-f[1600], SHA3-256, SHA3-512, SHAKE128, SHAKE256 | FIPS 202 | needed by ML-KEM-768 (next stage) |
+| `keccak` | Keccak-f[1600], SHA3-256, SHA3-512, SHAKE128, SHAKE256 | FIPS 202 | inside ML-KEM-768 |
 | `x25519` | Curve25519 key agreement | RFC 7748 | identity and per-generation keys |
-| `kdf` | The protocol's named derivations, nonce, reserved generations | `secure_link.py` lines 215-218, 421-450, 331, 380, 389, 1196-1216 | session root, packet key, generation mask, pq secrets |
+| `mlkem768` | ML-KEM-768 key encapsulation | FIPS 203 | the quantum-safe key exchange: static and per-generation keys |
+| `kdf` | The protocol's named derivations, nonce, reserved generations, passphrase identities | `secure_link.py` lines 215-218, 421-450, 331, 380, 389, 1196-1219 | session root, packet key, generation mask, pq secrets |
 
 Each module is one `include/x.h` and one `src/x.c`; `include/bytes.h` holds the byte-order, rotation and constant-time helpers they share.
 
 ## Quantum-safety
 
-Hashes are based on SHA-256.  This keeps 128 bits of preimage security against a quantum adversary (Grover's algorithm halves the exponent), which is the level the rest of the design targets, so the quantum-safe variant does not change the hash.  As the [Overview slides](../../secure_cds/Overview.pptx) note, only the two elliptic-curve components are quantum-vulnerable; AEAD, the pre-shared key, key derivation and FEC already resist quantum attack.  Quantum safety comes from ML-KEM-768 in the key exchange, and that is why Keccak is in this library: ML-KEM uses SHA3-256, SHA3-512, SHAKE128 and SHAKE256 internally, so the next stage only has to add the lattice arithmetic.
+Hashes are based on SHA-256.  This keeps 128 bits of preimage security against a quantum adversary (Grover's algorithm halves the exponent), which is the level the rest of the design targets, so the quantum-safe variant does not change the hash.  As the [Overview slides](../../secure_cds/Overview.pptx) note, only the two elliptic-curve components are quantum-vulnerable; AEAD, the pre-shared key, key derivation and FEC already resist quantum attack.  Quantum safety comes from ML-KEM-768 in the key exchange, which `mlkem768` implements from FIPS 203 (the final standard: `G(d || k)` in key generation and `SampleNTT(rho || j || i)` for the matrix, both of which differ from the drafts).  Keccak is here because ML-KEM uses SHA3-256, SHA3-512, SHAKE128 and SHAKE256 internally.  The module exposes the standard's deterministic "internal" forms, `KeyGen_internal(d, z)` and `Encaps_internal(ek, m)`, because the Python's passphrase identities need a seeded key generation and because that is what makes the tests reproducible; the lattice arithmetic is plain 16-bit coefficients modulo 3329 with a Barrett reduction, and the public matrix is sampled one polynomial at a time rather than held whole.
 
 ## Conventions
 
 The code follows the [fixed rate sender project](../fixed_rate_sender) (see [README.md](../README.md) for the FPGA design guidelines) plus rules specific to cryptography:
 
 - **Read against the spec.**  Every function's comment names the section it implements (`RFC 8439 §2.3`, `FIPS 180-4 §6.2.2`, `RSCode.decode`), and the code is laid out in the spec's order with the spec's names.
-- **Fixed bounds, no allocation, no recursion, no function pointers.**  Every loop runs over a compile-time maximum (`RS_K_MAX`, 64 SHA-256 rounds, 24 Keccak rounds, 255 ladder steps) or over the bytes of one buffer.  The Reed-Solomon decoder's scratch matrix is 2 KB on the stack.
-- **No secret-dependent branches or memory indices** in ChaCha20, Poly1305, X25519, the tag comparison (`ct_equal`) or the GF(2^8) bitwise multiply.  Swaps and selections are done by mask.  A comment marks each place where a careless version would branch.
-- **Tables are ROMs.**  SHA-256's `K`, Keccak's round constants and rotation offsets are `static const` with their generating rule in a comment.  The GF(2^8) log/exp tables are built once by `gf256_init()` with the same eight-line loop as the Python, and a test checks them against Python's version.  `gf_mul_bitwise` is the table-free form a hardware multiplier would take.
+- **Fixed bounds, no allocation, no recursion, no function pointers.**  Every loop runs over a compile-time maximum (`RS_K_MAX`, 64 SHA-256 rounds, 24 Keccak rounds, 255 ladder steps, 256 lattice coefficients) or over the bytes of one buffer.  The one loop FIPS 203 leaves open-ended, the rejection sampling of ML-KEM's public matrix, is capped at 5 SHAKE128 blocks per polynomial (failing with probability about 2^-261, reported as an error).  The Reed-Solomon decoder's scratch matrix is 2 KB on the stack; ML-KEM's decapsulation uses about 6 KB.
+- **No secret-dependent branches or memory indices** in ChaCha20, Poly1305, X25519, ML-KEM (Barrett reduction and compression by multiply-and-shift, implicit rejection by masked select), the tag comparison (`ct_equal`) or the GF(2^8) bitwise multiply.  Swaps and selections are done by mask.  A comment marks each place where a careless version would branch.
+- **Tables are ROMs.**  SHA-256's `K`, Keccak's round constants and rotation offsets, and ML-KEM's 128 roots of unity (`17^BitRev7(i) mod 3329`) are `static const` with their generating rule in a comment.  The GF(2^8) log/exp tables are built once by `gf256_init()` with the same eight-line loop as the Python, and a test checks them against Python's version.  `gf_mul_bitwise` is the table-free form a hardware multiplier would take.
 - **Randomness is the caller's.**  No function here draws random bytes; key generation takes a seed.  That is what makes every test deterministic.
 - **Secrets are zeroed** (`secure_zero`) before a buffer that held them goes out of scope.
 
@@ -42,20 +43,21 @@ The code follows the [fixed rate sender project](../fixed_rate_sender) (see [REA
 
 ```
 make            # libcrypto.a
-make test       # build and run every test: 8 programs, 91 tests
-make asan       # the Reed-Solomon and AEAD tests under AddressSanitizer and UBSan
+make test       # build and run every test: 9 programs, 111 tests
+make asan       # the Reed-Solomon, AEAD and ML-KEM tests under AddressSanitizer and UBSan
 make bench      # microseconds per operation (see below)
 make vectors    # regenerate tests/vectors/*.h from the Python reference
 ```
 
-* `make vectors` needs a Python with `numpy` and `cryptography`.
+* `make vectors` needs a Python with `numpy`, `cryptography` and `kyber-py` (the pure-Python ML-KEM the reference's `derive_identity` uses; the vectors were made with kyber-py 1.2.0).  Without `kyber-py` the ML-KEM vectors are skipped with a warning.
   * The other targets need only a C11 compiler. 
 * The tests reuse the `CHECK` macros of fixed_rate-sender's [check.h](../fixed_rate_sender/tests/check.h).
+* `test_mlkem768` includes `src/mlkem768.c` so that it can test the module's internal arithmetic directly; it is the one test with its own Makefile rules.
 * `make test` in the parent directory runs this suite and the `fixed_rate_sender` tests one after the other.
 
 ### What the tests check
 
-`make test` runs 8 programs containing 91 tests. Each test is tagged with what its expected values come from:
+`make test` runs 9 programs containing 111 tests. Each test is tagged with what its expected values come from:
 
 - **[Py]**: vectors produced by the Python reference (`secure_link.py`) via `tests/gen_vectors.py`, stored in `tests/vectors/*.h`.
 - **[Ext]**: values published by a source independent of both implementations (RFCs, NIST, Wycheproof, Backblaze, XKCP, OpenSSL); see [External test vectors](#external-test-vectors).
@@ -148,7 +150,28 @@ The erasure code is a Reed-Solomon code over GF(256): the length-256 extended RS
 - `test_clamping`: scalar bits 0–2 and 255 are ignored, and bit 254 is forced on. [Prop]
 - `test_agreement`: two fresh key pairs agree on a shared secret. [Prop]
 
-#### `test_kdf`: the protocol's key derivations (12 tests)
+#### `test_mlkem768`: ML-KEM-768 key encapsulation (19 tests)
+- `test_zeta_table_rule`: all 128 roots of unity equal `17^BitRev7(i) mod q`, the `gamma_i = 17^(2 BitRev7(i) + 1)` identity the multiplier relies on, `17^128 = −1`, and `128 · 3303 = 1`. [Prop]
+- `test_barrett_reduce`: the reduction equals `x mod q` over the first 2^20 values, near every multiple of q up to 2^32, and at 2^32 − 1; add, subtract and multiply on a grid. [Prop]
+- `test_compress_decompress`: for d = 1, 4, 10, `Compress_d` equals its integer definition for every x; the FIPS 203 §4.2.1 bound `|Decompress(Compress(x)) − x| ≤ round(q / 2^(d+1))` holds; `Compress(Decompress(y)) = y`. [Prop]
+- `test_byte_encode_decode`: `ByteEncode_d` and `ByteDecode_d` are inverses for d = 1, 4, 10, 12; a hand-worked encoding; the modulo-q reduction of 12-bit values. [Prop]
+- `test_ntt_inverse_roundtrip`: `NTT⁻¹(NTT(f)) = f`. [Prop]
+- `test_multiply_ntts_is_schoolbook`: `NTT⁻¹(NTT(f) ∘ NTT(g))` equals the schoolbook product in `Z_q[X] / (X^256 + 1)`. [Prop]
+- `test_sample_poly_cbd`: the bit-trick sampler equals Algorithm 8 written out bit by bit over the same SHAKE256 output; coefficient range and distribution. [Prop]
+- `test_sample_ntt_bound`: the block-wise rejection sampler equals Algorithm 7 over an unbounded stream for 16 seeds and all 9 matrix entries; the cap is 5 blocks. [Prop]
+- `test_keygen_acvp`: `KeyGen_internal(d, z)` gives NIST's ek and dk, 3 cases. [Ext]
+- `test_encaps_acvp`: `Encaps_internal(ek, m)` gives NIST's ciphertext and secret, 3 cases. [Ext]
+- `test_decaps_acvp`: `Decaps_internal` gives NIST's secret for two valid ciphertexts and one modified ciphertext (implicit rejection). [Ext]
+- `test_key_checks_acvp`: NIST's out-of-range ek ("noisy linear system values too large") and modified-hash dk are refused. [Ext]
+- `test_keygen_matches_python`: `ML_KEM_768._keygen_internal(d, z)`. [Py]
+- `test_encaps_decaps_match_python`: `_encaps_internal(ek, m)`, `decaps`, and `decaps` of a damaged ciphertext. [Py]
+- `test_roundtrip_seeds`: both sides agree on a non-zero secret for 8 seeds; different messages give different ciphertexts. [Prop]
+- `test_implicit_rejection`: a ciphertext with one bit flipped decapsulates to `SHAKE256(z || c')`, computed independently, not to the honest secret. [Prop]
+- `test_encaps_rejects_unreduced_ek`: a coefficient of 3329 or 4095 in ek is refused and the outputs zeroed; 3328 is accepted. [Prop]
+- `test_decaps_rejects_bad_hash`: a damaged ek or hash inside dk is refused; a damaged z is accepted but changes only the rejection secret. [Prop]
+- `test_dk_layout`: `dk = dk_PKE || ek || H(ek) || z` and `ek` ends with `rho = G(d || 3)[0..32)`. [Prop]
+
+#### `test_kdf`: the protocol's key derivations (13 tests)
 - `test_session_root`: `derive_root`. [Py]
 - `test_packet_key`: `packet_key`, for a real generation secret and for the bootstrap key. [Py]
 - `test_generation_mask`: `_gen_mask` and `_mask_gen`. [Py]
@@ -157,6 +180,7 @@ The erasure code is a Reed-Solomon code over GF(256): the length-256 extended RS
 - `test_pq_secrets`: the post-quantum (`PQHybridExchange`) secret hash and the beacon secret hash. [Py]
 - `test_response_bind`: `PQHybridExchange._bind`. [Py]
 - `test_passphrase_derivations`: `derive_psk`, `derive_identity`, and the shared static secret. [Py]
+- `test_passphrase_pq_identity`: `derive_identity` in pq mode for both roles, byte for byte (X25519 key then ML-KEM key), and the two halves of one identity encapsulate to each other. [Py] [Prop]
 - `test_nonce_from_counter_known_answers`: `_nonce` built by hand from its definition. [Prop]
 - `test_hkdf_derivations_openssl`: the HKDF-based derivations on fixed inputs, checked against `openssl`. [Ext]
 - `test_sha256_derivations_openssl`: the SHA-256-based derivations on fixed inputs, checked against `openssl`. [Ext]
@@ -177,6 +201,7 @@ Hard-coded values that come from neither this library nor the Python reference:
 | `test_chacha20poly1305` | [RFC 8439 §2 and Appendix A](https://www.rfc-editor.org/rfc/rfc8439#appendix-A) |
 | `test_keccak` | [NIST SHA-3 example files](https://csrc.nist.gov/projects/cryptographic-standards-and-guidelines/example-values); [XKCP `KeccakF-1600-IntermediateValues.txt`](https://github.com/XKCP/XKCP/blob/master/tests/TestVectors/KeccakF-1600-IntermediateValues.txt) |
 | `test_x25519` | [RFC 7748 §5.2 and §6.1](https://www.rfc-editor.org/rfc/rfc7748#section-5.2); [Wycheproof `x25519_test.json`](https://github.com/C2SP/wycheproof/blob/master/testvectors_v1/x25519_test.json) |
+| `test_mlkem768` | [NIST ACVP-Server](https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files), `ML-KEM-keyGen-FIPS203` and `ML-KEM-encapDecap-FIPS203` `internalProjection.json`, ML-KEM-768 groups, at commit `975de31eb83d`; the cases used are in `tests/vectors/mlkem768_acvp.h` with their test-case ids |
 | `test_kdf` | the system OpenSSL command line (`openssl dgst -sha256`, with `-mac HMAC` for HKDF's two steps).  No published vector exists for the protocol's own labels; the exact commands are recorded beside each value |
 
 ### Benchmark

@@ -19,6 +19,7 @@
 #ifndef KDF_H
 #define KDF_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -26,7 +27,9 @@ enum {
     KDF_KEY_BYTES        = 32,   /* psk, secrets, roots and packet keys are all 32 bytes */
     KDF_SESSION_ID_BYTES = 16,
     KDF_NONCE_BYTES      = 12,
-    KDF_BIND_BYTES       = 8     /* PQHybridExchange.BIND, line 316 */
+    KDF_BIND_BYTES       = 8,    /* PQHybridExchange.BIND, line 316 */
+    KDF_PQ_SK_BYTES      = 32 + 2400,   /* a quantum-safe identity: X25519 key then ML-KEM-768 key (derive_identity, line 1219) */
+    KDF_PQ_PK_BYTES      = 32 + 1184
 };
 
 /*
@@ -151,9 +154,8 @@ void kdf_response_bind(const uint8_t *advert, size_t advert_len, const uint8_t *
 void kdf_demo_psk(const uint8_t *secret, size_t length, uint8_t psk[KDF_KEY_BYTES]);
 
 /**
- * derive_identity (line 1203), classical mode: the X25519 identity for one
- * role.  (The quantum-safe identity also needs a deterministic ML-KEM key,
- * which comes with the ML-KEM module.)
+ * derive_identity (line 1204), classical mode: the X25519 identity for one
+ * role.
  *
  * @param secret      the passphrase
  * @param length      its length in bytes
@@ -164,5 +166,22 @@ void kdf_demo_psk(const uint8_t *secret, size_t length, uint8_t psk[KDF_KEY_BYTE
  */
 void kdf_demo_x25519_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
                               uint8_t secret_key[KDF_KEY_BYTES], uint8_t public_key[KDF_KEY_BYTES]);
+
+/**
+ * derive_identity (lines 1210-1219), quantum-safe mode: the X25519 identity
+ * above followed by an ML-KEM-768 key pair whose seeds d and z are derived
+ * from the passphrase too, laid out as the Python returns them.
+ *
+ * @param secret      the passphrase
+ * @param length      its length in bytes
+ * @param label       "enclave" or "external" (the role)
+ * @param label_len   its length
+ * @param secret_key  receives the X25519 secret key then the ML-KEM decapsulation key
+ * @param public_key  receives the X25519 public key then the ML-KEM encapsulation key
+ * @return true, or false in the 2^-261 case that ML-KEM key generation fails (see mlkem768.h);
+ *         the Python raises in that case
+ */
+bool kdf_demo_pq_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
+                          uint8_t secret_key[KDF_PQ_SK_BYTES], uint8_t public_key[KDF_PQ_PK_BYTES]);
 
 #endif /* KDF_H */

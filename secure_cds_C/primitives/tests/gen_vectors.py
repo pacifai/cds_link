@@ -12,7 +12,9 @@ seeing no diff is the proof that the two still agree.
 
 Every input is a fixed, printable pattern (see `pattern`), never random, so
 the output is reproducible.  Needs the reference's own dependencies:
-numpy and cryptography.
+numpy and cryptography, plus kyber-py (the pure-Python ML-KEM the
+reference's derive_identity uses; written against kyber-py 1.2.0) for the
+ML-KEM vectors.  Without kyber-py those are skipped with a warning.
 """
 import sys
 import os
@@ -25,6 +27,13 @@ os.makedirs(out_dir, exist_ok=True)
 
 import secure_link as L                                        # noqa: E402
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305  # noqa: E402
+
+try:
+    from kyber_py.ml_kem import ML_KEM_768 as KEM              # noqa: E402
+except ImportError:
+    KEM = None
+    print("warning: kyber-py is not installed; skipping mlkem768_vectors.h and the pq identities in kdf_vectors.h",
+          file=sys.stderr)
 
 
 # --------------------------------------------------------------------------
@@ -138,7 +147,38 @@ parts = [
     c_bytes("PYV_KDF_EXTERNAL_PK", ext_pk, "derive_identity(PASSPHRASE, b'external', 'classical')[1]"),
     c_bytes("PYV_KDF_STATIC_SS_DEMO", L.x25519(enc_sk, ext_pk), "x25519(ENCLAVE_SK, EXTERNAL_PK) == x25519(EXTERNAL_SK, ENCLAVE_PK)"),
 ]
+if KEM is not None:
+    for role in ("enclave", "external"):
+        pq_sk, pq_pk = L.derive_identity(passphrase, role.encode(), "pq")
+        assert pq_sk[:32] == L.derive_identity(passphrase, role.encode(), "classical")[0]
+        assert len(pq_sk) == 32 + 2400 and len(pq_pk) == 32 + 1184
+        parts.append(c_bytes(f"PYV_KDF_{role.upper()}_PQ_SK", pq_sk, f"derive_identity(PASSPHRASE, b'{role}', 'pq')[0]: x25519 sk || ML-KEM dk"))
+        parts.append(c_bytes(f"PYV_KDF_{role.upper()}_PQ_PK", pq_pk, f"derive_identity(PASSPHRASE, b'{role}', 'pq')[1]: x25519 pk || ML-KEM ek"))
 header("kdf_vectors.h", "KDF_VECTORS_H", "kdf.c", parts)
+
+# --------------------------------------------------------------------------
+# ML-KEM-768 (mlkem768.c), from kyber-py's deterministic internal forms
+# --------------------------------------------------------------------------
+if KEM is not None:
+    d, z, m = pattern(32, 41), pattern(32, 42), pattern(32, 43)
+    ek, dk = KEM._keygen_internal(d, z)                        # ML-KEM.KeyGen_internal(d, z) -> (ek, dk)
+    ss, ct = KEM._encaps_internal(ek, m)                       # ML-KEM.Encaps_internal(ek, m) -> (K, c): kyber-py puts the secret first
+    assert KEM.decaps(dk, ct) == ss
+    ct_bad = bytearray(ct)
+    ct_bad[7] ^= 0x01
+    ss_bad = KEM.decaps(dk, bytes(ct_bad))                     # implicit rejection: J(z || c')
+    assert ss_bad != ss
+    header("mlkem768_vectors.h", "MLKEM768_VECTORS_H", "mlkem768.c", [
+        c_bytes("PYV_MLKEM_D", d, "pattern(32, 41)"),
+        c_bytes("PYV_MLKEM_Z", z, "pattern(32, 42)"),
+        c_bytes("PYV_MLKEM_EK", ek, "ML_KEM_768._keygen_internal(D, Z)[0]"),
+        c_bytes("PYV_MLKEM_DK", dk, "ML_KEM_768._keygen_internal(D, Z)[1]"),
+        c_bytes("PYV_MLKEM_M", m, "pattern(32, 43)"),
+        c_bytes("PYV_MLKEM_CT", ct, "ML_KEM_768._encaps_internal(EK, M)[1], the ciphertext"),
+        c_bytes("PYV_MLKEM_SS", ss, "ML_KEM_768._encaps_internal(EK, M)[0], the shared secret; also decaps(DK, CT)"),
+        c_bytes("PYV_MLKEM_CT_BAD", bytes(ct_bad), "CT with bit 0 of byte 7 flipped"),
+        c_bytes("PYV_MLKEM_SS_BAD", ss_bad, "ML_KEM_768.decaps(DK, CT_BAD): the implicit-rejection secret"),
+    ])
 
 # --------------------------------------------------------------------------
 # A sealed packet, exactly as Peer._next_packet builds one (lines 740-743)
