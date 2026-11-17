@@ -67,7 +67,7 @@ typedef struct {
 int sender_start(sender_t *sender, const sender_config_t *config);
 
 /**
- * Stops the sender thread and closes the socket.  Statistics are final afterwards.
+ * Stops the sender thread and closes the socket.  Statistics are final afterward.
  *
  * @param sender  a sender for which sender_start() returned 0
  */

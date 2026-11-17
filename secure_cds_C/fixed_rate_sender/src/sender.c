@@ -290,7 +290,7 @@ static void *sender_thread(void *sender_arg)
 /* ------------------------------------------------------------------------ */
 
 /**
- * Stops the sender thread and closes the socket.  Statistics are final afterwards.
+ * Stops the sender thread and closes the socket.  Statistics are final afterward.
  *
  * @param sender  a sender for which sender_start() returned 0
  */

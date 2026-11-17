@@ -85,7 +85,7 @@ Useful helpers in `test_fifo.c`:
 
 | Helper | Purpose |
 |---|---|
-| `new_fifo()` | Heap-allocates and initialises a FIFO (it is about 260 KB, too big for the stack); `free()` it when done |
+| `new_fifo()` | Heap-allocates and initializes a FIFO (it is about 260 KB, too big for the stack); `free()` it when done |
 | `enqueue_pattern(fifo, length, seed)` | Enqueues `length` bytes of a pattern determined by `seed` |
 | `check_data(item, length, seed)` | Checks that an item holds that pattern followed by zeros |
 | `check_dummy(item)` | Checks that an item is a dummy: `KIND_DUMMY`, length 0, all zeros |
@@ -94,12 +94,12 @@ Useful helpers in `test_fifo.c`:
 ## FIFO tests (`test_fifo`)
 
 ### `fifo_init`
-- `test_init_empties_fifo`: initialising a FIFO full of garbage values zeroes the counters and slots.
-- `test_init_resets_used_fifo`: initialising a FIFO that holds items empties it.
+- `test_init_empties_fifo`: initializing a FIFO full of garbage values zeroes the counters and slots.
+- `test_init_resets_used_fifo`: initializing a FIFO that holds items empties it.
 
 ### Dequeuing from an empty FIFO
 - `test_dequeue_empty_gives_dummy`: the result is a dummy, and every field of the output is overwritten.
-- `test_dequeue_empty_repeatedly`: repeated dummies never move the counters, and the FIFO works normally afterwards.
+- `test_dequeue_empty_repeatedly`: repeated dummies never move the counters, and the FIFO works normally afterward.
 - `test_dequeue_after_drain_gives_dummy`: a dummy never repeats data left over in a slot.
 
 ### Enqueue lengths and copying
@@ -258,7 +258,7 @@ run.  They are set near the top of `test_link.c`.
   sender must drop the ticks it missed instead of catching up.  On the wire
   that shows as one long gap, in which the counter jumps by as many ticks as
   the gap lasted (to within one tick), followed by packets back on schedule.
-  The burst-of-catch-up behaviour this replaced fails the test: after a
+  The burst-of-catch-up behavior this replaced fails the test: after a
   200 ms stall, about 200 packets arrived microseconds apart.
 
 What the link tests do not cover: whether the sender *stalls* in a way that
@@ -268,8 +268,8 @@ the wire, and the receiver program.
 
 ## Sanitizer notes
 
-- `make asan` catches out-of-bounds accesses, use of uninitialised memory in
-  slot handling, and undefined behaviour such as signed overflow.
+- `make asan` catches out-of-bounds accesses, use of uninitialized memory in
+  slot handling, and undefined behavior such as signed overflow.
 - `make tsan` checks for data races between the thread that enqueues and the
   thread that dequeues, in both the two-thread tests and the sender process of
   the end-to-end tests.

@@ -11,6 +11,7 @@
     ],
   },
   "files": [
+    { "kind": "folder", "path": "primitives", "target-membership": [ "receiver", "sender" ] },
     { "path": "README.md" },
     {
       "kind": "folder",
@@ -76,6 +77,10 @@
       "build-settings": {
         "CODE_SIGN_STYLE": "Automatic",
         "HEADER_SEARCH_PATHS": "$(SRCROOT)/fixed_rate_sender/include",
+        "LIBRARY_SEARCH_PATHS": [
+          "$(inherited)",
+          "$(PROJECT_DIR)/primitives",
+        ],
         "PRODUCT_NAME": "$(TARGET_NAME)",
       },
     }, {
@@ -90,6 +95,10 @@
       "build-settings": {
         "CODE_SIGN_STYLE": "Automatic",
         "HEADER_SEARCH_PATHS": "$(SRCROOT)/fixed_rate_sender/include",
+        "LIBRARY_SEARCH_PATHS": [
+          "$(inherited)",
+          "$(PROJECT_DIR)/primitives",
+        ],
         "PRODUCT_NAME": "$(TARGET_NAME)",
       },
     }, {

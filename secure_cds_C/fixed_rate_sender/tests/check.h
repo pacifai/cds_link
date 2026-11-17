@@ -3,7 +3,7 @@
  *
  * CHECK and CHECK_EQ record a failure and carry on, so one run reports every
  * problem.  A test program resets `checks_failed` before each test and reads
- * it afterwards.
+ * it afterward.
  */
 #ifndef CHECK_H
 #define CHECK_H

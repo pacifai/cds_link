@@ -7,9 +7,6 @@
  */
 #define _DEFAULT_SOURCE   /* POSIX declarations (fork, pipe) under -std=c11 on Linux */
 
-#include "check.h"
-#include "fifo.h"
-
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,12 +14,15 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "check.h"
+#include "fifo.h"
+
 /* ------------------------------------------------------------------------ */
 /* Helpers                                                                  */
 /* ------------------------------------------------------------------------ */
 
 /**
- * Allocates and initialises a FIFO on the heap (it is ~260 KB); exits on failure.
+ * Allocates and initializes a FIFO on the heap (it is ~260 KB); exits on failure.
  *
  * @return the FIFO; free() it when done
  */
@@ -173,7 +173,7 @@ static void test_dequeue_empty_gives_dummy(void)
     free(fifo);
 }
 
-/** Repeated dummies leave the counters alone, and the FIFO still works afterwards. */
+/** Repeated dummies leave the counters alone, and the FIFO still works afterward. */
 static void test_dequeue_empty_repeatedly(void)
 {
     fifo_t *fifo = new_fifo();
@@ -187,7 +187,7 @@ static void test_dequeue_empty_repeatedly(void)
     CHECK_EQ(atomic_load(&fifo->dequeue_count), 0);
     CHECK_EQ(fifo_count(fifo), 0);
 
-    /* And the FIFO still works normally afterwards. */
+    /* And the FIFO still works normally afterward. */
     CHECK_EQ(enqueue_pattern(fifo, 5, 42), FIFO_ENQUEUED);
     fifo_dequeue(fifo, &item);
     check_data(&item, 5, 42);

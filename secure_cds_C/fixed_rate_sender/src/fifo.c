@@ -19,9 +19,9 @@
  *  read a stale value of the other's counter; that only makes the FIFO look
  *  fuller to the enqueuer, or emptier to the dequeuer, than it is.
  */
-#include "fifo.h"
-
 #include <string.h>
+
+#include "fifo.h"
 
 /* ------------------------------------------------------------------------ */
 /* Public functions                                                         */

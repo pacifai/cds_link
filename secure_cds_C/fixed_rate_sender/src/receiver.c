@@ -149,7 +149,7 @@ int receiver_run(receiver_t *receiver)
 /* ------------------------------------------------------------------------ */
 
 /**
- * Closes the socket.  Statistics are final afterwards.  (There is no thread
+ * Closes the socket.  Statistics are final afterward.  (There is no thread
  * to stop today; if one is added, this is where it is joined.)
  *
  * @param receiver  a receiver for which receiver_start() returned 0

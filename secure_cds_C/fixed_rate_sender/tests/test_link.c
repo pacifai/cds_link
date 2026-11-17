@@ -21,10 +21,6 @@
  */
 #define _DEFAULT_SOURCE   /* POSIX and socket declarations under -std=c11 on Linux */
 
-#include "check.h"
-#include "constants.h"
-#include "packet.h"
-
 #include <arpa/inet.h>
 #include <errno.h>
 #include <math.h>
@@ -42,6 +38,10 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "check.h"
+#include "constants.h"
+#include "packet.h"
 
 /* ------------------------------------------------------------------------ */
 /* Parameters                                                               */
@@ -678,7 +678,7 @@ static double welch_t(const stat_t *a, const stat_t *b)
  * @param r  the received packets
  * @return the measurements; all zero with fewer than two packets
  */
-static timing_t analyse(const received_t *r)
+static timing_t analyze(const received_t *r)
 {
     timing_t t = {0};
     size_t n = r->packets < MAX_PACKETS ? r->packets : MAX_PACKETS;
@@ -841,7 +841,7 @@ static void test_steady_rate(void)
         free(r.arrivals);
         return;
     }
-    timing_t t = analyse(&r);
+    timing_t t = analyze(&r);
     check_run(&r, &t, status, 0);
     free(r.arrivals);
 }
@@ -859,7 +859,7 @@ static void test_steady_rate(void)
  * difference.  It can see shifts of a few microseconds; finer ones are
  * below the timestamps' resolution.
  * (It reads the kind field, so it works only while packets are unencrypted;
- * afterwards it needs the key.)
+ * afterward it needs the key.)
  */
 static void test_data_and_dummy_timing_match(void)
 {
@@ -871,7 +871,7 @@ static void test_data_and_dummy_timing_match(void)
         free(r.arrivals);
         return;
     }
-    timing_t t = analyse(&r);
+    timing_t t = analyze(&r);
     check_run(&r, &t, status, 0);
 
     section("Departure timing (does a packet leave later after its tick if it carries data?)");
@@ -913,7 +913,7 @@ static void test_stall_drops_missed_ticks(void)
         free(r.arrivals);
         return;
     }
-    timing_t t = analyse(&r);
+    timing_t t = analyze(&r);
     check_run(&r, &t, status, t.largest_gap_ticks - 1);
 
     /*
