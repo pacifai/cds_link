@@ -31,11 +31,37 @@ typedef struct {
     uint8_t  symbols[M_MAX][PAYLOAD_BYTES_MAX];   /* rows 0..k-1 sources, k..m-1 repairs      */
     uint64_t block_id;
     unsigned sources_added;                       /* sources folded into the repairs so far   */
+    uint32_t key_rows;                            /* bit j: source row j is a key frame (sealed under the beacon key) */
 } tx_block_t;
 
 /**
+ * Starts a block: records its number, clears the repair rows and the key-row
+ * mask.  Followed by k calls of tx_block_set_source(), one per source row.
+ *
+ * @param block     the block
+ * @param channel   the channel's sizes
+ * @param block_id  this block's number
+ */
+void tx_block_begin(tx_block_t *block, const channel_t *channel, uint64_t block_id);
+
+/**
+ * Lays out one source row as a symbol (symbol_make) and, for T_KEY, marks it
+ * in key_rows.
+ *
+ * @param block    the block
+ * @param channel  the channel's sizes
+ * @param row      0 .. k-1
+ * @param type     T_APP, T_KEY or T_DUMMY
+ * @param body     the data; not read if `length` is 0
+ * @param length   its length, at most app_per_symbol
+ */
+void tx_block_set_source(tx_block_t *block, const channel_t *channel, unsigned row, uint8_t type,
+                         const uint8_t *body, size_t length);
+
+/**
  * Fills the k source rows from the stream (up to app_per_symbol bytes each,
- * as T_APP; T_DUMMY when the stream is empty) and zeroes the repair rows.
+ * as T_APP; T_DUMMY when the stream is empty) and zeroes the repair rows: the
+ * bootstrap-only block, with no key frames.
  *
  * @param block      the block
  * @param channel    the channel's sizes

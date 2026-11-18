@@ -50,3 +50,9 @@ const channel_t *channel_for(role_t role, bool sending)
     bool forward = (role == ROLE_EXTERNAL) == sending;    /* the external sends forward; the enclave receives it */
     return forward ? &CHANNEL_FORWARD : &CHANNEL_BACKWARD;
 }
+
+const kx_params_t *kx_params_for(role_t role, bool sending)
+{
+    bool forward = (role == ROLE_EXTERNAL) == sending;
+    return forward ? &KX_FORWARD : &KX_BACKWARD;
+}

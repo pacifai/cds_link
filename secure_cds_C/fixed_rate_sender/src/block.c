@@ -27,26 +27,44 @@
 /* Sending                                                                  */
 /* ------------------------------------------------------------------------ */
 
-void tx_block_build(tx_block_t *block, const channel_t *channel, stream_t *stream, uint64_t block_id,
-                    uint64_t *app_bytes)
+void tx_block_begin(tx_block_t *block, const channel_t *channel, uint64_t block_id)
 {
     block->block_id      = block_id;
     block->sources_added = 0;
+    block->key_rows      = 0;
+    for (unsigned i = 0; i < channel->r; i++) {
+        memset(block->symbols[channel->k + i], 0, channel->payload_bytes);
+    }
+}
+
+void tx_block_set_source(tx_block_t *block, const channel_t *channel, unsigned row, uint8_t type,
+                         const uint8_t *body, size_t length)
+{
+    if (row >= channel->k) {
+        return;
+    }
+    symbol_make(block->symbols[row], channel->payload_bytes, type, body, length);
+    if (type == T_KEY) {
+        block->key_rows |= UINT32_C(1) << row;
+    }
+}
+
+void tx_block_build(tx_block_t *block, const channel_t *channel, stream_t *stream, uint64_t block_id,
+                    uint64_t *app_bytes)
+{
+    tx_block_begin(block, channel, block_id);
 
     uint8_t body[APP_PER_SYMBOL_MAX];
     for (unsigned j = 0; j < channel->k; j++) {
         size_t taken = stream_take(stream, body, channel->app_per_symbol);
         if (taken > 0) {
-            symbol_make(block->symbols[j], channel->payload_bytes, T_APP, body, taken);
+            tx_block_set_source(block, channel, j, T_APP, body, taken);
             *app_bytes += taken;
         } else {
-            symbol_make(block->symbols[j], channel->payload_bytes, T_DUMMY, NULL, 0);   /* a decoy */
+            tx_block_set_source(block, channel, j, T_DUMMY, NULL, 0);   /* a decoy */
         }
     }
     secure_zero(body, sizeof body);   /* the plaintext is now in the block's symbols */
-    for (unsigned i = 0; i < channel->r; i++) {
-        memset(block->symbols[channel->k + i], 0, channel->payload_bytes);
-    }
 }
 
 void tx_block_add_source(tx_block_t *block, const channel_t *channel, const rs_t *rs)

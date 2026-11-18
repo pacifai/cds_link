@@ -297,4 +297,68 @@ enum {
     SOCKET_BUFFER_BYTES = 4 * 1024 * 1024
 };
 
+/* ------------------------------------------------------------------------ */
+/* 7. Key exchange and generations (the Python's key frames, KF, and         */
+/*    ProtocolConfig's key-schedule fields).                                 */
+/*                                                                          */
+/*      key frame body = kind(1) || gen(4 BE) || idx(1) || total(1) || slice */
+/*      carried in a T_KEY symbol; an object (advert or response) is cut    */
+/*      into frag_per_symbol = payload - 10 byte slices.                     */
+/* ------------------------------------------------------------------------ */
+
+enum {
+    K_ADVERT = 1,                      /* this side's per-generation public keys           */
+    K_RESP   = 2,                      /* the quantum-safe answer to a peer advert         */
+
+    KF_HEADER_BYTES = 7,               /* kind, gen, idx, total                            */
+    KF_TOTAL_MAX    = 64,              /* _key_frame: 0 < total <= 64                      */
+
+    KX_ADVERT_CLASSICAL_BYTES = 32,    /* an X25519 public key                             */
+    KX_ADVERT_PQ_BYTES  = 32 + 1184,   /* X25519 public key || ML-KEM-768 ek: 1216         */
+    KX_RESP_MIN_BYTES   = 1 + 8 + 1088,         /* flag || bind || ct: 1097                 */
+    KX_RESP_MAX_BYTES   = 1 + 8 + 2 * 1088,     /* ... || ct_static: 2185                   */
+    KX_OBJ_MAX_BYTES    = KX_RESP_MAX_BYTES,
+    KX_BIND_BYTES       = 8,
+
+    /*
+     * Table sizes.  The Python keeps dicts; these are the bounds a hardware
+     * version would have.  Each is a few more than the protocol can have live
+     * at once (keep_generations = 4 plus the one being introduced), and a
+     * table that fills evicts its lowest generation, which is counted.
+     */
+    KX_GENS        = 8,                /* generations held per exchange                     */
+    OBJ_GENS       = 8,                /* key objects held per kind                         */
+    KEYQ_SLOTS     = 8,                /* objects queued for sending (deduplicated)          */
+    REASM_SLOTS    = 8,                /* (kind, gen) objects being reassembled              */
+    REASM_PARTS_MAX = 16,              /* fragments per object: the largest genuine is 12    */
+    REASM_BYTES    = 4096,             /* bytes per reassembly slot: >= 3 * 966 and 12 * 198 */
+    PARK_SLOTS     = 4 * M_MAX,        /* packets parked for a generation not yet established (pending maxlen 4*m) */
+    IKEY_SLOTS     = 8,                /* receive-side packet keys cached by generation      */
+    KEYPOOL_SLOTS  = 4                 /* ready ephemeral key pairs, main thread -> sender   */
+};
+
+/* One channel's key-schedule parameters (ProtocolConfig; the sender's channel governs). */
+typedef struct {
+    uint16_t era_blocks;         /* blocks per generation                                   */
+    uint16_t key_repeat_blocks;  /* re-send the current key objects every this many blocks  */
+    uint16_t key_switch_blocks;  /* blocks after an object first went out before its generation may be used */
+    uint16_t keep_generations;   /* generations kept below the one in use                   */
+    uint16_t stall_generations;  /* eras without a new peer generation before a stall alarm */
+    uint8_t  key_cap;            /* key symbols per block while data waits: max(1, k * key_share) */
+    uint16_t frag_per_symbol;    /* payload - 3 - 7                                         */
+} kx_params_t;
+
+static const kx_params_t KX_FORWARD  = { 90, 6, 12, 4, 3, FWD_K / 2, FWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - KF_HEADER_BYTES };
+static const kx_params_t KX_BACKWARD = { 40, 6, 12, 4, 3, BWD_K / 2, BWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - KF_HEADER_BYTES };
+
+_Static_assert(FWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - KF_HEADER_BYTES == 966
+               && BWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - KF_HEADER_BYTES == 198,
+               "frag_per_symbol must match the Python (966 forward, 198 backward)");
+_Static_assert(12 <= REASM_PARTS_MAX && KX_RESP_MAX_BYTES <= REASM_BYTES
+               && 3 * 966 <= REASM_BYTES && 12 * 198 <= REASM_BYTES,
+               "a reassembly slot must hold the largest genuine object on either channel");
+_Static_assert(KX_GENS >= 4 + 2 && OBJ_GENS >= 4 + 2, "tables must hold keep_generations plus the generations in flight");
+_Static_assert((KEYPOOL_SLOTS & (KEYPOOL_SLOTS - 1)) == 0, "KEYPOOL_SLOTS must be a power of two");
+_Static_assert(KEYPOOL_SLOTS >= 2, "the key pool must hold at least two key pairs");
+
 #endif /* CONSTANTS_H */

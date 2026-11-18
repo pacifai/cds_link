@@ -183,6 +183,182 @@ if KEM is not None:
     ])
 
 # --------------------------------------------------------------------------
+# Key exchange (kx.c, keyframe.c): ClassicalExchange and PQHybridExchange driven
+# directly, with every random draw replaced by a named pattern seed.
+#
+# The reference draws randomness through two module-level hooks, which are
+# replaced here: x25519_keypair() (one 32-byte secret per call) and kem()
+# (ML-KEM keygen draws d then z; encaps draws m).  The seeds are handed out in
+# the order the reference consumes them, and the count consumed by each call
+# is asserted, so the order below is the specification the C side follows:
+#
+#   advert(gen):          x25519 sk, then (pq only) KEM d, then KEM z
+#   on_peer_advert(...):  m for the ephemeral encapsulation, then, the first
+#                         time in a peer session only, m for the static one
+#   on_peer_resp(...):    no randomness (decapsulation is deterministic)
+# --------------------------------------------------------------------------
+import collections                                             # noqa: E402
+import types                                                   # noqa: E402
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey   # noqa: E402
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat  # noqa: E402
+
+
+class _SeedTap:
+    """A strict FIFO of pattern seeds; each consumer takes the next one."""
+    def __init__(self):
+        self.queue, self.taken = collections.deque(), 0
+
+    def load(self, *numbers):
+        self.queue.extend(pattern(32, n) for n in numbers)
+
+    def next(self):
+        self.taken += 1
+        return self.queue.popleft()
+
+    def expect_drained(self, what):
+        assert not self.queue, f"{what}: {len(self.queue)} seed(s) left unconsumed"
+
+
+tap = _SeedTap()
+
+
+def _seeded_x25519_keypair():
+    sk = tap.next()
+    pk = X25519PrivateKey.from_private_bytes(sk).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    return sk, pk
+
+
+class _SeededKEM:
+    """kem() replacement: ML-KEM-768 through kyber-py's deterministic internal forms."""
+    PK, SK, CT, SS = 1184, 2400, 1088, 32
+
+    def keygen(self):
+        ek, dk = KEM._keygen_internal(tap.next(), tap.next())        # d, then z
+        return bytes(ek), bytes(dk)
+
+    def encaps(self, pk):
+        ss, ct = KEM._encaps_internal(bytes(pk), tap.next())          # m
+        return bytes(ct), bytes(ss)
+
+    def decaps(self, sk, ct):
+        return bytes(KEM.decaps(bytes(sk), bytes(ct)))
+
+
+L.x25519_keypair = _seeded_x25519_keypair
+parts = []
+
+# ---- classical ----
+e_sk_c, e_pk_c = L.derive_identity(passphrase, b"enclave", "classical")
+x_sk_c, x_pk_c = L.derive_identity(passphrase, b"external", "classical")
+E = L.ClassicalExchange("enclave", e_sk_c, x_pk_c)
+X = L.ClassicalExchange("external", x_sk_c, e_pk_c)
+assert E.static_ss == X.static_ss == L.x25519(enc_sk, ext_pk)
+cl_seeds = {"E_G0": 201, "E_G1": 202, "X_G0": 203, "X_G1": 204}
+tap.load(cl_seeds["E_G0"]); e_adv0 = E.advert(0); tap.expect_drained("classical E.advert(0)")
+tap.load(cl_seeds["E_G1"]); e_adv1 = E.advert(1); tap.expect_drained("classical E.advert(1)")
+tap.load(cl_seeds["X_G0"]); x_adv0 = X.advert(0); tap.expect_drained("classical X.advert(0)")
+tap.load(cl_seeds["X_G1"]); x_adv1 = X.advert(1); tap.expect_drained("classical X.advert(1)")
+assert E.advert(0) == e_adv0                                 # idempotent, no seed
+for g, ea, xa in ((0, e_adv0, x_adv0), (1, e_adv1, x_adv1)):
+    assert E.on_peer_advert(g, xa) is None and X.on_peer_advert(g, ea) is None
+    assert E.established(g) and X.established(g) and E.secret(g) == X.secret(g)
+assert E.beacon_secret() is None
+parts.append("/* Classical: seeds pattern(32, n) for the x25519 secret of advert(gen), by role and gen */\n"
+             "enum { " + ", ".join(f"PYV_KX_CL_SEED_{k} = {v}" for k, v in cl_seeds.items()) + " };\n")
+parts += [c_bytes("PYV_KX_CL_E_ADV_G0", e_adv0, "ClassicalExchange(enclave).advert(0): the x25519 public key"),
+          c_bytes("PYV_KX_CL_E_ADV_G1", e_adv1, "ClassicalExchange(enclave).advert(1)"),
+          c_bytes("PYV_KX_CL_X_ADV_G0", x_adv0, "ClassicalExchange(external).advert(0)"),
+          c_bytes("PYV_KX_CL_X_ADV_G1", x_adv1, "ClassicalExchange(external).advert(1)"),
+          c_bytes("PYV_KX_CL_SECRET_G0", E.secret(0), "secret(0): x25519(own eph sk, peer eph pk), equal on both sides"),
+          c_bytes("PYV_KX_CL_SECRET_G1", E.secret(1), "secret(1)")]
+
+# ---- pq ----
+if KEM is not None:
+    L._kem_singleton = _SeededKEM()
+    e_sk_p, e_pk_p = L.derive_identity(passphrase, b"enclave", "pq")
+    x_sk_p, x_pk_p = L.derive_identity(passphrase, b"external", "pq")
+    assert len(e_sk_p) == 32 + 2400 and len(e_pk_p) == 32 + 1184   # the same identities as PYV_KDF_*_PQ_SK/PK
+    E = L.PQHybridExchange("enclave", e_sk_p, x_pk_p)
+    X = L.PQHybridExchange("external", x_sk_p, e_pk_p)
+    pq_seeds = {"E_ADV0_XS": 211, "E_ADV0_D": 212, "E_ADV0_Z": 213,
+                "X_ADV0_XS": 214, "X_ADV0_D": 215, "X_ADV0_Z": 216,
+                "X_RESP0_M_EPH": 217, "X_RESP0_M_STATIC": 218,
+                "E_RESP0_M_EPH": 219, "E_RESP0_M_STATIC": 220,
+                "E_ADV1_XS": 221, "E_ADV1_D": 222, "E_ADV1_Z": 223,
+                "X_ADV1_XS": 224, "X_ADV1_D": 225, "X_ADV1_Z": 226,
+                "X_RESP1_M_EPH": 227, "E_RESP1_M_EPH": 228}
+    s = pq_seeds
+    tap.load(s["E_ADV0_XS"], s["E_ADV0_D"], s["E_ADV0_Z"]); pe_adv0 = E.advert(0); tap.expect_drained("pq E.advert(0)")
+    tap.load(s["X_ADV0_XS"], s["X_ADV0_D"], s["X_ADV0_Z"]); px_adv0 = X.advert(0); tap.expect_drained("pq X.advert(0)")
+    assert len(pe_adv0) == 1216 and E.advert(0) == pe_adv0
+    tap.load(s["X_RESP0_M_EPH"], s["X_RESP0_M_STATIC"])
+    x_resp0 = X.on_peer_advert(0, pe_adv0, False); tap.expect_drained("pq X.on_peer_advert(0)")
+    assert len(x_resp0) == 2185 and x_resp0[0] == 1
+    assert X.on_peer_advert(0, pe_adv0, False) == x_resp0         # idempotent, no seed
+    assert E.on_peer_resp(0, x_resp0) is True
+    tap.load(s["E_RESP0_M_EPH"], s["E_RESP0_M_STATIC"])
+    e_resp0 = E.on_peer_advert(0, px_adv0, False); tap.expect_drained("pq E.on_peer_advert(0)")
+    assert len(e_resp0) == 2185 and e_resp0[0] == 1
+    assert X.on_peer_resp(0, e_resp0) is True
+    assert E.established(0) and X.established(0)
+    pq_secret0 = E.secret(0); assert pq_secret0 == X.secret(0)
+    pq_beacon = E.beacon_secret(); assert pq_beacon is not None and pq_beacon == X.beacon_secret()
+    # Generation 1: both sides now know the peer holds the statics, so responses omit the static ciphertext.
+    tap.load(s["E_ADV1_XS"], s["E_ADV1_D"], s["E_ADV1_Z"]); pe_adv1 = E.advert(1); tap.expect_drained("pq E.advert(1)")
+    tap.load(s["X_ADV1_XS"], s["X_ADV1_D"], s["X_ADV1_Z"]); px_adv1 = X.advert(1); tap.expect_drained("pq X.advert(1)")
+    tap.load(s["X_RESP1_M_EPH"]); x_resp1 = X.on_peer_advert(1, pe_adv1, True); tap.expect_drained("pq X.on_peer_advert(1)")
+    tap.load(s["E_RESP1_M_EPH"]); e_resp1 = E.on_peer_advert(1, px_adv1, True); tap.expect_drained("pq E.on_peer_advert(1)")
+    assert len(x_resp1) == 1097 and x_resp1[0] == 0 and len(e_resp1) == 1097 and e_resp1[0] == 0
+    assert E.on_peer_resp(1, x_resp1) is True and X.on_peer_resp(1, e_resp1) is True
+    assert E.established(1) and X.established(1)
+    pq_secret1 = E.secret(1); assert pq_secret1 == X.secret(1) and pq_secret1 != pq_secret0
+    assert E.beacon_secret() == pq_beacon
+    # A response whose bind was computed over a different advert is stale.
+    assert E.on_peer_resp(1, x_resp0) is False and E.stale_resps == 1
+
+    parts.append("/* pq: seeds pattern(32, n), in the order the reference consumes them (see the comment in gen_vectors.py) */\n"
+                 "enum { " + ", ".join(f"PYV_KX_PQ_SEED_{k} = {v}" for k, v in pq_seeds.items()) + " };\n")
+    parts.append("enum { PYV_KX_ADVERT_BYTES = 1216, PYV_KX_RESP_FULL_BYTES = 2185, PYV_KX_RESP_BYTES = 1097 };\n")
+    parts += [c_bytes("PYV_KX_PQ_E_ADV_G0", pe_adv0, "PQHybridExchange(enclave).advert(0): x25519 pk || ML-KEM ek"),
+              c_bytes("PYV_KX_PQ_X_ADV_G0", px_adv0, "PQHybridExchange(external).advert(0)"),
+              c_bytes("PYV_KX_PQ_X_RESP_G0", x_resp0, "external.on_peer_advert(0, E_ADV_G0, peer_has_statics=False): flag 1 || bind || ct || ct_static"),
+              c_bytes("PYV_KX_PQ_E_RESP_G0", e_resp0, "enclave.on_peer_advert(0, X_ADV_G0, False)"),
+              c_bytes("PYV_KX_PQ_E_ADV_G1", pe_adv1, "enclave.advert(1)"),
+              c_bytes("PYV_KX_PQ_X_ADV_G1", px_adv1, "external.advert(1)"),
+              c_bytes("PYV_KX_PQ_X_RESP_G1", x_resp1, "external.on_peer_advert(1, E_ADV_G1, peer_has_statics=True): flag 0 || bind || ct"),
+              c_bytes("PYV_KX_PQ_E_RESP_G1", e_resp1, "enclave.on_peer_advert(1, X_ADV_G1, True)"),
+              c_bytes("PYV_KX_PQ_SECRET_G0", pq_secret0, "secret(0), equal on both sides"),
+              c_bytes("PYV_KX_PQ_SECRET_G1", pq_secret1, "secret(1)"),
+              c_bytes("PYV_KX_PQ_BEACON", pq_beacon, "beacon_secret(), equal on both sides and unchanged by generation 1"),
+              c_bytes("PYV_KX_PQ_DH_G0", L.x25519(E.own[0][0], X.own[0][1]), "x25519(enclave eph sk, external eph pk) for gen 0"),
+              c_bytes("PYV_KX_PQ_KSS_BY_E_G0", E.kss_mine[0], "KEM secret encapsulated BY the enclave for gen 0 (= external.kss_peer[0])"),
+              c_bytes("PYV_KX_PQ_KSS_BY_X_G0", X.kss_mine[0], "KEM secret encapsulated BY the external for gen 0"),
+              c_bytes("PYV_KX_PQ_SSS_BY_E", E.sss_mine, "static KEM secret encapsulated BY the enclave (= external.sss_peer)"),
+              c_bytes("PYV_KX_PQ_SSS_BY_X", X.sss_mine, "static KEM secret encapsulated BY the external")]
+    assert E.kss_mine[0] == X.kss_peer[0] and X.kss_mine[0] == E.kss_peer[0]
+    assert E.sss_mine == X.sss_peer and X.sss_mine == E.sss_peer
+
+    # Fragmentation: Peer._fragment run without a Peer, on the gen-0 external response.
+    def fragments(cfg, kind, gen, data):
+        ns = types.SimpleNamespace(scfg=cfg, _first_sent={}, _frags=collections.deque())
+        L.Peer._fragment(ns, kind, gen, data, 7)
+        assert ns._first_sent[(kind, gen)] == 7
+        return list(ns._frags)
+    f198 = fragments(L.backward_config(), L.K_RESP, 258, x_resp0)
+    f966 = fragments(L.forward_config(), L.K_RESP, 258, x_resp0)
+    f_empty = fragments(L.forward_config(), L.K_ADVERT, 3, b"")
+    assert len(f198) == 12 and len(f966) == 3 and len(f_empty) == 1 and len(f_empty[0]) == 7
+    parts.append(f"enum {{ PYV_KX_FRAGS_198_COUNT = {len(f198)}, PYV_KX_FRAGS_966_COUNT = {len(f966)}, PYV_KX_FRAG_GEN = 258 }};\n")
+    parts.append("/* Peer._fragment(K_RESP, 258, X_RESP_G0) at frag_per_symbol 198 (backward) and 966 (forward): the key-frame bodies, concatenated */\n")
+    parts.append("static const uint16_t PYV_KX_FRAGS_198_LEN[PYV_KX_FRAGS_198_COUNT] = { " + ", ".join(str(len(f)) for f in f198) + " };\n")
+    parts.append(c_bytes("PYV_KX_FRAGS_198", b"".join(f198), "the 12 backward-channel fragments, each kind(1) || gen(4) || idx(1) || total(1) || slice"))
+    parts.append("static const uint16_t PYV_KX_FRAGS_966_LEN[PYV_KX_FRAGS_966_COUNT] = { " + ", ".join(str(len(f)) for f in f966) + " };\n")
+    parts.append(c_bytes("PYV_KX_FRAGS_966", b"".join(f966), "the 3 forward-channel fragments"))
+    parts.append(c_bytes("PYV_KX_FRAG_EMPTY", f_empty[0], "Peer._fragment(K_ADVERT, 3, b''): an empty object is one empty fragment"))
+
+header("kx_vectors.h", "KX_VECTORS_H", "kx.c and keyframe.c", parts)
+
+# --------------------------------------------------------------------------
 # A sealed packet, exactly as Peer._next_packet builds one (lines 740-743)
 # --------------------------------------------------------------------------
 counter = 777

@@ -79,6 +79,13 @@ void session_derive(const uint8_t psk[32], const uint8_t static_ss[32], const ui
 const channel_t *channel_for(role_t role, bool sending);
 
 /**
+ * @param role     which end this is
+ * @param sending  true for the channel this role sends on, false for the one it receives on
+ * @return that channel's key-schedule parameters (constants.h section 7)
+ */
+const kx_params_t *kx_params_for(role_t role, bool sending);
+
+/**
  * @param role  a role
  * @return its name, "enclave" or "external": also the label its identity is derived with
  */
