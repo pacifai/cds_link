@@ -22,10 +22,14 @@
  *            "udp-link/v6 packet key").
  *     The generation secret comes from the latest key exchange; before the
  *     first exchange it is 32 zero bytes.
+ *   - Mask key (one per session):
+ *       HKDF(salt = empty, secret = session root, "udp-link/v8 mask key").
  *   - Generation mask (4 bytes per packet, XORed over the packet header's
  *     generation number to hide it):
- *       first 4 bytes of HKDF(salt = packet counter as 8 big-endian bytes,
- *                             secret = session root, "udp-link/v6 gen mask").
+ *       first 4 bytes of the ChaCha20 keystream block with block counter 0,
+ *       the packet's nonce (below) and the mask key.  One cipher block, on
+ *       the same cipher the packet is sealed with, rather than an HKDF per
+ *       packet: the per-packet path then involves no SHA-256 at all.
  *   - Nonce (12 bytes per packet): 4 zero bytes, then the packet counter as
  *     8 big-endian bytes.  The counter never repeats within a session, so
  *     neither does the nonce.
@@ -46,6 +50,7 @@
 
 #include "kdf.h"
 #include "bytes.h"
+#include "chacha20.h"
 #include "hkdf_sha256.h"
 #include "mlkem768.h"
 #include "sha256.h"
@@ -79,14 +84,23 @@ void kdf_packet_key(const uint8_t root[KDF_KEY_BYTES], const uint8_t S[KDF_KEY_B
                 LABEL("udp-link/v6 packet key"), key, KDF_KEY_BYTES);
 }
 
-uint32_t kdf_gen_mask(const uint8_t root[KDF_KEY_BYTES], uint64_t counter)
+void kdf_mask_key(const uint8_t root[KDF_KEY_BYTES], uint8_t mask_key[KDF_KEY_BYTES])
 {
-    /* HKDF(length=4, salt=counter.to_bytes(8, "big"), info="udp-link/v6 gen mask").derive(session_root)   line 440 */
-    uint8_t salt[8], mask[4];
-    store_u64_be(salt, counter);
-    hkdf_sha256(salt, sizeof salt, root, KDF_KEY_BYTES,
-                LABEL("udp-link/v6 gen mask"), mask, sizeof mask);
-    return load_u32_be(mask);   /* int.from_bytes(..., "big"), line 445 */
+    /* HKDF(salt=None, info=b"udp-link/v8 mask key").derive(session_root): an empty salt is HMAC's
+     * zero-padded key, the same as the 32 zero bytes RFC 5869 prescribes for "no salt" */
+    hkdf_sha256(NULL, 0, root, KDF_KEY_BYTES, LABEL("udp-link/v8 mask key"), mask_key, KDF_KEY_BYTES);
+}
+
+uint32_t kdf_gen_mask(const uint8_t mask_key[KDF_KEY_BYTES], uint64_t counter)
+{
+    /* ChaCha20(mask_key, NONCE_PREFIX + _nonce(counter)).encryptor().update(b"\x00" * 4): block 0 of
+     * the keystream under the packet's own nonce, with the 32-bit block counter 0 */
+    uint8_t nonce[KDF_NONCE_BYTES], block[CHACHA20_BLOCK_BYTES];
+    nonce_from_counter(counter, nonce);
+    chacha20_block(mask_key, 0, nonce, block);
+    uint32_t mask = load_u32_be(block);   /* int.from_bytes(..., "big") */
+    secure_zero(block, sizeof block);
+    return mask;
 }
 
 void nonce_from_counter(uint64_t counter, uint8_t nonce[KDF_NONCE_BYTES])

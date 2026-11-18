@@ -94,6 +94,22 @@ bool rs_init(rs_t *rs, unsigned k, unsigned m);
 void rs_encode(const rs_t *rs, const uint8_t *const source[], uint8_t *const repair[], size_t length);
 
 /**
+ * Adds one source's contribution to every repair symbol: repair[i] ^=
+ * C[i][j] * source for each i.  Starting from all-zero repairs, calling this
+ * once for each j in any order gives exactly rs_encode(); a sender can thus
+ * spread the encoding over the k ticks at which it sends the sources
+ * instead of doing it all at the first, and the work per tick is the same
+ * whichever source is being sent.
+ *
+ * @param rs      the code
+ * @param j       which source, 0 to k - 1
+ * @param source  its `length` bytes
+ * @param repair  r pointers, each to `length` bytes, accumulated into
+ * @param length  bytes per symbol
+ */
+void rs_encode_add(const rs_t *rs, unsigned j, const uint8_t *source, uint8_t *const repair[], size_t length);
+
+/**
  * Rebuilds the k sources from any k of the m coded symbols.  Mirrors
  * RSCode.decode: if every source arrived they are copied through; otherwise
  * the k received symbols with the lowest indices are used, the matching rows

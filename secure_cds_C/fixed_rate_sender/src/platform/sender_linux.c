@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <time.h>
 
@@ -129,6 +130,20 @@ int lock_memory(const void *region, size_t size, pthread_t thread)
     (void)size;
     (void)thread;
     return mlockall(MCL_CURRENT) == 0 ? 0 : errno;
+}
+
+int platform_random(uint8_t *out, size_t length)
+{
+    /* getentropy() (glibc 2.25 and later) fills at most 256 bytes per call. */
+    while (length > 0) {
+        size_t piece = length > 256 ? 256 : length;
+        if (getentropy(out, piece) != 0) {
+            return errno;
+        }
+        out += piece;
+        length -= piece;
+    }
+    return 0;
 }
 
 #endif /* __linux__ */

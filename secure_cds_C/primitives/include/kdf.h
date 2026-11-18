@@ -5,13 +5,16 @@
  *
  *     session_root = HKDF(salt = session_id, ikm = psk || static_ss, "udp-link/v6 session root")
  *     packet_key   = HKDF(salt = S,          ikm = session_root,    "udp-link/v6 packet key")
- *     gen_mask     = HKDF(salt = counter,    ikm = session_root,    "udp-link/v6 gen mask")[0..4)
+ *     mask_key     = HKDF(salt = empty,      ikm = session_root,    "udp-link/v8 mask key")
+ *     gen_mask     = ChaCha20(mask_key, block 0, nonce(counter))[0..4)
  *
  * where static_ss is the X25519 secret between the two identity keys, and
  * S the generation secret (all zeros before the first generation).  The
  * quantum-safe exchange hashes its lattice secrets into S and into a beacon
  * secret with plain SHA-256, and fingerprints each response to the advert
- * it answers.  Line numbers refer to secure_link.py.
+ * it answers.  Line numbers refer to secure_link.py in compare_py (wire
+ * format v8: the mask is one cipher block under a per-session key, so the
+ * per-packet path needs no SHA-256).
  *
  * See src/kdf.c.
  */
@@ -69,15 +72,25 @@ void kdf_session_root(const uint8_t psk[KDF_KEY_BYTES], const uint8_t session_id
 void kdf_packet_key(const uint8_t root[KDF_KEY_BYTES], const uint8_t S[KDF_KEY_BYTES], uint8_t key[KDF_KEY_BYTES]);
 
 /**
- * _gen_mask (line 435): the 4-byte keystream that hides the generation
- * field of one packet.  Masking and unmasking are the same XOR
- * (`_mask_gen` / `_unmask_gen`, lines 444-450): wire_gen = used_gen ^ mask.
+ * _mask_key: the per-session key the generation mask is drawn from, derived
+ * once from the session root.
  *
- * @param root     the session root
- * @param counter  the packet counter
+ * @param root      the session root
+ * @param mask_key  receives 32 bytes
+ */
+void kdf_mask_key(const uint8_t root[KDF_KEY_BYTES], uint8_t mask_key[KDF_KEY_BYTES]);
+
+/**
+ * _gen_mask: the 4-byte keystream that hides the generation field of one
+ * packet: the first 4 bytes of the ChaCha20 block with counter 0 and the
+ * packet's nonce, under the mask key.  Masking and unmasking are the same
+ * XOR (`_mask_gen` / `_unmask_gen`): wire_gen = used_gen ^ mask.
+ *
+ * @param mask_key  from kdf_mask_key
+ * @param counter   the packet counter
  * @return the mask, as the big-endian value of the 4 bytes
  */
-uint32_t kdf_gen_mask(const uint8_t root[KDF_KEY_BYTES], uint64_t counter);
+uint32_t kdf_gen_mask(const uint8_t mask_key[KDF_KEY_BYTES], uint64_t counter);
 
 /**
  * _nonce (line 421): the AEAD nonce for one packet, 4 zero bytes then the

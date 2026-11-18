@@ -1,75 +1,92 @@
-# Makefile -- builds and runs the tests for fixed_rate_sender.
+# Makefile -- builds and runs the tests for the secure link.
 #
 #   make          run all the tests (same as `make test`)
-#   make fifo     unit tests of fifo.c
+#   make stream   unit tests of the byte stream (src/stream.c)
+#   make wire     unit tests of the wire format (src/wire.c), incl. Python vectors
+#   make block    unit tests of block building and reassembly (src/block.c)
 #   make link     end-to-end tests of the real sender over UDP on loopback
-#   make asan     the FIFO tests with AddressSanitizer + UndefinedBehaviorSanitizer
-#   make tsan     the FIFO tests with ThreadSanitizer (checks the concurrent tests)
+#   make interop  C against the Python reference (needs the venv; see interop.sh)
+#   make asan     the stream tests with AddressSanitizer + UndefinedBehaviorSanitizer
+#   make tsan     the stream tests with ThreadSanitizer (checks the concurrent tests)
 #   make clean    remove what make built
 #   make DEBUG=1 link   the link tests with a sender that prints its statistics
 #
 # The link tests run the sender, which needs real-time priority and locked
-# memory.  On macOS an ordinary user has both.  On Linux, run `sudo make link`,
-# or raise the limits:  ulimit -r 50; ulimit -l unlimited  (if allowed), or
-# grant the binary CAP_SYS_NICE and CAP_IPC_LOCK.
+# memory.  On macOS an ordinary user usually has both.  On Linux, run
+# `sudo make link`, or raise the limits:  ulimit -r 50; ulimit -l unlimited.
 
 CC      = cc
-SRC_DIR = ..
-CFLAGS  = -std=c11 -O2 -g -Wall -Wextra -I$(SRC_DIR)/include
+SRC     = ..
+PRIM    = ../../primitives
+CFLAGS  = -std=c11 -O2 -g -Wall -Wextra -I. -I$(SRC)/include -I$(PRIM)/include -I$(PRIM)/tests
 LDFLAGS = -pthread
+LIBCRYPTO = $(PRIM)/libcrypto.a
 
-# DEBUG=1 compiles the sender's packet-statistics reports in (see
-# ../README.md).  The tests never read them.
 ifeq ($(DEBUG),1)
 CFLAGS += -DDEBUG
 endif
 
-FIFO_SOURCES = test_fifo.c $(SRC_DIR)/src/fifo.c
-HEADERS      = check.h $(SRC_DIR)/include/fifo.h $(SRC_DIR)/include/constants.h
+# The modules each test links (plus libcrypto.a for the crypto).
+WIRE_SRC   = $(SRC)/src/wire.c
+BLOCK_SRC  = $(SRC)/src/block.c $(SRC)/src/stream.c $(SRC)/src/wire.c
+LINK_MODS  = $(SRC)/src/wire.c $(SRC)/src/session.c $(SRC)/src/block.c $(SRC)/src/stream.c
 
-test: fifo link
+HEADERS = check.h $(wildcard $(SRC)/include/*.h)
+
+test: stream wire block link
 
 all: test
 
-fifo: test_fifo
-	./test_fifo
-
+stream: test_stream
+	./test_stream
+wire: test_wire
+	./test_wire
+block: test_block
+	./test_block
 link: test_link cdslink
 	./test_link ./cdslink
 
-asan: test_fifo_asan
-	./test_fifo_asan
+asan: test_stream_asan
+	./test_stream_asan
+tsan: test_stream_tsan
+	./test_stream_tsan
 
-tsan: test_fifo_tsan
-	./test_fifo_tsan
+# Build (or rebuild) the crypto library from its own directory.
+$(LIBCRYPTO): force
+	$(MAKE) -C $(PRIM)
+force:
 
-test_fifo: $(FIFO_SOURCES) $(HEADERS)
-	$(CC) $(CFLAGS) $(LDFLAGS) $(FIFO_SOURCES) -o $@
+test_stream: test_stream.c $(SRC)/src/stream.c $(HEADERS)
+	$(CC) $(CFLAGS) $(LDFLAGS) test_stream.c $(SRC)/src/stream.c -o $@
 
-test_fifo_asan: $(FIFO_SOURCES) $(HEADERS)
-	$(CC) $(CFLAGS) -O1 -fno-omit-frame-pointer -fsanitize=address,undefined \
-	    $(LDFLAGS) $(FIFO_SOURCES) -o $@
+test_stream_asan: test_stream.c $(SRC)/src/stream.c $(HEADERS)
+	$(CC) $(CFLAGS) -O1 -fno-omit-frame-pointer -fsanitize=address,undefined $(LDFLAGS) \
+	    test_stream.c $(SRC)/src/stream.c -o $@
 
-test_fifo_tsan: $(FIFO_SOURCES) $(HEADERS)
-	$(CC) $(CFLAGS) -O1 -fsanitize=thread $(LDFLAGS) $(FIFO_SOURCES) -o $@
+test_stream_tsan: test_stream.c $(SRC)/src/stream.c $(HEADERS)
+	$(CC) $(CFLAGS) -O1 -fsanitize=thread $(LDFLAGS) test_stream.c $(SRC)/src/stream.c -o $@
 
-# test_link decodes the packets it receives with the link's own packet.c.
-TEST_LINK_SOURCES = test_link.c $(SRC_DIR)/src/packet.c
-TEST_LINK_HEADERS = check.h $(SRC_DIR)/include/constants.h $(SRC_DIR)/include/fifo.h \
-                    $(SRC_DIR)/include/packet.h $(SRC_DIR)/include/util.h
-test_link: $(TEST_LINK_SOURCES) $(TEST_LINK_HEADERS)
-	$(CC) $(CFLAGS) $(LDFLAGS) $(TEST_LINK_SOURCES) -o $@ -lm
+test_wire: test_wire.c $(WIRE_SRC) $(HEADERS) $(LIBCRYPTO)
+	$(CC) $(CFLAGS) $(LDFLAGS) test_wire.c $(WIRE_SRC) $(LIBCRYPTO) -o $@
+
+test_block: test_block.c $(BLOCK_SRC) $(HEADERS) $(LIBCRYPTO)
+	$(CC) $(CFLAGS) $(LDFLAGS) test_block.c $(BLOCK_SRC) $(LIBCRYPTO) -o $@
+
+# test_link opens and reassembles the packets with the link's own modules.
+test_link: test_link.c $(LINK_MODS) $(HEADERS) $(LIBCRYPTO)
+	$(CC) $(CFLAGS) $(LDFLAGS) test_link.c $(LINK_MODS) $(LIBCRYPTO) -o $@ -lm
 
 # The program under test (run as --sender), built here from its sources.
-LINK_SOURCES = $(SRC_DIR)/main.c $(SRC_DIR)/src/sender.c $(SRC_DIR)/src/receiver.c \
-               $(SRC_DIR)/src/packet.c $(SRC_DIR)/src/fifo.c \
-               $(SRC_DIR)/src/platform/sender_linux.c $(SRC_DIR)/src/platform/sender_mac.c
-LINK_HEADERS = $(HEADERS) $(SRC_DIR)/include/packet.h $(SRC_DIR)/include/platform.h \
-               $(SRC_DIR)/include/sender.h $(SRC_DIR)/include/receiver.h $(SRC_DIR)/include/util.h
-cdslink: $(LINK_SOURCES) $(LINK_HEADERS)
-	$(CC) $(CFLAGS) $(LDFLAGS) $(LINK_SOURCES) -o $@
+LINK_SOURCES = $(SRC)/main.c $(SRC)/src/sender.c $(SRC)/src/receiver.c $(SRC)/src/stream.c \
+               $(SRC)/src/wire.c $(SRC)/src/session.c $(SRC)/src/block.c \
+               $(SRC)/src/platform/sender_linux.c $(SRC)/src/platform/sender_mac.c
+cdslink: $(LINK_SOURCES) $(HEADERS) $(LIBCRYPTO)
+	$(CC) $(CFLAGS) $(LDFLAGS) $(LINK_SOURCES) $(LIBCRYPTO) -o $@
+
+interop: cdslink
+	./interop.sh ./cdslink
 
 clean:
-	rm -rf test_fifo test_fifo_asan test_fifo_tsan test_link cdslink *.dSYM
+	rm -rf test_stream test_stream_asan test_stream_tsan test_wire test_block test_link cdslink *.dSYM
 
-.PHONY: all test fifo link asan tsan clean
+.PHONY: all test stream wire block link interop asan tsan clean force

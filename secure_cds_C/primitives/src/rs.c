@@ -45,11 +45,19 @@ void rs_encode(const rs_t *rs, const uint8_t *const source[], uint8_t *const rep
 {
     for (unsigned i = 0; i < rs->r; i++) {
         memset(repair[i], 0, length);
-        for (unsigned j = 0; j < rs->k; j++) {
-            uint8_t c = rs->C[i][j];
-            for (size_t b = 0; b < length; b++) {
-                repair[i][b] ^= gf_mul(c, source[j][b]);
-            }
+    }
+    for (unsigned j = 0; j < rs->k; j++) {
+        rs_encode_add(rs, j, source[j], repair, length);
+    }
+}
+
+void rs_encode_add(const rs_t *rs, unsigned j, const uint8_t *source, uint8_t *const repair[], size_t length)
+{
+    /* Column j of C scaled by the source, XORed into each repair: the j-th term of RSCode.encode's sum. */
+    for (unsigned i = 0; i < rs->r; i++) {
+        uint8_t c = rs->C[i][j];
+        for (size_t b = 0; b < length; b++) {
+            repair[i][b] ^= gf_mul(c, source[b]);
         }
     }
 }

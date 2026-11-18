@@ -439,10 +439,11 @@ static void test_python_sealed_packet(void)
     CHECK_BYTES(ct, PYV_AEAD_CIPHERTEXT, sizeof ct);
     CHECK_BYTES(tag, PYV_AEAD_TAG, 16);
 
-    /* The associated data is the 29-byte header followed by the true generation. */
-    CHECK_EQ(sizeof PYV_AEAD_AAD, 29 + 4);
-    CHECK_BYTES(PYV_AEAD_AAD, PYV_AEAD_HEADER, 29);
-    CHECK_EQ(PYV_AEAD_HEADER[0], 7);                   /* VERSION */
+    /* The associated data is the 32-byte v8 header followed by the true generation. */
+    CHECK_EQ(sizeof PYV_AEAD_AAD, 32 + 4);
+    CHECK_BYTES(PYV_AEAD_AAD, PYV_AEAD_HEADER, 32);
+    CHECK_EQ(PYV_AEAD_HEADER[0], 8);                   /* VERSION */
+    CHECK_EQ(PYV_AEAD_HEADER[1] | PYV_AEAD_HEADER[2] | PYV_AEAD_HEADER[3], 0);   /* reserved bytes */
 }
 
 static const test_case_t tests[] = {

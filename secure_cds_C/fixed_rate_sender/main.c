@@ -1,44 +1,36 @@
 /*
- * main.c -- the fixed-rate link: runs as the sender or as the receiver.
+ * main.c -- the secure link: runs as the sender or the receiver.
  *
- * Sender (--sender): reads lines from standard input and enqueues each as
- * one item.  The sender thread (src/sender.c) dequeues one item per tick and
- * sends it as one fixed-size UDP packet, never fragmented.  When nothing is
- * queued, the FIFO supplies a dummy (all zeros), so a packet goes out at
- * every tick regardless.  The program ends at end of input, once every
- * queued line has been sent.
+ * Sender (--sender): reads a byte stream from standard input and hands it to
+ * the sender thread (src/sender.c), which groups it into erasure-coded blocks,
+ * seals one fixed-size UDP packet per tick and sends it.  When the stream is
+ * empty the packets carry decoys, so a packet goes out at every tick.
  *
- *     standard input --> main --> FIFO --> sender thread --> UDP
- *                                           (one packet per tick,
- *                                            on its own CPU core)
+ *     standard input --> main --> stream --> sender thread --> UDP
+ *                                             (one packet per tick, encrypted)
  *
- * Receiver (--receiver): receives and decodes the packets (src/receiver.c),
- * writing the payload of each data packet to standard output as one line.
- * Ctrl-C stops it; built with DEBUG, it also prints the statistics on
- * standard error.
+ * Receiver (--receiver): authenticates, decrypts and reassembles the packets
+ * (src/receiver.c) and writes the recovered byte stream to standard output.
  *
- *     UDP --> receive --> decode --> check the counter --> standard output
+ *     UDP --> check --> open --> reorder window --> standard output
  *
- * The packet layout, shared by both, is in src/packet.c.
+ * Both ends derive their keys from a shared passphrase (--secret) and a role
+ * (--role enclave|external); the role fixes which channel each sends and
+ * receives.  The wire format is version 8, shared with ../compare_py.
  *
- * Build:  cc -std=c11 -O2 -Wall -Wextra -pthread -Iinclude \
- *            main.c src/sender.c src/receiver.c src/packet.c src/fifo.c \
- *            src/platform/sender_linux.c src/platform/sender_mac.c -o cdslink
- *         (or: make)
- *         Add -DDEBUG (or: make DEBUG=1) to compile in the packet statistics
- *         printed on standard error.  A production build has none: output
- *         that depends on the traffic is a side channel (see README.md).
- * Run:    ./cdslink --receiver PORT > output.txt
- *         ./cdslink --sender DEST_IP DEST_PORT PACKETS_PER_SECOND [CPU] < input.txt
- *         ./cdslink --sender 127.0.0.1 5000 1000 < input.txt    (CPU chosen automatically)
- *         ./cdslink --sender 127.0.0.1 5000 1000 3 < input.txt  (sender on CPU 3; Linux only)
- * On Linux, the sender's real-time priority and locked memory usually need
- * root, or CAP_SYS_NICE and CAP_IPC_LOCK, or matching "ulimit -r" and
- * "ulimit -l" limits.  On macOS an ordinary user can have both.
+ * Build:  make           (production: no packet statistics)
+ *         make DEBUG=1   (adds the statistics on standard error)
+ * Run:    ./cdslink --receiver PORT --secret PHRASE --role enclave > output
+ *         ./cdslink --sender DEST_IP DEST_PORT PPS [CPU] --secret PHRASE --role external < input
+ * The passphrase is visible to other users in `ps`; this is a testing
+ * convenience, matching the Python reference's --secret.
+ * On Linux the sender's real-time priority and locked memory usually need
+ * root, CAP_SYS_NICE and CAP_IPC_LOCK, or matching ulimits.  On macOS an
+ * ordinary user can have both.
  */
 
 #if defined(__linux__)
-#define _GNU_SOURCE /* for getline() and sigaction() */
+#define _GNU_SOURCE /* for sigaction() */
 #endif
 
 #include <signal.h>
@@ -51,99 +43,128 @@
 #include <sys/types.h>
 
 #include "constants.h"
-#include "fifo.h"
 #include "platform.h"
 #include "receiver.h"
 #include "sender.h"
+#include "session.h"
 #include "util.h"
 
 /* ------------------------------------------------------------------------ */
-/* Sender: standard input to the FIFO                                       */
+/* Option parsing                                                           */
 /* ------------------------------------------------------------------------ */
 
-/* The sender holds the whole FIFO (about 260 KB), so it is not put on the stack. */
-static sender_t sender;
-
 /**
- * Enqueues one line, waiting while the FIFO is full.
+ * Finds "--name VALUE" in the arguments and removes the pair, so what is left
+ * is the positional arguments.
  *
- * @param line    the bytes, without newline
- * @param length  bytes in `line`
- * @return true once queued; false if longer than PAYLOAD_BYTES
+ * @param argc   count of `argv`; lowered by 2 if the option is found
+ * @param argv   the arguments; the pair is removed in place
+ * @param name   the option, e.g. "--secret"
+ * @param value  receives the value if found
+ * @return true if the option was present with a value
  */
-static bool enqueue_line(const char *line, size_t length)
+static bool take_option(int *argc, char **argv, const char *name, const char **value)
 {
-    for (;;) {
-        switch (fifo_enqueue(&sender.fifo, (const uint8_t *)line, length)) {
-        case FIFO_ENQUEUED: return true;
-        case DATA_TOO_LONG: return false;
-        case FIFO_FULL:     sleep_one_interval(&sender); break;
+    for (int i = 0; i < *argc; i++) {
+        if (strcmp(argv[i], name) == 0 && i + 1 < *argc) {
+            *value = argv[i + 1];
+            for (int j = i; j + 2 < *argc; j++) {
+                argv[j] = argv[j + 2];
+            }
+            *argc -= 2;
+            return true;
         }
     }
+    return false;
 }
 
 /**
- * Reports an input line that was skipped for being too long.  Compiled in
- * only with DEBUG: a production build prints nothing that depends on the data.
+ * Reads --secret and --role, required by both modes.
  *
- * @param line_number  the line, counting from 1
+ * @param argc        count of `argv`; lowered for each option removed
+ * @param argv        the arguments; the options are removed in place
+ * @param passphrase  receives the --secret value
+ * @param role        receives the --role value
+ * @return true if both were present and valid
  */
-static void report_line_skipped(unsigned long line_number)
+static bool take_secret_and_role(int *argc, char **argv, const char **passphrase, role_t *role)
 {
-#ifdef DEBUG
-    fprintf(stderr, "line %lu skipped: longer than %d bytes\n", line_number, PAYLOAD_BYTES);
-#else
-    (void)line_number; // mention the parameter to avoid a compilation warning
-#endif
+    const char *role_text;
+    if (!take_option(argc, argv, "--secret", passphrase)) {
+        fprintf(stderr, "--secret PHRASE is required\n");
+        return false;
+    }
+    if (!take_option(argc, argv, "--role", &role_text)) {
+        fprintf(stderr, "--role enclave|external is required\n");
+        return false;
+    }
+    if (strcmp(role_text, "enclave") == 0) {
+        *role = ROLE_ENCLAVE;
+    } else if (strcmp(role_text, "external") == 0) {
+        *role = ROLE_EXTERNAL;
+    } else {
+        fprintf(stderr, "--role must be enclave or external\n");
+        return false;
+    }
+    return true;
 }
+
+/* ------------------------------------------------------------------------ */
+/* Sender: standard input to the stream                                     */
+/* ------------------------------------------------------------------------ */
+
+/* The sender holds the stream and a block (about 280 KB), so it is not on the stack. */
+static sender_t sender;
 
 /**
  * Prints the sender's totals on standard error.  Compiled in only with
  * DEBUG: packet statistics are a side channel, so a production build has none.
  *
- * @param stats           the totals, final after sender_stop()
- * @param lines_too_long  input lines skipped for being longer than PAYLOAD_BYTES
+ * @param stats  the totals, final after sender_stop()
  */
-static void report_sender_stats(const sender_stats_t *stats, unsigned long lines_too_long)
+static void report_sender_stats(const sender_stats_t *stats)
 {
 #ifdef DEBUG
-    fprintf(stderr, "sent %llu packets of %d bytes: %llu data, %llu dummy\n",
-            (unsigned long long)stats->packets, PACKET_BYTES,
-            (unsigned long long)stats->data_packets, (unsigned long long)stats->dummy_packets);
-    fprintf(stderr, "missed ticks %llu, late %llu, worst lateness %.3f ms, send errors %llu, lines too long %lu\n",
-            (unsigned long long)stats->missed_ticks,
-            (unsigned long long)stats->late_packets, (double)stats->worst_lateness_ns / 1e6,
-            (unsigned long long)stats->send_errors, lines_too_long);
+    fprintf(stderr, "sent %llu packets of %u bytes: %llu data, %llu dummy, %llu repair; %llu app bytes\n",
+            (unsigned long long)stats->packets, sender.channel->packet_bytes,
+            (unsigned long long)stats->data_symbols, (unsigned long long)stats->dummy_symbols,
+            (unsigned long long)stats->repair_packets, (unsigned long long)stats->app_bytes);
+    fprintf(stderr, "missed ticks %llu, late %llu, worst lateness %.3f ms, send errors %llu\n",
+            (unsigned long long)stats->missed_ticks, (unsigned long long)stats->late_packets,
+            (double)stats->worst_lateness_ns / 1e6, (unsigned long long)stats->send_errors);
 #else
-    (void)stats;          // mention the parameters to avoid a compilation warning
-    (void)lines_too_long;
+    (void)stats;
 #endif
 }
 
 /**
- * Runs the sender: enqueues stdin lines until end of input, then stops.
+ * Runs the sender: feeds stdin into the stream until end of input, then stops.
  *
  * @param program  program name, for the usage message
  * @param argc     count of `argv`
- * @param argv     "--sender", DEST_IP, DEST_PORT, PACKETS_PER_SECOND [, CPU]
+ * @param argv     "--sender", DEST_IP, DEST_PORT, PPS [, CPU], with --secret and --role removed
  * @return exit status: 0, 1 if the sender cannot start, 2 on bad arguments
  */
 static int run_sender(const char *program, int argc, char **argv)
 {
+    sender_config_t config = {0};
+    if (!take_secret_and_role(&argc, argv, &config.passphrase, &config.role)) {
+        return 2;
+    }
     if (argc != 4 && argc != 5) {
-        fprintf(stderr, "usage: %s --sender DEST_IP DEST_PORT PACKETS_PER_SECOND [CPU] < input\n", program);
+        fprintf(stderr, "usage: %s --sender DEST_IP DEST_PORT PPS [CPU] --secret PHRASE --role enclave|external < input\n",
+                program);
         return 2;
     }
 
-    sender_config_t config = { .destination_ip = argv[1] };
+    config.destination_ip = argv[1];
     long port, rate, cpu;
     if (!parse_number(argv[2], 1, 65535, &port)) {
         fprintf(stderr, "DEST_PORT must be a number from 1 to 65535\n");
         return 2;
     }
     if (!parse_number(argv[3], PACKETS_PER_SECOND_MIN, PACKETS_PER_SECOND_MAX, &rate)) {
-        fprintf(stderr, "PACKETS_PER_SECOND must be a number from %d to %d\n",
-                PACKETS_PER_SECOND_MIN, PACKETS_PER_SECOND_MAX);
+        fprintf(stderr, "PPS must be a number from %d to %d\n", PACKETS_PER_SECOND_MIN, PACKETS_PER_SECOND_MAX);
         return 2;
     }
     if (argc == 5) {
@@ -162,37 +183,33 @@ static int run_sender(const char *program, int argc, char **argv)
         return 1;
     }
 
-    /* Each input line, without its newline, becomes one item. */
-    char         *line = NULL;
-    size_t        line_capacity = 0;
-    ssize_t       line_length;
-    unsigned long line_number = 0, lines_too_long = 0;
-
-    while ((line_length = getline(&line, &line_capacity, stdin)) != -1) {
-        line_number++;
-        if (line_length > 0 && line[line_length - 1] == '\n') {
-            line_length--;
-        }
-        if (!enqueue_line(line, (size_t)line_length)) {
-            lines_too_long++;
-            report_line_skipped(line_number);
+    /* Feed standard input into the stream, waiting when it is full. */
+    uint8_t chunk[4096];
+    size_t  n;
+    while ((n = fread(chunk, 1, sizeof chunk, stdin)) > 0) {
+        size_t off = 0;
+        while (off < n) {
+            off += stream_write(&sender.stream, chunk + off, n - off);
+            if (off < n) {
+                sleep_one_interval(&sender);   /* the stream is full: let the sender drain it */
+            }
         }
     }
-    free(line);
 
     /*
-     * End of input.  Let the sender empty the FIFO and send the last item:
-     * once the FIFO is empty the last item is prepared for the next tick,
-     * so two more intervals see it sent.
+     * End of input.  Let the sender empty the stream, then run on for one
+     * block plus the one tick of look-ahead, so the last bytes, which may sit
+     * in a block that is still being sent, go out.
      */
-    while (fifo_count(&sender.fifo) > 0) {
+    while (stream_count(&sender.stream) > 0) {
         sleep_one_interval(&sender);
     }
-    sleep_one_interval(&sender);
-    sleep_one_interval(&sender);
+    for (unsigned i = 0; i < sender.channel->m + 2; i++) {
+        sleep_one_interval(&sender);
+    }
     sender_stop(&sender);
 
-    report_sender_stats(&sender.stats, lines_too_long);
+    report_sender_stats(&sender.stats);
     return 0;
 }
 
@@ -226,33 +243,41 @@ static void request_receiver_stop(int signal_number)
 static void report_receiver_stats(const receiver_stats_t *stats)
 {
 #ifdef DEBUG
-    fprintf(stderr, "received %llu packets: %llu data, %llu dummy\n",
-            (unsigned long long)stats->packets,
-            (unsigned long long)stats->data_packets, (unsigned long long)stats->dummy_packets);
-    fprintf(stderr, "lost %llu, late or repeated %llu\n",
-            (unsigned long long)stats->lost_packets, (unsigned long long)stats->late_packets);
-    fprintf(stderr, "rejected: %llu wrong size, %llu unknown kind, %llu length out of range\n",
-            (unsigned long long)stats->wrong_size, (unsigned long long)stats->unknown_kind,
-            (unsigned long long)stats->length_out_of_range);
+    fprintf(stderr, "received %llu packets: %llu data, %llu dummy symbols; %llu app bytes\n",
+            (unsigned long long)stats->packets, (unsigned long long)stats->data_symbols,
+            (unsigned long long)stats->dummy_symbols, (unsigned long long)stats->delivered_bytes);
+    fprintf(stderr, "blocks: %llu delivered, %llu recovered, %llu lost; %llu sessions\n",
+            (unsigned long long)stats->delivered_blocks, (unsigned long long)stats->recovered_blocks,
+            (unsigned long long)stats->lost_blocks, (unsigned long long)stats->sessions);
+    fprintf(stderr, "dropped: %llu late, %llu repeated, %llu not ready\n",
+            (unsigned long long)stats->late, (unsigned long long)stats->repeated,
+            (unsigned long long)stats->not_ready);
+    fprintf(stderr, "rejected: %llu wrong size, %llu bad version, %llu bad reserved, %llu did not authenticate\n",
+            (unsigned long long)stats->wrong_size, (unsigned long long)stats->bad_version,
+            (unsigned long long)stats->bad_reserved, (unsigned long long)stats->auth_failed);
 #else
-    (void)stats; // mention the parameter to avoid a compilation warning
+    (void)stats;
 #endif
 }
 
 /**
- * Runs the receiver: writes received lines to stdout until SIGINT or SIGTERM,
- * then stops.
+ * Runs the receiver: writes the recovered stream to stdout until SIGINT or
+ * SIGTERM, then stops.
  *
  * @param program  program name, for the usage message
  * @param argc     count of `argv`
- * @param argv     "--receiver", PORT
+ * @param argv     "--receiver", PORT, with --secret and --role removed
  * @return exit status: 0, 1 if the receiver cannot start or receiving fails,
  *         2 on bad arguments
  */
 static int run_receiver(const char *program, int argc, char **argv)
 {
+    receiver_config_t config = {0};
+    if (!take_secret_and_role(&argc, argv, &config.passphrase, &config.role)) {
+        return 2;
+    }
     if (argc != 2) {
-        fprintf(stderr, "usage: %s --receiver PORT > output\n", program);
+        fprintf(stderr, "usage: %s --receiver PORT --secret PHRASE --role enclave|external > output\n", program);
         return 2;
     }
     long port;
@@ -260,7 +285,7 @@ static int run_receiver(const char *program, int argc, char **argv)
         fprintf(stderr, "PORT must be a number from 1 to 65535\n");
         return 2;
     }
-    receiver_config_t config = { .port = (uint16_t)port };
+    config.port = (uint16_t)port;
 
     if (receiver_start(&receiver, &config) != 0) {
         return 1;
@@ -299,8 +324,8 @@ int main(int argc, char **argv)
         return run_receiver(argv[0], argc - 1, argv + 1);
     }
     fprintf(stderr,
-            "usage: %s --sender DEST_IP DEST_PORT PACKETS_PER_SECOND [CPU] < input\n"
-            "       %s --receiver PORT > output\n",
+            "usage: %s --sender DEST_IP DEST_PORT PPS [CPU] --secret PHRASE --role enclave|external < input\n"
+            "       %s --receiver PORT --secret PHRASE --role enclave|external > output\n",
             argv[0], argv[0]);
     return 2;
 }

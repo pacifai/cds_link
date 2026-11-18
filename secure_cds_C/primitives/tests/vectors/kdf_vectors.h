@@ -50,15 +50,21 @@ static const uint8_t PYV_KDF_BOOTSTRAP_KEY[32] = {
     0x71, 0xd6, 0x61, 0xe4, 0x9a, 0xfe, 0xaf, 0x6c, 0xb0, 0x68, 0xa5, 0x8b, 0x08, 0x28, 0x19, 0x87
 };
 
+/* _mask_key(ROOT) */
+static const uint8_t PYV_KDF_MASK_KEY[32] = {
+    0xea, 0x44, 0x3f, 0x9a, 0x60, 0x12, 0x39, 0xed, 0xbc, 0x31, 0x47, 0xdc, 0x97, 0xfc, 0xf0, 0x25,
+    0xee, 0x27, 0x69, 0x1e, 0x5c, 0x7f, 0x50, 0x13, 0x01, 0x7f, 0x5f, 0xeb, 0x6f, 0xa2, 0x43, 0x0c
+};
+
 enum { PYV_KDF_MASK_COUNT = 4, PYV_KDF_USED_GEN = 5 };
 
 static const uint64_t PYV_KDF_COUNTERS[PYV_KDF_MASK_COUNT] = { UINT64_C(0), UINT64_C(1), UINT64_C(12345), UINT64_C(1099511627783) };
 
-/* int.from_bytes(_gen_mask(ROOT, counter), 'big') */
-static const uint32_t PYV_KDF_MASKS[PYV_KDF_MASK_COUNT] = { 0x105d7168, 0x0b733db4, 0xfe6654b4, 0x065202ff };
+/* int.from_bytes(_gen_mask(MASK_KEY, counter), 'big') */
+static const uint32_t PYV_KDF_MASKS[PYV_KDF_MASK_COUNT] = { 0x954093ed, 0x33e660d6, 0xbfcc0fe2, 0x245051a0 };
 
-/* _mask_gen(ROOT, counter, USED_GEN) */
-static const uint32_t PYV_KDF_WIRE_GENS[PYV_KDF_MASK_COUNT] = { 0x105d716d, 0x0b733db1, 0xfe6654b1, 0x065202fa };
+/* _mask_gen(MASK_KEY, counter, USED_GEN) */
+static const uint32_t PYV_KDF_WIRE_GENS[PYV_KDF_MASK_COUNT] = { 0x954093e8, 0x33e660d3, 0xbfcc0fe7, 0x245051a5 };
 
 /* _nonce(0x0102030405060708) */
 static const uint8_t PYV_KDF_NONCE[12] = {

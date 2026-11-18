@@ -49,17 +49,20 @@ static void test_packet_key(void)
     }
 }
 
-/** _gen_mask and _mask_gen: the mask for each counter, and the masked generation field. */
+/** _mask_key, _gen_mask and _mask_gen: the mask key, the mask for each counter, and the masked generation field. */
 static void test_generation_mask(void)
 {
+    uint8_t mask_key[32];
+    kdf_mask_key(PYV_KDF_ROOT, mask_key);
+    CHECK_BYTES(mask_key, PYV_KDF_MASK_KEY, 32);
     for (int i = 0; i < PYV_KDF_MASK_COUNT; i++) {
-        uint32_t mask = kdf_gen_mask(PYV_KDF_ROOT, PYV_KDF_COUNTERS[i]);
+        uint32_t mask = kdf_gen_mask(mask_key, PYV_KDF_COUNTERS[i]);
         CHECK(mask == PYV_KDF_MASKS[i]);
         CHECK((PYV_KDF_USED_GEN ^ mask) == PYV_KDF_WIRE_GENS[i]);     /* _mask_gen   */
         CHECK((PYV_KDF_WIRE_GENS[i] ^ mask) == PYV_KDF_USED_GEN);     /* _unmask_gen */
     }
     /* Different counters give different masks (the whole point of masking). */
-    CHECK(kdf_gen_mask(PYV_KDF_ROOT, 0) != kdf_gen_mask(PYV_KDF_ROOT, 1));
+    CHECK(kdf_gen_mask(mask_key, 0) != kdf_gen_mask(mask_key, 1));
 }
 
 /** _nonce: four zero bytes then the counter big-endian. */
@@ -193,7 +196,7 @@ static void test_nonce_from_counter_known_answers(void)
  * each from the OpenSSL command in its comment.  Hex of the labels:
  * "udp-link/v6 session root" = 7564702d6c696e6b2f76362073657373696f6e20726f6f74,
  * "udp-link/v6 packet key"   = 7564702d6c696e6b2f7636207061636b6574206b6579,
- * "udp-link/v6 gen mask"     = 7564702d6c696e6b2f76362067656e206d61736b,
+ * "udp-link/v8 mask key"     = 7564702d6c696e6b2f7638206d61736b206b6579,
  * "secure-link/derive"       = 7365637572652d6c696e6b2f646572697665,
  * "psk" = 70736b, "id/x25519/enclave" = 69642f7832353531392f656e636c617665.
  */
@@ -214,10 +217,20 @@ static void test_hkdf_derivations_openssl(void)
     kdf_packet_key(root, S, out);
     check_hex("5c5425297289250568824ebdfe3a16a5c3ec8de7540793fcf605417597069437", out, 32);
 
-    /* hkdf 0000000000000000 0505..05 (32) 7564702d6c696e6b2f76362067656e206d61736b  -> bfd36c5c d859d752 ...
-     * hkdf 0000000000000001 0505..05 (32) 7564702d6c696e6b2f76362067656e206d61736b  -> 70fbce44 5df4098b ... */
-    CHECK(kdf_gen_mask(root, 0) == 0xbfd36c5cu);
-    CHECK(kdf_gen_mask(root, 1) == 0x70fbce44u);
+    /* The mask key has an empty salt, i.e. 32 zero bytes as HMAC key, and here root = 00 01 .. 1f:
+     *   hkdf 0000..00 (32) 000102...1f 7564702d6c696e6b2f7638206d61736b206b6579
+     * The mask itself is ChaCha20 block 0 under that key with nonce 0^4 || counter (the block
+     * function is covered by the RFC 8439 vectors in test_chacha20poly1305); the two values are
+     * the fixed vector the compare_py unit test pins as well. */
+    uint8_t root_seq[32], mask_key[32];
+    for (int i = 0; i < 32; i++) {
+        root_seq[i] = (uint8_t)i;
+    }
+    kdf_mask_key(root_seq, mask_key);
+    check_hex("f97ff6b616d72d832a560737b2f3c2a7f0078ec8b13ab3f9770378a7f4efc79a", mask_key, 32);
+    CHECK(kdf_gen_mask(mask_key, 0) == 0x471ac67bu);
+    CHECK(kdf_gen_mask(mask_key, 1) == 0xd338a28fu);
+    CHECK(kdf_gen_mask(mask_key, UINT64_C(0x0102030405060708)) == 0x627226f2u);
 
     /* hkdf 7365637572652d6c696e6b2f646572697665 74657374 70736b */
     kdf_demo_psk((const uint8_t *)"test", 4, out);

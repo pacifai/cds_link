@@ -1,11 +1,17 @@
 /*
- * sender.c -- sends one fixed-size UDP packet at every tick, never fragmented.
+ * sender.c -- sends one fixed-size, encrypted UDP packet at every tick, never
+ * fragmented.
  *
- * The caller (see main.c) enqueues items on the sender's FIFO.  The sender
- * thread dequeues one item per tick, lays it out as a packet (src/packet.c)
- * and sends it.  When nothing is queued, the FIFO supplies a dummy (all
- * zeros), so a packet goes out at every tick regardless.  The interface is
- * in include/sender.h.
+ * The caller (see main.c) writes a byte stream to the sender.  The sender
+ * thread groups the stream into erasure-coded blocks of m packets (block.c),
+ * seals one packet per tick under the session's bootstrap key (wire.c) and
+ * sends it.  When the stream is empty the symbols are decoys, so a packet
+ * goes out at every tick regardless.  The interface is in include/sender.h.
+ *
+ * The erasure code is applied incrementally: each source's contribution to
+ * the repair symbols is added at the tick that source is sent, so every tick
+ * does about the same work (one seal, plus for a source tick the r scaled
+ * XORs of one symbol) and no tick carries a whole block's encoding.
  *
  * Holding the rate.  The sender thread
  *   - runs at real-time priority, so ordinary processes cannot delay it
@@ -35,6 +41,7 @@
 #endif
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <sched.h>
@@ -47,12 +54,14 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "block.h"
+#include "bytes.h"
 #include "constants.h"
-#include "fifo.h"
-#include "packet.h"
+#include "kdf.h"
 #include "platform.h"
 #include "sender.h"
-#include "util.h"
+#include "session.h"
+#include "wire.h"
 
 /* ------------------------------------------------------------------------ */
 /* Socket                                                                   */
@@ -160,19 +169,63 @@ static long next_interval_ns(const sender_t *sender, long *carried)
 /* ------------------------------------------------------------------------ */
 
 /**
+ * Prepares the packet for one counter into sender->packet: builds the block
+ * if this counter starts a new one, folds in every source up to this index
+ * so the repairs are complete before any repair is sealed, and seals the
+ * symbol at this index under the bootstrap key.  Keyed on the block id, not
+ * the index, so a tick skipped into the middle of a new block still builds
+ * that block.
+ *
+ * @param sender   the sender
+ * @param counter  the tick number to prepare for
+ */
+static void prepare(sender_t *sender, uint64_t counter)
+{
+    const channel_t *channel  = sender->channel;
+    uint64_t         block_id = counter / channel->m;
+    unsigned         index    = (unsigned)(counter % channel->m);
+
+    if (block_id != sender->block.block_id) {
+        tx_block_build(&sender->block, channel, &sender->stream, block_id, &sender->stats.app_bytes);
+    }
+    while (sender->block.sources_added <= index && sender->block.sources_added < channel->k) {
+        tx_block_add_source(&sender->block, channel, &sender->rs);
+    }
+    wire_seal(sender->keys.data_key, sender->keys.mask_key, sender->keys.session_id, counter, GEN_NONE,
+              sender->block.symbols[index], channel->payload_bytes, sender->packet);
+}
+
+/**
+ * Counts the packet about to be sent (the symbol at `counter`'s index, whose
+ * plaintext is still in sender->block).
+ *
+ * @param sender   the sender
+ * @param counter  the tick number of that packet
+ */
+static void count_sent_symbol(sender_t *sender, uint64_t counter)
+{
+    const channel_t *channel = sender->channel;
+    unsigned         index   = (unsigned)(counter % channel->m);
+    if (index >= channel->k) {
+        sender->stats.repair_packets++;
+    } else if (sender->block.symbols[index][SYMBOL_LENGTH_BYTES] == T_APP) {
+        sender->stats.data_symbols++;
+    } else {
+        sender->stats.dummy_symbols++;
+    }
+}
+
+/**
  * The sender thread: sends one packet per tick until stop_requested is set.
  * One pass of the loop is one tick:
  *
  *   1. wait for the tick
  *   2. send the packet prepared during the interval before it
- *   3. prepare the next packet: dequeue (a dummy, if nothing is queued)
- *      and build
+ *   3. prepare the next packet (build its block if new, seal its symbol)
  *
  * Preparing ahead means the only work at the tick is send(), so the time a
- * packet leaves does not depend on whether it is data or a dummy, nor on
- * what building (later: encrypting) it costs.  The cost is one tick of
- * latency: an item enqueued during an interval goes out two ticks later,
- * not one.
+ * packet leaves does not depend on whether it carries data, a decoy or a
+ * repair, nor on what sealing it costs.  The cost is one tick of latency.
  *
  * Each deadline is computed from the previous deadline, not from when the
  * thread woke, so delays do not accumulate.
@@ -191,26 +244,23 @@ static long next_interval_ns(const sender_t *sender, long *carried)
  *
  * The counter advances for each skipped tick, so it always equals the tick
  * number: no counter is reused, and the receiver sees a skipped tick as a
- * gap in the counter.  A prepared packet whose tick was skipped is rebuilt
- * with the new counter and sent at the next tick: no item is lost.
+ * gap in the counter.  A packet whose tick was skipped is simply never sent;
+ * its symbol is a loss the erasure code absorbs (up to r per block).
  *
  * @param sender_arg  a pointer to the sender - must be passed as void *
  *      to match the expected signature of `pthread_create`
  */
 static void *sender_thread(void *sender_arg)
 {
-    // Variable declarations
-    sender_t   *sender        = sender_arg;  /* the sender this thread runs */
-    uint8_t     packet[PACKET_BYTES];        /* packet built for the next tick */
-    fifo_item_t item;                        /* item carried by that packet */
-    uint64_t    counter       = 0;           /* tick number, put in each packet */
-    long        carried       = 0;           /* fractional ns owed, in 1/packets_per_second units */
-    int64_t     deadline_ns;                 /* time of the current tick */
-    int64_t     late_after_ns;               /* lateness beyond which a tick is missed: half an interval */
-    int64_t     last_send_ns;                /* time the previous packet was sent */
-    int64_t     now;                         /* time read just after waking for a tick */
-    int64_t     lateness_ns;                 /* how long after its tick a packet was sent */
-    bool        skipped;                     /* whether any tick was skipped this pass */
+    sender_t *sender        = sender_arg;    /* the sender this thread runs */
+    uint64_t  counter       = 0;             /* tick number of the prepared packet */
+    long      carried       = 0;             /* fractional ns owed, in 1/packets_per_second units */
+    int64_t   deadline_ns;                   /* time of the current tick */
+    int64_t   late_after_ns;                 /* lateness beyond which a tick is missed: half an interval */
+    int64_t   last_send_ns;                  /* time the previous packet was sent */
+    int64_t   now;                           /* time read just after waking for a tick */
+    int64_t   lateness_ns;                   /* how long after its tick a packet was sent */
+    bool      skipped;                       /* whether any tick was skipped this pass */
 
     sender->realtime_status = realtime_setup(sender->config.cpu, whole_interval_ns(sender));
     atomic_store(&sender->started, true);
@@ -220,8 +270,7 @@ static void *sender_thread(void *sender_arg)
     late_after_ns = whole_interval_ns(sender) / 2;
 
     /* The packet for the first tick. */
-    fifo_dequeue(&sender->fifo, &item);
-    packet_encode(packet, counter, &item);
+    prepare(sender, counter);
 
     last_send_ns = deadline_ns;
 
@@ -253,23 +302,20 @@ static void *sender_thread(void *sender_arg)
             skipped = true;
         }
         if (skipped) {
-            packet_encode(packet, counter, &item);   /* the counter moved */
+            prepare(sender, counter);   /* the counter moved: seal the packet for the new one */
         }
 
         /* 2. Send.  A one-way sender carries on whatever the network reports. */
-        if (send(sender->socket_fd, packet, PACKET_BYTES, 0) != PACKET_BYTES) {
+        if (send(sender->socket_fd, sender->packet, sender->channel->packet_bytes, 0)
+            != (ssize_t)sender->channel->packet_bytes) {
             sender->stats.send_errors++;
         }
         last_send_ns = now_ns();
         lateness_ns = last_send_ns - deadline_ns;
 
-        /* Statistics for the packet just sent. */
+        /* Statistics for the packet just sent (its plaintext is still in the block). */
         sender->stats.packets++;
-        if (item.kind == KIND_DATA) {
-            sender->stats.data_packets++;
-        } else {
-            sender->stats.dummy_packets++;
-        }
+        count_sent_symbol(sender, counter);
         if (lateness_ns > late_after_ns) {
             sender->stats.late_packets++;
         }
@@ -279,8 +325,7 @@ static void *sender_thread(void *sender_arg)
 
         /* 3. Prepare the packet for the next tick, now, while there is time. */
         counter++;
-        fifo_dequeue(&sender->fifo, &item);
-        packet_encode(packet, counter, &item);
+        prepare(sender, counter);
     }
     return NULL;
 }
@@ -299,6 +344,9 @@ void sender_stop(sender_t *sender)
     atomic_store(&sender->stop_requested, true);
     pthread_join(sender->thread, NULL);
     close(sender->socket_fd);
+    secure_zero(&sender->keys, sizeof sender->keys);
+    secure_zero(&sender->block, sizeof sender->block);     /* held plaintext source symbols */
+    secure_zero(&sender->stream, sizeof sender->stream);   /* held the plaintext byte stream */
 }
 
 /**
@@ -325,11 +373,33 @@ int sender_start(sender_t *sender, const sender_config_t *config)
     }
 
     memset(sender, 0, sizeof *sender);
-    sender->config = *config;
-    fifo_init(&sender->fifo);
+    sender->config  = *config;
+    sender->channel = channel_for(config->role, true);   /* the channel this role sends on */
+    sender->block.block_id = UINT64_MAX;                  /* no block built yet (counter 0 forces a build) */
+    stream_init(&sender->stream);
+    if (!rs_init(&sender->rs, sender->channel->k, sender->channel->m)) {
+        fprintf(stderr, "internal error: bad erasure-code parameters\n");
+        return -1;
+    }
+
+    /* Derive the session keys: identity and pre-shared key from the passphrase, then a fresh session. */
+    uint8_t psk[32], static_ss[32], session_id[SESSION_ID_BYTES];
+    session_identity((const uint8_t *)config->passphrase, strlen(config->passphrase), config->role, psk, static_ss);
+    int entropy_error = platform_random(session_id, sizeof session_id);
+    if (entropy_error != 0) {
+        fprintf(stderr, "cannot get random bytes for the session id: %s\n", strerror(entropy_error));
+        secure_zero(psk, sizeof psk);
+        secure_zero(static_ss, sizeof static_ss);
+        return -1;
+    }
+    session_derive(psk, static_ss, session_id, &sender->keys);
+    secure_zero(psk, sizeof psk);
+    secure_zero(static_ss, sizeof static_ss);
+    secure_zero(session_id, sizeof session_id);
 
     sender->socket_fd = open_dont_fragment_socket(config->destination_ip, config->destination_port);
     if (sender->socket_fd < 0) {
+        secure_zero(&sender->keys, sizeof sender->keys);
         return -1;
     }
 
@@ -371,7 +441,13 @@ int sender_start(sender_t *sender, const sender_config_t *config)
     if (rt->realtime) {
         fprintf(stderr, "  real-time priority\n");
     } else {
-        fprintf(stderr, "  ERROR: no real-time priority: %s\n", strerror(rt->realtime_error));
+        if (rt->realtime_detail != NULL) {
+            fprintf(stderr, "  ERROR: no real-time priority: %s (%s)\n", rt->realtime_detail,
+                    rt->realtime_error == EAGAIN ? "the scheduler declined the reservation; usually transient, retry"
+                                                 : "the scheduling parameters were rejected");
+        } else {
+            fprintf(stderr, "  ERROR: no real-time priority: %s\n", strerror(rt->realtime_error));
+        }
     }
     if (memory_error == 0) {
         fprintf(stderr, "  memory locked\n");

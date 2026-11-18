@@ -31,7 +31,21 @@ typedef struct {
     bool realtime;        /* true if running at real-time priority                 */
     int  pin_error;       /* why pinning failed (errno); 0 if pinned or not tried  */
     int  realtime_error;  /* why real-time priority failed (errno); 0 if it worked */
+    const char *realtime_detail;   /* the platform's own explanation of a failure, or NULL:
+                                      on macOS the Mach error, which errno cannot express */
 } realtime_status_t;
+
+/**
+ * Fills a buffer with random bytes from the operating system (getentropy).
+ * The one system call the link's setup needs with no user-space substitute;
+ * it is called once, in sender_start(), for the session id, never from the
+ * sender thread, so the data path itself still makes no system calls.
+ *
+ * @param out     receives `length` bytes
+ * @param length  how many
+ * @return 0, or an errno value on failure
+ */
+int platform_random(uint8_t *out, size_t length);
 
 /**
  * @return nanoseconds on a monotonic clock

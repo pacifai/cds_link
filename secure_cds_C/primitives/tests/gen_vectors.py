@@ -101,10 +101,11 @@ header("rs_vectors.h", "RS_VECTORS_H", "rs.c", parts)
 psk, sid, static_ss, S = pattern(32, 1), pattern(16, 2), pattern(32, 3), pattern(32, 4)
 root = L.derive_root(psk, sid, static_ss)
 key = L.packet_key(root, S)
+mask_key = L._mask_key(root)
 counters = [0, 1, 12345, (1 << 40) + 7]
-masks = [L._gen_mask(root, c) for c in counters]
+masks = [L._gen_mask(mask_key, c) for c in counters]
 used_gen = 5
-wire_gens = [L._mask_gen(root, c, used_gen) for c in counters]
+wire_gens = [L._mask_gen(mask_key, c, used_gen) for c in counters]
 dh, by_e, by_x, s_e, s_x = (pattern(32, s) for s in (11, 12, 13, 14, 15))
 pq_S = __import__("hashlib").sha256(b"udp-link/pq-gen" + dh + by_e + by_x + s_e + s_x).digest()
 beacon = __import__("hashlib").sha256(b"udp-link/pq-beacon" + s_e + s_x).digest()
@@ -124,11 +125,12 @@ parts = [
     c_bytes("PYV_KDF_S", S, "pattern(32, 4)"),
     c_bytes("PYV_KDF_PACKET_KEY", key, "packet_key(ROOT, S)"),
     c_bytes("PYV_KDF_BOOTSTRAP_KEY", L.packet_key(root, L.ZERO32), "packet_key(ROOT, ZERO32): the GEN_NONE key"),
+    c_bytes("PYV_KDF_MASK_KEY", mask_key, "_mask_key(ROOT)"),
     f"enum {{ PYV_KDF_MASK_COUNT = {len(counters)}, PYV_KDF_USED_GEN = {used_gen} }};\n",
     "static const uint64_t PYV_KDF_COUNTERS[PYV_KDF_MASK_COUNT] = { " + ", ".join(f"UINT64_C({c})" for c in counters) + " };\n",
-    "/* int.from_bytes(_gen_mask(ROOT, counter), 'big') */\n"
+    "/* int.from_bytes(_gen_mask(MASK_KEY, counter), 'big') */\n"
     "static const uint32_t PYV_KDF_MASKS[PYV_KDF_MASK_COUNT] = { " + ", ".join(f"0x{int.from_bytes(m, 'big'):08x}" for m in masks) + " };\n",
-    "/* _mask_gen(ROOT, counter, USED_GEN) */\n"
+    "/* _mask_gen(MASK_KEY, counter, USED_GEN) */\n"
     "static const uint32_t PYV_KDF_WIRE_GENS[PYV_KDF_MASK_COUNT] = { " + ", ".join(f"0x{w:08x}" for w in wire_gens) + " };\n",
     c_bytes("PYV_KDF_NONCE", nonce, "_nonce(0x0102030405060708)"),
     c_bytes("PYV_KDF_DH", dh, "pattern(32, 11)"), c_bytes("PYV_KDF_BY_E", by_e, "pattern(32, 12)"),
@@ -184,8 +186,9 @@ if KEM is not None:
 # A sealed packet, exactly as Peer._next_packet builds one (lines 740-743)
 # --------------------------------------------------------------------------
 counter = 777
-wire_gen = L._mask_gen(root, counter, used_gen)
+wire_gen = L._mask_gen(mask_key, counter, used_gen)
 hdr = L.HDR.pack(L.VERSION, sid, counter, wire_gen)
+assert len(hdr) == 32 and hdr[0] == 8 and hdr[1:4] == b"\0\0\0"
 aad = hdr + used_gen.to_bytes(4, "big")
 symbol = L.make_symbol(pattern(37, 31), L.T_APP, 64)         # a 64-byte payload: len(2) | type(1) | 37 bytes | zeros
 sealed = ChaCha20Poly1305(key).encrypt(L._nonce(counter), symbol, aad)
@@ -193,7 +196,7 @@ header("aead_vectors.h", "AEAD_VECTORS_H", "chacha20poly1305.c", [
     f"enum {{ PYV_AEAD_COUNTER = {counter}, PYV_AEAD_USED_GEN = {used_gen}, PYV_AEAD_WIRE_GEN = 0x{wire_gen:08x} }};\n",
     c_bytes("PYV_AEAD_KEY", key, "packet_key(ROOT, S), as in kdf_vectors.h"),
     c_bytes("PYV_AEAD_NONCE", L._nonce(counter), "_nonce(COUNTER)"),
-    c_bytes("PYV_AEAD_HEADER", hdr, "HDR.pack(VERSION, SESSION_ID, COUNTER, WIRE_GEN): the 29 clear bytes"),
+    c_bytes("PYV_AEAD_HEADER", hdr, "HDR.pack(VERSION, SESSION_ID, COUNTER, WIRE_GEN): the 32 clear bytes (v8)"),
     c_bytes("PYV_AEAD_AAD", aad, "HEADER + USED_GEN.to_bytes(4, 'big')"),
     c_bytes("PYV_AEAD_PLAINTEXT", symbol, "make_symbol(pattern(37, 31), T_APP, 64)"),
     c_bytes("PYV_AEAD_CIPHERTEXT", sealed[:-16], "ChaCha20Poly1305(KEY).encrypt(NONCE, PLAINTEXT, AAD)[:-16]"),

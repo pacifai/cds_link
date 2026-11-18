@@ -1,25 +1,28 @@
 /*
  * test_link.c -- end-to-end tests of the real sender over UDP on loopback.
  *
- * Each test runs the program (fixed_rate_sender/main.c) as a child process
- * in --sender mode, feeds it lines on standard input, and receives its
- * packets on 127.0.0.1 in place of --receiver.  Every packet is timestamped by the
- * kernel as it arrives (SO_TIMESTAMP), and the test checks:
+ * Each test runs the program (fixed_rate_sender/main.c) as a child process in
+ * --sender mode with a shared passphrase, feeds it a byte stream on standard
+ * input, and receives its packets on 127.0.0.1 in place of --receiver.  The
+ * test holds the peer's keys, so it unmasks, authenticates, decrypts and
+ * reassembles exactly as the receiver would, and checks:
  *
- *   size      every packet is exactly PACKET_BYTES, data or dummy;
- *   content   every line arrives, once, in order, byte for byte;
+ *   size      every packet is exactly the channel's packet size;
+ *   content   the recovered byte stream equals the bytes fed in;
  *   rate      the packet counter advances at the requested rate;
  *   spacing   packets arrive on schedule, and never in a burst;
- *   stalls    when the sender is held up, the ticks it missed are dropped,
- *             not sent late in a burst;
- *   timing    data packets and dummies leave at the same offset from their
+ *   stalls    when the sender is held up, the ticks it missed are dropped;
+ *   timing    data and decoy packets leave at the same offset from their
  *             tick: the sender's work does not show in the departure time.
+ *
+ * The sender role is external, so it sends the forward channel; the test
+ * derives the enclave's receive keys from the same passphrase.
  *
  * Usage:  test_link PATH_TO_CDSLINK     (`make link` in this directory)
  * The sender needs real-time priority and locked memory, and refuses to run
  * without them; on Linux that usually means root (see main.c).
  */
-#define _DEFAULT_SOURCE   /* POSIX and socket declarations under -std=c11 on Linux */
+#define _DEFAULT_SOURCE
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -41,149 +44,59 @@
 
 #include "check.h"
 #include "constants.h"
-#include "packet.h"
+#include "kdf.h"
+#include "session.h"
+#include "wire.h"
+#include "block.h"
 
 /* ------------------------------------------------------------------------ */
 /* Parameters                                                               */
 /* ------------------------------------------------------------------------ */
 
 enum {
-    RATE_PPS     = 1000,                    /* packets a second asked of the sender */
-    INTERVAL_US  = 1000000 / RATE_PPS,      /* one tick, in microseconds            */
+    RATE_PPS     = 1000,
+    INTERVAL_US  = 1000000 / RATE_PPS,
 
-    LINES        = 1500,                    /* lines sent in each test              */
-    PAUSE_MS     = 1000,                    /* pause halfway through the lines, so  */
-                                            /* the sender sends dummies for a while */
+    TOTAL_BYTES  = 300000,                  /* byte stream fed in each content test  */
+    PAUSE_MS     = 1000,                    /* pause halfway, so the sender sends decoys */
 
-    STALL_AFTER_MS = 300,                   /* stall test: when, after the first    */
-    STALL_MS       = 200,                   /* half of the lines, and for how long  */
+    STALL_AFTER_MS = 300,
+    STALL_MS       = 200,
 
-    ALTERNATE_GAP_US = 2 * INTERVAL_US,     /* timing test: one line every two      */
-                                            /* ticks, so data and dummies alternate */
+    ALTERNATE_CHUNK = 400,                  /* timing test: a small chunk every 2 ticks */
 
-    MAX_PACKETS  = 20000,                   /* far more than a test can produce     */
-    RECV_TIMEOUT_MS = 300,                  /* how often the receive loop looks up  */
-    TIMEOUT_SECONDS = 60                    /* SIGALRM ends a test that hangs       */
+    MAX_PACKETS  = 40000,
+    RECV_TIMEOUT_MS = 300,
+    TIMEOUT_SECONDS = 60
 };
 
-/*
- * Tolerances.  The sender is not guaranteed real-time priority or its own
- * core when tests run, so occasional scheduling delays must be allowed for.
- */
-#define RATE_TOLERANCE         0.01    /* measured tick rate within 1 % of RATE_PPS        */
-#define MISSED_FRACTION_MAX    0.01    /* at most 1 % of ticks skipped by the sender       */
-#define OFF_SCHEDULE_FRACTION_MAX 0.01 /* at most 1 % of gaps more than half a tick off    */
-#define SHORT_GAP_FRACTION_MAX 0.001   /* at most 0.1 % of gaps under half a tick (bursts) */
+#define PASSPHRASE "test-link passphrase"
 
-/*
- * Timing test: the departure offsets of data packets and of dummies are
- * compared with Welch's t-test.  A difference counts only if it is both statistically
- * clear (|t| above T_STATISTIC_MAX: about one false alarm in 10^5 runs) and
- * large enough to matter at the timestamps' microsecond resolution.
- */
-#define T_STATISTIC_MAX        4.5
-#define MEAN_SHIFT_MAX_US      2.0
-#define TIMING_SAMPLES_MIN     100     /* packets of each kind needed for the comparison */
+#define RATE_TOLERANCE            0.01
+#define MISSED_FRACTION_MAX       0.01
+#define OFF_SCHEDULE_FRACTION_MAX 0.01
+#define SHORT_GAP_FRACTION_MAX    0.001
+#define T_STATISTIC_MAX           4.5
+#define MEAN_SHIFT_MAX_US         2.0
+#define TIMING_SAMPLES_MIN        100
+
+/* The forward channel the external sender uses. */
+#define CH (&CHANNEL_FORWARD)
 
 /* ------------------------------------------------------------------------ */
-/* Expected data                                                            */
+/* The byte stream fed in                                                   */
 /* ------------------------------------------------------------------------ */
 
-/**
- * @param n  line number
- * @return the length of line n, 0 to PAYLOAD_BYTES
- */
-static size_t line_length(uint32_t n)
+/** The byte at position i of the fed stream: distinct, reproducible. */
+static uint8_t stream_byte(size_t i)
 {
-    return (n * 37u) % (PAYLOAD_BYTES + 1);
-}
-
-/**
- * Writes the text of line n: printable, different for every n, no newline.
- *
- * @param buf  receives line_length(n) bytes
- * @param n    line number
- */
-static void fill_line(char *buf, uint32_t n)
-{
-    size_t length = line_length(n);
-    for (size_t i = 0; i < length; i++) {
-        buf[i] = (char)('a' + (n + i) % 26);
-    }
+    return (uint8_t)(i * 131u + (i >> 8) * 7u + 11u);
 }
 
 /* ------------------------------------------------------------------------ */
-/* Helpers                                                                  */
+/* Report (plain sentences, as the old test printed)                        */
 /* ------------------------------------------------------------------------ */
 
-/**
- * Sleeps, resuming after signals.
- *
- * @param us  microseconds
- */
-static void sleep_us(long us)
-{
-    struct timespec t = { .tv_sec = us / 1000000, .tv_nsec = (us % 1000000) * 1000L };
-    while (nanosleep(&t, &t) != 0 && errno == EINTR) {
-    }
-}
-
-/**
- * Sleeps, resuming after signals.
- *
- * @param ms  milliseconds
- */
-static void sleep_ms(long ms)
-{
-    sleep_us(ms * 1000);
-}
-
-/**
- * @param buf     bytes to test
- * @param length  number of bytes
- * @return 1 if every byte is zero, else 0
- */
-static int all_zero(const uint8_t *buf, size_t length)
-{
-    for (size_t i = 0; i < length; i++) {
-        if (buf[i] != 0) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-/**
- * qsort() comparator for int64_t.
- *
- * @param a  first int64_t
- * @param b  second int64_t
- * @return negative, zero or positive as a is less than, equal to or greater than b
- */
-static int compare_int64(const void *a, const void *b)
-{
-    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
-    return (x > y) - (x < y);
-}
-
-/* ------------------------------------------------------------------------ */
-/* Report                                                                   */
-/* ------------------------------------------------------------------------ */
-
-/*
- * Each test prints its findings as plain sentences under short headings, on
- * standard output so they stay in order when piped.  A row that is checked
- * starts with "ok" or "FAIL"; a note, which is context only, starts blank.
- */
-
-/**
- * Prints one line of the report: a verdict column, then the sentence.  A
- * '\n' in the sentence continues it on the next line, under the text.
- *
- * @param verdict  "ok", "FAIL" or ""
- * @param fmt      printf format of the sentence
- * @param args     its arguments
- */
 static void print_row(const char *verdict, const char *fmt, va_list args)
 {
     char text[1024];
@@ -199,17 +112,10 @@ static void print_row(const char *verdict, const char *fmt, va_list args)
     putchar('\n');
 }
 
-/**
- * Prints a checked row; a failure counts against the current test.
- *
- * @param ok   nonzero if the check passed
- * @param fmt  printf format of the sentence, then its arguments
- */
 __attribute__((format(printf, 2, 3)))
 static void row(int ok, const char *fmt, ...)
 {
-    va_list args;
-    va_start(args, fmt);
+    va_list args; va_start(args, fmt);
     print_row(ok ? "ok" : "FAIL", fmt, args);
     va_end(args);
     if (!ok) {
@@ -217,34 +123,28 @@ static void row(int ok, const char *fmt, ...)
     }
 }
 
-/**
- * Prints a row of context, which is not checked.
- *
- * @param fmt  printf format of the sentence, then its arguments
- */
 __attribute__((format(printf, 1, 2)))
 static void note(const char *fmt, ...)
 {
-    va_list args;
-    va_start(args, fmt);
+    va_list args; va_start(args, fmt);
     print_row("", fmt, args);
     va_end(args);
 }
 
-/**
- * Starts a group of rows.
- *
- * @param fmt  printf format of the heading, then its arguments
- */
 __attribute__((format(printf, 1, 2)))
 static void section(const char *fmt, ...)
 {
-    va_list args;
-    va_start(args, fmt);
+    va_list args; va_start(args, fmt);
     fputs("\n  ", stdout);
     vprintf(fmt, args);
     putchar('\n');
     va_end(args);
+}
+
+static int compare_int64(const void *a, const void *b)
+{
+    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return (x > y) - (x < y);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -252,21 +152,14 @@ static void section(const char *fmt, ...)
 /* ------------------------------------------------------------------------ */
 
 typedef struct {
-    int   fd;            /* write end of the sender's standard input */
-    pid_t sender_pid;
-    int   stall;         /* stop the sender for STALL_MS partway through */
-    int   alternate;     /* one line every two ticks, instead of two bursts */
+    int    fd;
+    pid_t  sender_pid;
+    size_t total;          /* bytes to feed */
+    int    stall;
+    int    alternate;      /* feed a small chunk every two ticks (interleaves data and decoys) */
 } feeder_t;
 
-/**
- * Writes every byte, retrying short and interrupted writes.
- *
- * @param fd      where to write
- * @param buf     the bytes
- * @param length  number of bytes
- * @return 0, or -1 on error
- */
-static int write_all(int fd, const char *buf, size_t length)
+static int write_all(int fd, const uint8_t *buf, size_t length)
 {
     while (length > 0) {
         ssize_t n = write(fd, buf, length);
@@ -282,95 +175,85 @@ static int write_all(int fd, const char *buf, size_t length)
     return 0;
 }
 
-/**
- * Writes line n and its newline.
- *
- * @param fd  where to write
- * @param n   line number
- * @return 0, or -1 on error
- */
-static int write_line(int fd, uint32_t n)
+static void sleep_us(long us)
 {
-    char buf[PAYLOAD_BYTES + 1];
-    fill_line(buf, n);
-    buf[line_length(n)] = '\n';
-    return write_all(fd, buf, line_length(n) + 1);
+    struct timespec t = { .tv_sec = us / 1000000, .tv_nsec = (us % 1000000) * 1000L };
+    while (nanosleep(&t, &t) != 0 && errno == EINTR) {
+    }
 }
+static void sleep_ms(long ms) { sleep_us(ms * 1000); }
 
-/**
- * Writes the lines, then closes the sender's input.  Normally in two bursts
- * with a pause between, so the sender sends dummies for a while; in the
- * stall test, the pause also holds the sender up with SIGSTOP.  In
- * alternating mode, one line every two ticks: data and dummies then
- * interleave finely, so any slow wander between the sender's clock and the
- * receiver's affects both alike.
- *
- * @param arg  the feeder_t
- * @return NULL
- */
+/** Writes the stream, in two bursts (or in small timed chunks, or with a stall). */
 static void *feeder_thread(void *arg)
 {
     feeder_t *f = arg;
-    uint32_t n = 0;
-    if (f->alternate) {
-        for (; n < LINES; n++) {
-            if (write_line(f->fd, n) != 0) {
-                break;
-            }
-            sleep_us(ALTERNATE_GAP_US);
+    uint8_t   buf[4096];
+    size_t    sent = 0;
+    int       paused = 0;      /* the halfway pause/stall happens once, when sent crosses total/2 */
+
+    while (sent < f->total) {
+        size_t want = f->total - sent;
+        if (f->alternate && want > ALTERNATE_CHUNK) {
+            want = ALTERNATE_CHUNK;
+        } else if (want > sizeof buf) {
+            want = sizeof buf;
         }
-        goto done;
-    }
-    for (; n < LINES / 2; n++) {
-        if (write_line(f->fd, n) != 0) {
-            goto done;
+        for (size_t i = 0; i < want; i++) {
+            buf[i] = stream_byte(sent + i);
         }
-    }
-    if (f->stall) {
-        sleep_ms(STALL_AFTER_MS);
-        kill(f->sender_pid, SIGSTOP);
-        sleep_ms(STALL_MS);
-        kill(f->sender_pid, SIGCONT);
-        sleep_ms(PAUSE_MS - STALL_AFTER_MS - STALL_MS);
-    } else {
-        sleep_ms(PAUSE_MS);
-    }
-    for (; n < LINES; n++) {
-        if (write_line(f->fd, n) != 0) {
+        if (write_all(f->fd, buf, want) != 0) {
             break;
         }
+        sent += want;
+        if (f->alternate) {
+            sleep_us(2 * INTERVAL_US);
+        } else if (!paused && sent >= f->total / 2) {
+            paused = 1;
+            if (f->stall) {
+                sleep_ms(STALL_AFTER_MS);
+                kill(f->sender_pid, SIGSTOP);
+                sleep_ms(STALL_MS);
+                kill(f->sender_pid, SIGCONT);
+                sleep_ms(PAUSE_MS - STALL_AFTER_MS - STALL_MS);
+            } else {
+                sleep_ms(PAUSE_MS);
+            }
+        }
     }
-done:
-    close(f->fd);   /* end of input: the sender drains its FIFO and exits */
+    close(f->fd);   /* end of input: the sender drains and exits */
     return NULL;
 }
 
 /* ------------------------------------------------------------------------ */
-/* Receiving                                                                */
+/* Receiving: open and reassemble, as the receiver does                     */
 /* ------------------------------------------------------------------------ */
 
+typedef enum { KIND_DATA_SYMBOL, KIND_DUMMY_SYMBOL, KIND_REPAIR } packet_kind_t;
+
 typedef struct {
-    uint64_t counter;
-    int64_t  arrival_us;   /* kernel receive timestamp */
-    uint8_t  kind;         /* KIND_DATA or KIND_DUMMY */
+    uint64_t      counter;
+    int64_t       arrival_us;
+    packet_kind_t kind;
 } arrival_t;
 
 typedef struct {
-    arrival_t *arrivals;      /* one per packet of the right size */
-    size_t     packets;
-    uint32_t   data_packets;  /* also the index of the next expected line */
-    uint32_t   dummy_packets;
+    arrival_t *arrivals;
+    size_t     packets;          /* packets of the right size that authenticated */
     uint32_t   wrong_size;
-    uint32_t   bad_content;
+    uint32_t   auth_failed;
     uint32_t   no_timestamp;
+    /* the recovered byte stream */
+    uint8_t   *stream;
+    size_t     stream_len;
+    /* keys, derived once the first packet's session id is seen */
+    int            have_keys;
+    uint8_t        psk[32];
+    uint8_t        static_ss[32];
+    session_keys_t keys;
+    rx_window_t    window;
+    rs_t           rs;
 } received_t;
 
-/**
- * Opens a timestamping UDP socket on 127.0.0.1 at a port the system picks.
- *
- * @param port  receives the port
- * @return the socket, or -1 after printing the reason
- */
 static int open_socket(uint16_t *port)
 {
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -402,65 +285,71 @@ static int open_socket(uint16_t *port)
     return fd;
 }
 
-/**
- * Checks one packet of the right size and records its arrival.  Decoded with
- * the link's own packet_decode(), so the test sees exactly what the receiver
- * sees; the content is then checked against the lines the test fed in.
- *
- * @param r           the totals and arrivals so far; updated
- * @param bytes       PACKET_BYTES bytes
- * @param arrival_us  kernel receive time, in microseconds
- */
-static void record_packet(received_t *r, const uint8_t *bytes, int64_t arrival_us)
+/** Appends a delivered block's application bytes to the recovered stream. */
+static void collect(received_t *r, const uint8_t *sources[K_MAX])
 {
-    packet_t packet;
-    if (packet_decode(bytes, PACKET_BYTES, &packet) != PACKET_DECODED) {
-        r->packets++;
-        r->bad_content++;
-        return;
-    }
-
-    if (r->packets < MAX_PACKETS) {
-        r->arrivals[r->packets].counter    = packet.counter;
-        r->arrivals[r->packets].arrival_us = arrival_us;
-        r->arrivals[r->packets].kind       = packet.kind;
-    }
-    r->packets++;
-
-    if (packet.kind == KIND_DUMMY) {
-        r->dummy_packets++;
-        if (packet.length != 0 || !all_zero(packet.payload, PAYLOAD_BYTES)) {
-            r->bad_content++;
-        }
-        return;
-    }
-    uint32_t n = r->data_packets++;
-    char expected[PAYLOAD_BYTES];
-    fill_line(expected, n);
-    if (packet.kind != KIND_DATA
-        || n >= LINES
-        || packet.length != line_length(n)
-        || memcmp(packet.payload, expected, packet.length) != 0
-        || !all_zero(packet.payload + packet.length, PAYLOAD_BYTES - packet.length)) {
-        if (r->bad_content++ < 5) {
-            note("Packet %llu (line %u) is wrong: kind %u, length %u.",
-                 (unsigned long long)packet.counter, n, packet.kind, packet.length);
+    for (unsigned j = 0; j < CH->k; j++) {
+        uint8_t type; const uint8_t *body; size_t n;
+        if (symbol_parse(sources[j], CH->payload_bytes, &type, &body, &n) && type == T_APP && n > 0) {
+            memcpy(r->stream + r->stream_len, body, n);
+            r->stream_len += n;
         }
     }
 }
 
-/**
- * Receives until the sender has exited and no packet has come for
- * RECV_TIMEOUT_MS.
- *
- * @param fd             the receiving socket
- * @param sender_pid     the sender process
- * @param r              receives the packets
- * @param sender_status  receives the sender's wait status once it exits
- */
+/** Opens one packet of the right size, records its arrival and reassembles it. */
+static void record_packet(received_t *r, const uint8_t *bytes, int64_t arrival_us)
+{
+    wire_header_t h;
+    if (wire_unpack_header(bytes, CH->packet_bytes, CH->packet_bytes, &h) != WIRE_OK) {
+        r->auth_failed++;
+        return;
+    }
+    if (!r->have_keys) {
+        session_derive(r->psk, r->static_ss, h.session_id, &r->keys);
+        rx_window_reset(&r->window, h.counter / CH->m);
+        r->have_keys = 1;
+    }
+    uint32_t gen = wire_mask_gen(r->keys.mask_key, h.counter, h.wire_gen);
+    uint8_t  symbol[PAYLOAD_BYTES_MAX];
+    if (gen != GEN_NONE || !wire_open(r->keys.data_key, gen, bytes, CH->packet_bytes, symbol)) {
+        r->auth_failed++;
+        return;
+    }
+
+    if (r->packets < MAX_PACKETS) {
+        unsigned      index = (unsigned)(h.counter % CH->m);
+        packet_kind_t kind;
+        if (index >= CH->k) {
+            kind = KIND_REPAIR;
+        } else {
+            uint8_t type; const uint8_t *body; size_t n;
+            symbol_parse(symbol, CH->payload_bytes, &type, &body, &n);
+            kind = (type == T_APP) ? KIND_DATA_SYMBOL : KIND_DUMMY_SYMBOL;
+        }
+        r->arrivals[r->packets].counter    = h.counter;
+        r->arrivals[r->packets].arrival_us = arrival_us;
+        r->arrivals[r->packets].kind       = kind;
+    }
+    r->packets++;
+
+    uint64_t    lost = 0;
+    rx_insert_t placed = rx_window_insert(&r->window, CH, h.counter / CH->m, (unsigned)(h.counter % CH->m),
+                                          symbol, &lost);
+    if (placed == RX_INSERTED) {
+        const uint8_t *out[K_MAX];
+        rx_drain_t d;
+        while ((d = rx_window_next(&r->window, CH, &r->rs, out)) != RX_NOTHING) {
+            if (d == RX_DELIVERED || d == RX_RECOVERED) {
+                collect(r, out);
+            }
+        }
+    }
+}
+
 static void receive_all(int fd, pid_t sender_pid, received_t *r, int *sender_status)
 {
-    uint8_t bytes[RECEIVE_BYTES_MAX];   /* one spare byte reveals a packet too long */
+    uint8_t bytes[RECEIVE_BYTES_MAX];
     union {
         struct cmsghdr header;
         uint8_t        space[CMSG_SPACE(sizeof(struct timeval))];
@@ -481,7 +370,6 @@ static void receive_all(int fd, pid_t sender_pid, received_t *r, int *sender_sta
                 continue;
             }
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                /* Nothing for RECV_TIMEOUT_MS.  Done once the sender is gone. */
                 if (!sender_exited && waitpid(sender_pid, sender_status, WNOHANG) == sender_pid) {
                     sender_exited = 1;
                 }
@@ -493,11 +381,10 @@ static void receive_all(int fd, pid_t sender_pid, received_t *r, int *sender_sta
             perror("recvmsg");
             return;
         }
-        if (size != PACKET_BYTES || (msg.msg_flags & MSG_TRUNC)) {
+        if (size != CH->packet_bytes || (msg.msg_flags & MSG_TRUNC)) {
             r->wrong_size++;
             continue;
         }
-
         int64_t arrival_us = -1;
         for (struct cmsghdr *c = CMSG_FIRSTHDR(&msg); c != NULL; c = CMSG_NXTHDR(&msg, c)) {
             if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMP) {
@@ -507,7 +394,6 @@ static void receive_all(int fd, pid_t sender_pid, received_t *r, int *sender_sta
             }
         }
         if (arrival_us < 0) {
-            /* No kernel timestamp: fall back to the time it was read. */
             struct timespec now;
             clock_gettime(CLOCK_REALTIME, &now);
             arrival_us = (int64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
@@ -523,16 +409,38 @@ static void receive_all(int fd, pid_t sender_pid, received_t *r, int *sender_sta
 
 static const char *sender_path;
 
+/** Allocates a received_t and derives the enclave's long-term secrets. */
+static received_t *new_received(void)
+{
+    received_t *r = calloc(1, sizeof *r);
+    if (r == NULL) {
+        perror("calloc");
+        exit(2);
+    }
+    r->arrivals = calloc(MAX_PACKETS, sizeof(arrival_t));
+    r->stream   = malloc(TOTAL_BYTES + CH->app_per_symbol * CH->k);   /* room for a final partial block */
+    if (r->arrivals == NULL || r->stream == NULL) {
+        perror("alloc");
+        exit(2);
+    }
+    session_identity((const uint8_t *)PASSPHRASE, strlen(PASSPHRASE), ROLE_ENCLAVE, r->psk, r->static_ss);
+    rs_init(&r->rs, CH->k, CH->m);
+    return r;
+}
+
+static void free_received(received_t *r)
+{
+    free(r->arrivals);
+    free(r->stream);
+    free(r);
+}
+
 /**
- * Runs the sender with LINES lines of input and receives everything it sends.
+ * Runs the sender (role external) with a byte stream and receives everything.
  *
- * @param stall      nonzero to stop the sender for STALL_MS partway through
- * @param alternate  nonzero to feed one line every two ticks
- * @param r          receives the packets
- * @param status     receives the sender's wait status
- * @return 0, or -1 if the run could not be set up
+ * @return 0, or -1 if the run could not be set up or the sender refused to run
  */
-static int run_sender(int stall, int alternate, received_t *r, int *status)
+static int run_sender(size_t total, int stall, int alternate, received_t *r, int *status)
 {
     uint16_t port;
     int fd = open_socket(&port);
@@ -545,7 +453,6 @@ static int run_sender(int stall, int alternate, received_t *r, int *status)
         close(fd);
         return -1;
     }
-
     char port_text[8], rate_text[16];
     snprintf(port_text, sizeof port_text, "%u", port);
     snprintf(rate_text, sizeof rate_text, "%d", RATE_PPS);
@@ -554,34 +461,30 @@ static int run_sender(int stall, int alternate, received_t *r, int *status)
     pid_t pid = fork();
     if (pid < 0) {
         perror("fork");
-        close(fd);
-        close(input[0]);
-        close(input[1]);
+        close(fd); close(input[0]); close(input[1]);
         return -1;
     }
     if (pid == 0) {
         dup2(input[0], STDIN_FILENO);
-        close(input[0]);
-        close(input[1]);
-        close(fd);
-        execl(sender_path, sender_path, "--sender", "127.0.0.1", port_text, rate_text, (char *)NULL);
+        close(input[0]); close(input[1]); close(fd);
+        execl(sender_path, sender_path, "--sender", "127.0.0.1", port_text, rate_text,
+              "--secret", PASSPHRASE, "--role", "external", (char *)NULL);
         perror(sender_path);
         _exit(127);
     }
     close(input[0]);
 
-    feeder_t feeder = { .fd = input[1], .sender_pid = pid, .stall = stall, .alternate = alternate };
+    feeder_t feeder = { .fd = input[1], .sender_pid = pid, .total = total, .stall = stall, .alternate = alternate };
     pthread_t feeder_tid;
     int feeding = (pthread_create(&feeder_tid, NULL, feeder_thread, &feeder) == 0);
     if (!feeding) {
-        close(input[1]);   /* no input: the sender sends nothing but dummies, and exits */
+        close(input[1]);
     }
 
     alarm(TIMEOUT_SECONDS);
     *status = -1;
     receive_all(fd, pid, r, status);
     if (*status == -1) {
-        /* The receive loop failed before the sender exited. */
         kill(pid, SIGKILL);
         waitpid(pid, NULL, 0);
     }
@@ -594,64 +497,30 @@ static int run_sender(int stall, int alternate, received_t *r, int *status)
 }
 
 /* ------------------------------------------------------------------------ */
-/* Analysis                                                                 */
+/* Analysis (rate, spacing, departure timing by kind)                       */
 /* ------------------------------------------------------------------------ */
 
 typedef struct {
-    double   tick_rate;          /* ticks a second, from counter and arrival times */
-    uint64_t ticks;              /* first counter to last, inclusive */
-    uint64_t missed_ticks;       /* ticks with no packet */
-    size_t   gaps;
-    size_t   short_gaps;         /* under half a tick: a burst */
-    size_t   off_schedule;       /* more than half a tick from where the counter puts it */
+    double   tick_rate;
+    uint64_t ticks, missed_ticks;
+    size_t   gaps, short_gaps, off_schedule;
     int      counter_not_increasing;
     int64_t  largest_gap_us;
     uint64_t largest_gap_ticks;
     int64_t  gap_min_us, gap_median_us, gap_p99_us, gap_max_us;
-
-    /* Departure offset from the tick schedule, split by kind of packet. */
     size_t   data_samples, dummy_samples;
-    double   data_offset_us, dummy_offset_us;   /* mean offsets */
-    double   shift_noise_us;                    /* standard error of their difference */
-    double   t_statistic;                       /* Welch's t for the two means */
+    double   data_offset_us, dummy_offset_us, shift_noise_us, t_statistic;
 } timing_t;
 
-/* Running mean and variance (Welford). */
-typedef struct {
-    size_t n;
-    double mean;
-    double m2;
-} stat_t;
-
-/**
- * Adds a sample.
- *
- * @param s  the running statistics; updated
- * @param x  the sample
- */
+typedef struct { size_t n; double mean, m2; } stat_t;
 static void stat_add(stat_t *s, double x)
 {
     s->n++;
-    double delta = x - s->mean;
-    s->mean += delta / (double)s->n;
-    s->m2   += delta * (x - s->mean);
+    double d = x - s->mean;
+    s->mean += d / (double)s->n;
+    s->m2   += d * (x - s->mean);
 }
-
-/**
- * @param s  the running statistics
- * @return the sample variance, or 0 with fewer than two samples
- */
-static double stat_variance(const stat_t *s)
-{
-    return s->n > 1 ? s->m2 / (double)(s->n - 1) : 0.0;
-}
-
-/**
- * @param a  first sample set
- * @param b  second sample set
- * @return the standard error of mean(a) - mean(b): how far it would wander
- *         from random jitter alone; 0 if either has fewer than two samples
- */
+static double stat_variance(const stat_t *s) { return s->n > 1 ? s->m2 / (double)(s->n - 1) : 0.0; }
 static double welch_se(const stat_t *a, const stat_t *b)
 {
     if (a->n < 2 || b->n < 2) {
@@ -659,25 +528,12 @@ static double welch_se(const stat_t *a, const stat_t *b)
     }
     return sqrt(stat_variance(a) / (double)a->n + stat_variance(b) / (double)b->n);
 }
-
-/**
- * @param a  first sample set
- * @param b  second sample set
- * @return Welch's t for mean(a) - mean(b): the difference in units of its
- *         standard error; 0 if either has fewer than two samples
- */
 static double welch_t(const stat_t *a, const stat_t *b)
 {
     double se = welch_se(a, b);
     return se > 0 ? (a->mean - b->mean) / se : 0.0;
 }
 
-/**
- * Measures rate, gaps and departure offsets from the recorded arrivals.
- *
- * @param r  the received packets
- * @return the measurements; all zero with fewer than two packets
- */
 static timing_t analyze(const received_t *r)
 {
     timing_t t = {0};
@@ -718,174 +574,150 @@ static timing_t analyze(const received_t *r)
         }
     }
     qsort(gaps, t.gaps, sizeof *gaps, compare_int64);
-    t.gap_min_us    = gaps[0];
+    t.gap_min_us = gaps[0];
     t.gap_median_us = gaps[t.gaps / 2];
-    t.gap_p99_us    = gaps[(t.gaps * 99) / 100];
-    t.gap_max_us    = gaps[t.gaps - 1];
+    t.gap_p99_us = gaps[(t.gaps * 99) / 100];
+    t.gap_max_us = gaps[t.gaps - 1];
     free(gaps);
 
-    /*
-     * Departure offsets.  Fit arrival time = a + b * counter by least squares
-     * over every packet: the line is the tick schedule as seen by the
-     * receiver's clock (the fit absorbs any rate error and clock drift).
-     * Each packet's residual is how early or late it left its tick.  Split
-     * by kind, the two means should agree.
-     */
     double sum_c = 0, sum_t = 0, sum_cc = 0, sum_ct = 0;
     for (size_t i = 0; i < n; i++) {
         double c = (double)(a[i].counter - a[0].counter);
         double y = (double)(a[i].arrival_us - a[0].arrival_us);
         sum_c += c; sum_t += y; sum_cc += c * c; sum_ct += c * y;
     }
-    double denominator = (double)n * sum_cc - sum_c * sum_c;
-    double slope       = denominator != 0 ? ((double)n * sum_ct - sum_c * sum_t) / denominator : 0;
-    double intercept   = (sum_t - slope * sum_c) / (double)n;
+    double denom = (double)n * sum_cc - sum_c * sum_c;
+    double slope = denom != 0 ? ((double)n * sum_ct - sum_c * sum_t) / denom : 0;
+    double intercept = (sum_t - slope * sum_c) / (double)n;
     stat_t data_stat = {0}, dummy_stat = {0};
     for (size_t i = 0; i < n; i++) {
         double c = (double)(a[i].counter - a[0].counter);
         double y = (double)(a[i].arrival_us - a[0].arrival_us);
-        stat_add(a[i].kind == KIND_DATA ? &data_stat : &dummy_stat, y - (intercept + slope * c));
+        double residual = y - (intercept + slope * c);
+        if (a[i].kind == KIND_DATA_SYMBOL) {
+            stat_add(&data_stat, residual);
+        } else if (a[i].kind == KIND_DUMMY_SYMBOL) {
+            stat_add(&dummy_stat, residual);
+        }
     }
-    t.data_samples    = data_stat.n;
-    t.dummy_samples   = dummy_stat.n;
-    t.data_offset_us  = data_stat.mean;
+    t.data_samples = data_stat.n;
+    t.dummy_samples = dummy_stat.n;
+    t.data_offset_us = data_stat.mean;
     t.dummy_offset_us = dummy_stat.mean;
-    t.shift_noise_us  = welch_se(&data_stat, &dummy_stat);
-    t.t_statistic     = welch_t(&data_stat, &dummy_stat);
+    t.shift_noise_us = welch_se(&data_stat, &dummy_stat);
+    t.t_statistic = welch_t(&data_stat, &dummy_stat);
     return t;
 }
 
-/**
- * Checks common to every run, and reports them: exit status, size, content,
- * rate and spacing.
- *
- * @param r              the received packets
- * @param t              their measurements
- * @param status         the sender's wait status
- * @param excused_ticks  missed ticks the test caused on purpose
- */
-static void check_run(const received_t *r, const timing_t *t, int status, uint64_t excused_ticks)
-{
-    CHECK(r->packets <= MAX_PACKETS);   /* the test's own buffer; never expected to fail */
+/* ------------------------------------------------------------------------ */
+/* Shared checks                                                            */
+/* ------------------------------------------------------------------------ */
 
+static void check_rate_and_spacing(const received_t *r, const timing_t *t, int status, uint64_t excused_ticks)
+{
+    CHECK(r->packets <= MAX_PACKETS);
     section("Delivery");
-    note("%zu packets received: %u carrying data, %u dummies.",
-         r->packets, r->data_packets, r->dummy_packets);
+    note("%zu packets authenticated; %u recovered bytes.", r->packets, (unsigned)r->stream_len);
     if (WIFEXITED(status)) {
         row(WEXITSTATUS(status) == 0, "The sender exited with status %d (want: 0).", WEXITSTATUS(status));
     } else {
         row(0, "The sender did not exit normally (wait status %d).", status);
     }
-    row(r->wrong_size == 0, "%u packets were not %d bytes long (want: 0).",
-        r->wrong_size, (int)PACKET_BYTES);
-    row(r->data_packets == LINES, "%u data packets arrived for the %d lines sent (want: one each).",
-        r->data_packets, (int)LINES);
-    row(r->bad_content == 0,
-        "%u packets had the wrong content (want: 0; each line in order, byte for\n"
-        "byte, then zeros; every dummy all zeros).", r->bad_content);
-    row(r->dummy_packets > 0, "%u dummies filled the ticks with no data to send (want: some).",
-        r->dummy_packets);
-    row(r->no_timestamp == 0, "%u packets had no kernel arrival timestamp (want: 0).", r->no_timestamp);
+    row(r->wrong_size == 0, "%u packets were not %d bytes (want: 0).", r->wrong_size, (int)CH->packet_bytes);
+    row(r->auth_failed == 0, "%u packets did not authenticate (want: 0).", r->auth_failed);
+    row(r->no_timestamp == 0, "%u packets had no kernel timestamp (want: 0).", r->no_timestamp);
 
     section("Rate (one packet per tick; one tick = %d us)", (int)INTERVAL_US);
-    double rate_min = (double)RATE_PPS * (1 - RATE_TOLERANCE), rate_max = (double)RATE_PPS * (1 + RATE_TOLERANCE);
-    row(t->tick_rate > rate_min && t->tick_rate < rate_max,
-        "The packet counter advanced %.2f ticks a second (want: %.0f to %.0f).",
-        t->tick_rate, rate_min, rate_max);
-    row(t->counter_not_increasing == 0, "The counter went backwards or repeated %d times (want: 0).",
-        t->counter_not_increasing);
+    double lo = (double)RATE_PPS * (1 - RATE_TOLERANCE), hi = (double)RATE_PPS * (1 + RATE_TOLERANCE);
+    row(t->tick_rate > lo && t->tick_rate < hi, "The counter advanced %.2f ticks a second (want: %.0f to %.0f).",
+        t->tick_rate, lo, hi);
+    row(t->counter_not_increasing == 0, "The counter went backwards %d times (want: 0).", t->counter_not_increasing);
     uint64_t missed = t->missed_ticks > excused_ticks ? t->missed_ticks - excused_ticks : 0;
-    unsigned long long missed_max = (unsigned long long)(t->ticks * MISSED_FRACTION_MAX);
-    if (excused_ticks > 0) {
-        row(missed <= t->ticks * MISSED_FRACTION_MAX,
-            "%llu of %llu ticks had no packet; %llu of those were the deliberate stall,\n"
-            "leaving %llu (allowed: %llu, i.e. %g%%).",
-            (unsigned long long)t->missed_ticks, (unsigned long long)t->ticks,
-            (unsigned long long)(t->missed_ticks - missed), (unsigned long long)missed,
-            missed_max, MISSED_FRACTION_MAX * 100);
-    } else {
-        row(missed <= t->ticks * MISSED_FRACTION_MAX,
-            "%llu of %llu ticks had no packet (allowed: %llu, i.e. %g%%).",
-            (unsigned long long)missed, (unsigned long long)t->ticks,
-            missed_max, MISSED_FRACTION_MAX * 100);
-    }
+    row(missed <= t->ticks * MISSED_FRACTION_MAX, "%llu of %llu ticks had no packet, excluding any deliberate stall "
+        "(allowed: %g%%).", (unsigned long long)missed, (unsigned long long)t->ticks, MISSED_FRACTION_MAX * 100);
 
     section("Spacing between packets");
-    note("Usually %lld us apart; shortest %lld us, longest %lld us; 99%% were %lld us or less.",
-         (long long)t->gap_median_us, (long long)t->gap_min_us,
-         (long long)t->gap_max_us, (long long)t->gap_p99_us);
-    unsigned long long off_max = (unsigned long long)(t->gaps * OFF_SCHEDULE_FRACTION_MAX);
+    note("Usually %lld us apart; shortest %lld, longest %lld; 99%% within %lld.",
+         (long long)t->gap_median_us, (long long)t->gap_min_us, (long long)t->gap_max_us, (long long)t->gap_p99_us);
     row(t->off_schedule <= t->gaps * OFF_SCHEDULE_FRACTION_MAX,
-        "%zu of %zu packets arrived more than half a tick (%d us) early or late,\n"
-        "judged from the packet before (allowed: %llu, i.e. %g%%).",
-        t->off_schedule, t->gaps, (int)INTERVAL_US / 2, off_max, OFF_SCHEDULE_FRACTION_MAX * 100);
-    unsigned long long short_max = (unsigned long long)(t->gaps * SHORT_GAP_FRACTION_MAX);
+        "%zu of %zu gaps were over half a tick off schedule (allowed: %g%%).",
+        t->off_schedule, t->gaps, OFF_SCHEDULE_FRACTION_MAX * 100);
     row(t->short_gaps <= t->gaps * SHORT_GAP_FRACTION_MAX,
-        "%zu packets arrived less than %d us after the one before, i.e. in a burst\n"
-        "(allowed: %llu, i.e. %g%%).",
-        t->short_gaps, (int)INTERVAL_US / 2, short_max, SHORT_GAP_FRACTION_MAX * 100);
+        "%zu gaps were under half a tick, i.e. a burst (allowed: %g%%).", t->short_gaps, SHORT_GAP_FRACTION_MAX * 100);
+}
+
+/** Checks the recovered stream equals the bytes fed. */
+static void check_content(const received_t *r, size_t total)
+{
+    section("Content (the recovered byte stream)");
+    int match = r->stream_len >= total;
+    size_t first_bad = total;
+    for (size_t i = 0; i < total && i < r->stream_len; i++) {
+        if (r->stream[i] != stream_byte(i)) {
+            match = 0;
+            if (first_bad == total) {
+                first_bad = i;
+            }
+            break;
+        }
+    }
+    row(r->stream_len >= total, "%u of %u fed bytes were recovered (want: all).",
+        (unsigned)(r->stream_len < total ? r->stream_len : total), (unsigned)total);
+    row(match, "The recovered stream matches the bytes fed%s.",
+        match ? "" : " until the first difference");
+    if (!match && first_bad < total) {
+        note("First difference at byte %u.", (unsigned)first_bad);
+    }
 }
 
 /* ------------------------------------------------------------------------ */
 /* Tests                                                                    */
 /* ------------------------------------------------------------------------ */
 
-/** Every line arrives intact, at the requested rate, with no bursts. */
+/** The whole byte stream arrives intact, at the requested rate, with no bursts. */
 static void test_steady_rate(void)
 {
-    received_t r = { .arrivals = calloc(MAX_PACKETS, sizeof(arrival_t)) };
+    received_t *r = new_received();
     int status;
-    CHECK(r.arrivals != NULL);
-    if (r.arrivals == NULL || run_sender(0, 0, &r, &status) != 0) {
+    if (run_sender(TOTAL_BYTES, 0, 0, r, &status) != 0) {
         checks_failed++;
-        free(r.arrivals);
+        note("The sender could not be run (real-time priority or locked memory denied?).");
+        free_received(r);
         return;
     }
-    timing_t t = analyze(&r);
-    check_run(&r, &t, status, 0);
-    free(r.arrivals);
+    timing_t t = analyze(r);
+    check_rate_and_spacing(r, &t, status, 0);
+    check_content(r, TOTAL_BYTES);
+    free_received(r);
 }
 
 /**
- * Data packets and dummies leave at the same offset from their tick.
- *
- * If the sender did data-dependent work between the tick and send() -- a
- * dummy is a memset where data is a copy, and encryption will cost more --
- * data packets would leave later after their tick than dummies.  This
- * compares the mean departure offset of the two kinds.  Lines are fed one
- * every two ticks, so the kinds alternate: a slow wander between the
- * sender's clock and the kernel's timestamps then shifts both alike, where
- * with data and dummies in separate blocks of time it would look like a
- * difference.  It can see shifts of a few microseconds; finer ones are
- * below the timestamps' resolution.
- * (It reads the kind field, so it works only while packets are unencrypted;
- * afterward it needs the key.)
+ * Data packets and decoys leave at the same offset from their tick, so timing
+ * does not reveal which carry data.  Classified by the decrypted symbol type.
  */
 static void test_data_and_dummy_timing_match(void)
 {
-    received_t r = { .arrivals = calloc(MAX_PACKETS, sizeof(arrival_t)) };
+    received_t *r = new_received();
     int status;
-    CHECK(r.arrivals != NULL);
-    if (r.arrivals == NULL || run_sender(0, 1, &r, &status) != 0) {
+    /* Feed the whole stream in small timed chunks: the stream often underflows, so data
+     * symbols and decoys both arrive in quantity, interleaved finely in time. */
+    if (run_sender(TOTAL_BYTES, 0, 1, r, &status) != 0) {
         checks_failed++;
-        free(r.arrivals);
+        note("The sender could not be run.");
+        free_received(r);
         return;
     }
-    timing_t t = analyze(&r);
-    check_run(&r, &t, status, 0);
+    timing_t t = analyze(r);
+    check_rate_and_spacing(r, &t, status, 0);
+    check_content(r, TOTAL_BYTES);
 
     section("Departure timing (does a packet leave later after its tick if it carries data?)");
-    note("Each packet's arrival is compared with a straight line fitted through every\n"
-         "packet's (counter, arrival time): the tick schedule as the receiver's clock\n"
-         "sees it.  0 us would be exactly on schedule.");
     note("Data packets were on average %.2f us %s (%zu packets).",
          fabs(t.data_offset_us), t.data_offset_us < 0 ? "early" : "late", t.data_samples);
-    note("Dummies were on average %.2f us %s (%zu packets).",
+    note("Decoys were on average %.2f us %s (%zu packets).",
          fabs(t.dummy_offset_us), t.dummy_offset_us < 0 ? "early" : "late", t.dummy_samples);
     row(t.data_samples >= TIMING_SAMPLES_MIN && t.dummy_samples >= TIMING_SAMPLES_MIN,
         "Enough of each kind to compare (want: at least %d of each).", TIMING_SAMPLES_MIN);
-
-    /* |t| is the difference in units of its standard error: "times the noise". */
     double shift = t.data_offset_us - t.dummy_offset_us;
     double times_noise = fabs(t.t_statistic);
     int clear = times_noise > T_STATISTIC_MAX;
@@ -894,76 +726,52 @@ static void test_data_and_dummy_timing_match(void)
                         : !large ? "so it is real, but too small to matter"
                         : "so DATA PACKETS CAN BE TOLD APART BY THEIR TIMING";
     row(!(clear && large),
-        "Data packets left %.2f us %s than dummies, +/- %.2f us of random jitter.\n"
-        "The difference is %.1f times the noise, %s.\n"
-        "(Fails only if it is over %.1f us AND over %.1f times the noise.)",
-        fabs(shift), shift > 0 ? "later" : "earlier", t.shift_noise_us,
-        times_noise, verdict, MEAN_SHIFT_MAX_US, T_STATISTIC_MAX);
-    free(r.arrivals);
+        "Data left %.2f us %s than decoys, +/- %.2f us of jitter; %.1f times the noise, %s.",
+        fabs(shift), shift > 0 ? "later" : "earlier", t.shift_noise_us, times_noise, verdict);
+    free_received(r);
 }
 
 /** A stalled sender drops the ticks it missed rather than sending them in a burst. */
 static void test_stall_drops_missed_ticks(void)
 {
-    received_t r = { .arrivals = calloc(MAX_PACKETS, sizeof(arrival_t)) };
+    received_t *r = new_received();
     int status;
-    CHECK(r.arrivals != NULL);
-    if (r.arrivals == NULL || run_sender(1, 0, &r, &status) != 0) {
+    if (run_sender(TOTAL_BYTES, 1, 0, r, &status) != 0) {
         checks_failed++;
-        free(r.arrivals);
+        note("The sender could not be run.");
+        free_received(r);
         return;
     }
-    timing_t t = analyze(&r);
-    check_run(&r, &t, status, t.largest_gap_ticks - 1);
+    timing_t t = analyze(r);
+    check_rate_and_spacing(r, &t, status, t.largest_gap_ticks - 1);
 
-    /*
-     * The stall shows as one long gap.  The ticks inside it were dropped:
-     * the counter jumps by as many ticks as the gap lasted, and no burst of
-     * catch-up packets follows (checked with the short gaps in check_run).
-     */
     section("Stall (the sender is frozen for %d ms partway through, then resumed)", (int)STALL_MS);
     row(t.largest_gap_us >= (int64_t)STALL_MS * 1000 * 3 / 4,
-        "The longest silence was %.1f ms (want: at least %d ms, so the stall really\n"
-        "happened).", (double)t.largest_gap_us / 1000, (int)STALL_MS * 3 / 4);
+        "The longest silence was %.1f ms (want: at least %d ms).",
+        (double)t.largest_gap_us / 1000, (int)STALL_MS * 3 / 4);
     int64_t off = t.largest_gap_us - (int64_t)t.largest_gap_ticks * INTERVAL_US;
     row(off <= INTERVAL_US && off >= -INTERVAL_US,
-        "Across it the counter jumped %llu ticks (%.1f ms worth), matching the silence\n"
-        "to within %lld us (want: within one tick, %d us): the missed ticks were\n"
-        "dropped, not sent late.",
-        (unsigned long long)t.largest_gap_ticks,
-        (double)t.largest_gap_ticks * (double)INTERVAL_US / 1000,
-        (long long)(off < 0 ? -off : off), (int)INTERVAL_US);
-    free(r.arrivals);
+        "Across it the counter jumped %llu ticks, matching the silence to within one tick: "
+        "the missed ticks were dropped, not sent late.", (unsigned long long)t.largest_gap_ticks);
+    free_received(r);
 }
 
 /* ------------------------------------------------------------------------ */
 /* Runner                                                                   */
 /* ------------------------------------------------------------------------ */
 
-/* A test, with the sentence printed above its report. */
-typedef struct {
-    test_case_t test;
-    const char *about;
-} link_test_t;
+typedef struct { test_case_t test; const char *about; } link_test_t;
 
 static const link_test_t tests[] = {
     { TEST(test_steady_rate),
-      "Every line arrives intact, at the requested rate, with no bursts." },
+      "The whole byte stream arrives intact, at the requested rate, with no bursts." },
     { TEST(test_data_and_dummy_timing_match),
-      "Data packets and dummies leave at the same time after their tick, so timing\n"
-      "does not reveal which packets carry data." },
+      "Data packets and decoys leave at the same time after their tick, so timing\n"
+      "does not reveal which carry data (classified after decryption)." },
     { TEST(test_stall_drops_missed_ticks),
-      "A sender that is held up drops the ticks it missed instead of catching up\n"
-      "in a burst." },
+      "A sender that is held up drops the ticks it missed instead of catching up." },
 };
 
-/**
- * Runs every test in tests[] against the given program.
- *
- * @param argc  argument count; must be 2
- * @param argv  program name, then the path to cdslink
- * @return EXIT_SUCCESS if all passed, EXIT_FAILURE if any failed, 2 on bad arguments
- */
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -971,7 +779,7 @@ int main(int argc, char **argv)
         return 2;
     }
     sender_path = argv[1];
-    signal(SIGPIPE, SIG_IGN);   /* a sender that dies early fails the test, not the runner */
+    signal(SIGPIPE, SIG_IGN);
 
     enum { N_TESTS = sizeof tests / sizeof tests[0] };
     const char *failed[N_TESTS];

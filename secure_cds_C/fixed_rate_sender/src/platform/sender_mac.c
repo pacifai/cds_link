@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <mach/mach.h>
+#include <mach/mach_error.h>
 #include <mach/mach_time.h>
 #include <mach/thread_policy.h>
 #include <netinet/in.h>
@@ -17,6 +18,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <time.h>
 
@@ -89,8 +91,19 @@ realtime_status_t realtime_setup(int cpu, long interval_ns)
                                              THREAD_TIME_CONSTRAINT_POLICY,
                                              (thread_policy_t)&policy,
                                              THREAD_TIME_CONSTRAINT_POLICY_COUNT);
-    status.realtime       = (result == KERN_SUCCESS);
-    status.realtime_error = status.realtime ? 0 : EPERM;
+    status.realtime = (result == KERN_SUCCESS);
+    if (!status.realtime) {
+        /*
+         * Not a permission check: ordinary users may set this policy.  A
+         * failure is the scheduler declining to admit another real-time
+         * reservation (a system-wide budget, transiently full under load or
+         * while a previous sender's reservation is being released), or a
+         * rejected parameter.  Report the Mach error itself; errno has no
+         * equivalent, so realtime_error is only a generic stand-in.
+         */
+        status.realtime_error  = (result == KERN_INVALID_ARGUMENT) ? EINVAL : EAGAIN;
+        status.realtime_detail = mach_error_string(result);
+    }
     return status;
 }
 
@@ -144,6 +157,20 @@ int lock_memory(const void *region, size_t size, pthread_t thread)
     size_t stack_size = pthread_get_stacksize_np(thread);
     if (mlock(stack_top - stack_size, stack_size) != 0) {
         return errno;
+    }
+    return 0;
+}
+
+int platform_random(uint8_t *out, size_t length)
+{
+    /* getentropy() fills at most 256 bytes per call. */
+    while (length > 0) {
+        size_t piece = length > 256 ? 256 : length;
+        if (getentropy(out, piece) != 0) {
+            return errno;
+        }
+        out += piece;
+        length -= piece;
     }
     return 0;
 }

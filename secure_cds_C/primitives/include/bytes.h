@@ -76,6 +76,27 @@ static inline void store_u64_le(uint8_t *dest, uint64_t value)
 /* ------------------------------------------------------------------------ */
 
 /**
+ * @param source  2 bytes, most significant first
+ * @return the 16-bit value they hold
+ */
+static inline uint16_t load_u16_be(const uint8_t *source)
+{
+    return (uint16_t)((uint16_t)source[0] << 8 | source[1]);
+}
+
+/**
+ * Writes a 16-bit value, most significant byte first.
+ *
+ * @param dest   2 bytes to write
+ * @param value  the value
+ */
+static inline void store_u16_be(uint8_t *dest, uint16_t value)
+{
+    dest[0] = (uint8_t)(value >> 8);
+    dest[1] = (uint8_t)(value);
+}
+
+/**
  * @param source  4 bytes, most significant first
  * @return the 32-bit value they hold
  */

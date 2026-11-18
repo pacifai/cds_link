@@ -589,6 +589,39 @@ static void test_encode_follows_cauchy_definition(void)
 }
 
 /** encode(a XOR b) == encode(a) XOR encode(b): the code is linear. */
+/**
+ * rs_encode_add: k single-source additions, in forward and in reverse
+ * order, give rs_encode's repairs; adding an all-zero source changes nothing.
+ */
+static void test_encode_add_equals_encode(void)
+{
+    rs_t    rs;
+    block_t a, acc;
+    uint8_t zero[LENGTH] = {0};
+    CHECK(rs_init(&rs, 16, 22));
+    make_block(&rs, &a, 3);
+    for (unsigned i = 0; i < rs.r; i++) {
+        acc.repair[i] = acc.storage[rs.k + i];
+    }
+
+    memset(acc.storage, 0, sizeof acc.storage);
+    for (unsigned j = 0; j < rs.k; j++) {
+        rs_encode_add(&rs, j, a.source[j], acc.repair, LENGTH);
+    }
+    for (unsigned i = 0; i < rs.r; i++) {
+        CHECK(memcmp(acc.repair[i], a.repair[i], LENGTH) == 0);
+    }
+
+    memset(acc.storage, 0, sizeof acc.storage);          /* reverse order: XOR commutes */
+    for (unsigned j = rs.k; j-- > 0;) {
+        rs_encode_add(&rs, j, a.source[j], acc.repair, LENGTH);
+    }
+    rs_encode_add(&rs, 5, zero, acc.repair, LENGTH);     /* a zero source adds nothing */
+    for (unsigned i = 0; i < rs.r; i++) {
+        CHECK(memcmp(acc.repair[i], a.repair[i], LENGTH) == 0);
+    }
+}
+
 static void test_encode_is_linear(void)
 {
     rs_t    rs;
@@ -769,6 +802,7 @@ static const test_case_t tests[] = {
     TEST(test_hardcoded_codeword_6_4_encodes),
     TEST(test_every_k_subset_decodes_12_8),
     TEST(test_every_k_subset_decodes_22_16),
+    TEST(test_encode_add_equals_encode),
     TEST(test_decode_with_more_than_k_present),
     TEST(test_fewer_than_k_symbols_refused),
     TEST(test_decode_in_place),

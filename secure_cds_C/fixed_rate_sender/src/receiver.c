@@ -1,22 +1,23 @@
 /*
- * receiver.c -- receives the packets sender.c produces, and decodes them.
+ * receiver.c -- receives the packets sender.c produces: checks, authenticates,
+ * decrypts and reassembles them, and writes the recovered byte stream to
+ * standard output.
  *
- * The payload of each data packet is written to standard output as one line.
- * Dummies are counted and discarded.  Packets that are the wrong size, or
- * whose fields are out of range, are rejected (the decoding is in
- * src/packet.c).  Gaps in the packet counter are counted as lost packets.
- *
- *     UDP --> receive --> decode --> check the counter --> standard output
+ *   UDP --> check header --> choose session key --> open (AEAD) -->
+ *           place in the reorder window --> deliver blocks in order --> stdout
  *
  * The caller (see main.c) owns the receiver_t, decides when to stop (on
  * Ctrl-C) by setting stop_requested, and reports the statistics.  The
  * interface is in include/receiver.h.
  *
- * There is no receive thread and no user-space queue: the receiver has no
- * timing to hold, and the operating system's socket buffer
- * (SOCKET_BUFFER_BYTES) is where packets wait while this program is busy.
- * Packets dropped there show up as gaps in the counter, so lost_packets
- * covers them.
+ * There is no receive thread and no user-space queue beyond the reorder
+ * window: the operating system's socket buffer (SOCKET_BUFFER_BYTES) is where
+ * packets wait while this program is busy.  A packet lost there, or on the
+ * network, or skipped by the sender, is a gap the erasure code fills; a gap
+ * too large for it is a lost block.
+ *
+ * Output is the raw byte stream, with no framing added: the link carries
+ * bytes, not lines.
  */
 
 #include <arpa/inet.h>
@@ -31,9 +32,13 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "block.h"
+#include "bytes.h"
 #include "constants.h"
-#include "packet.h"
+#include "kdf.h"
 #include "receiver.h"
+#include "session.h"
+#include "wire.h"
 
 /* ------------------------------------------------------------------------ */
 /* Socket                                                                   */
@@ -70,23 +75,143 @@ static int open_receiving_socket(uint16_t port)
 }
 
 /* ------------------------------------------------------------------------ */
+/* Delivery                                                                 */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Writes the application data of one delivered block's source symbols to
+ * standard output, in order, and counts them.
+ *
+ * @param receiver  the receiver
+ * @param sources   k pointers to the block's source symbols
+ */
+static void deliver_block(receiver_t *receiver, const uint8_t *sources[K_MAX])
+{
+    const channel_t *channel = receiver->channel;
+    for (unsigned j = 0; j < channel->k; j++) {
+        uint8_t        type;
+        const uint8_t *body;
+        size_t         length;
+        if (!symbol_parse(sources[j], channel->payload_bytes, &type, &body, &length)) {
+            continue;   /* a corrupt length field: skip this symbol */
+        }
+        if (type == T_APP && length > 0) {
+            fwrite(body, 1, length, stdout);
+            receiver->stats.data_symbols++;
+            receiver->stats.delivered_bytes += length;
+        } else if (type == T_DUMMY) {
+            receiver->stats.dummy_symbols++;
+        }
+        /* T_KEY and anything else: not delivered here. */
+    }
+}
+
+/**
+ * Delivers every block the window can now hand over, in order.
+ *
+ * @param receiver  the receiver
+ */
+static void drain(receiver_t *receiver)
+{
+    const uint8_t *sources[K_MAX];
+    for (;;) {
+        switch (rx_window_next(&receiver->window, receiver->channel, &receiver->rs, sources)) {
+        case RX_DELIVERED:
+            receiver->stats.delivered_blocks++;
+            deliver_block(receiver, sources);
+            break;
+        case RX_RECOVERED:
+            receiver->stats.recovered_blocks++;
+            deliver_block(receiver, sources);
+            break;
+        case RX_LOST:
+            receiver->stats.lost_blocks++;
+            break;
+        case RX_PREJOIN:
+            break;   /* a block from before this session was joined: expected, not a loss */
+        case RX_NOTHING:
+            secure_zero(receiver->window.delivered, sizeof receiver->window.delivered);   /* decrypted data, done with */
+            fflush(stdout);
+            return;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------ */
 /* Receive loop                                                             */
 /* ------------------------------------------------------------------------ */
 
 /**
- * Receives packets, writing the payload of each data packet to standard
- * output as one line, until receiver->stop_requested is set.  Blocks the
- * calling thread.  Statistics are counted as it goes.
+ * Handles one received datagram: checks the header, opens it under the right
+ * session key, and places its symbol in the reorder window.
  *
- * @param receiver  a receiver for which receiver_start() returned 0
- * @return 0 once stopped; 1 if receiving failed, after printing the reason
+ * @param receiver  the receiver
+ * @param bytes     the received bytes
+ * @param size      how many
  */
+static void process_packet(receiver_t *receiver, const uint8_t *bytes, size_t size)
+{
+    const channel_t *channel = receiver->channel;
+    wire_header_t    header;
+
+    switch (wire_unpack_header(bytes, size, channel->packet_bytes, &header)) {
+    case WIRE_OK:                                     break;
+    case WIRE_WRONG_SIZE:   receiver->stats.wrong_size++;   return;
+    case WIRE_BAD_VERSION:  receiver->stats.bad_version++;  return;
+    case WIRE_BAD_RESERVED: receiver->stats.bad_reserved++; return;
+    }
+
+    /*
+     * Choose the key.  A packet from the current session uses its keys; any
+     * other session id is tried with freshly derived keys (three HKDFs), and
+     * adopted only if a packet under it authenticates.
+     */
+    bool            known = receiver->have_session
+                            && memcmp(header.session_id, receiver->keys.session_id, SESSION_ID_BYTES) == 0;
+    session_keys_t  trial;
+    session_keys_t *keys = &receiver->keys;
+    if (!known) {
+        session_derive(receiver->psk, receiver->static_ss, header.session_id, &trial);
+        keys = &trial;
+    }
+
+    /* Unmask the generation.  This stage has only the bootstrap generation; anything else has no key. */
+    uint32_t generation = wire_mask_gen(keys->mask_key, header.counter, header.wire_gen);
+    if (generation != GEN_NONE) {
+        receiver->stats.not_ready++;
+        return;
+    }
+
+    if (!wire_open(keys->data_key, GEN_NONE, bytes, channel->packet_bytes, receiver->symbol)) {
+        receiver->stats.auth_failed++;
+        return;
+    }
+    receiver->stats.packets++;
+
+    uint64_t block_id = header.counter / channel->m;
+    if (!known) {
+        /* First authenticated packet of a new session: adopt it and start a fresh window. */
+        receiver->keys         = trial;
+        receiver->have_session = true;
+        receiver->stats.sessions++;
+        rx_window_reset(&receiver->window, block_id);
+    }
+
+    rx_insert_t placed = rx_window_insert(&receiver->window, channel, block_id,
+                                          (unsigned)(header.counter % channel->m), receiver->symbol,
+                                          &receiver->stats.lost_blocks);
+    secure_zero(receiver->symbol, sizeof receiver->symbol);   /* now copied into the window (or dropped) */
+    switch (placed) {
+    case RX_INSERTED:                             break;
+    case RX_LATE:     receiver->stats.late++;     return;
+    case RX_REPEATED: receiver->stats.repeated++; return;
+    }
+    drain(receiver);
+}
+
 int receiver_run(receiver_t *receiver)
 {
-    receiver_stats_t *stats = &receiver->stats;
-    uint8_t  bytes[RECEIVE_BYTES_MAX];
-    uint64_t expected_counter = 0;
-    bool     first_packet = true;
+    uint8_t bytes[RECEIVE_BYTES_MAX];
 
     while (!atomic_load(&receiver->stop_requested)) {
         ssize_t size = recv(receiver->socket_fd, bytes, sizeof bytes, 0);
@@ -97,50 +222,9 @@ int receiver_run(receiver_t *receiver)
             perror("recv");
             return 1;
         }
-
-        packet_t packet;
-        switch (packet_decode(bytes, (size_t)size, &packet)) {
-        case PACKET_DECODED:             break;
-        case PACKET_WRONG_SIZE:          stats->wrong_size++;          continue;
-        case PACKET_UNKNOWN_KIND:        stats->unknown_kind++;        continue;
-        case PACKET_LENGTH_OUT_OF_RANGE: stats->length_out_of_range++; continue;
-        }
-        stats->packets++;
-
-        /*
-         * Check the counter.  The first packet seen sets the starting point,
-         * so joining a sender that is already running is not counted as loss.
-         * After that, a jump ahead means packets were lost; a counter already
-         * passed is a late or repeated packet, and is dropped.  (This simple
-         * receiver does not put late packets back in order.)
-         *
-         * Consequence: a sender that is restarted counts from 0 again, so all
-         * its packets look repeated and are dropped.  Restart the receiver
-         * with the sender.  (The full link avoids this by putting a session
-         * identifier in every packet.)
-         */
-        if (first_packet) {
-            expected_counter = packet.counter;
-            first_packet = false;
-        }
-        if (packet.counter < expected_counter) {
-            stats->late_packets++;
-            continue;
-        }
-        stats->lost_packets += packet.counter - expected_counter;
-        expected_counter = packet.counter + 1;
-
-        if (packet.kind == KIND_DUMMY) {
-            stats->dummy_packets++;
-            continue;
-        }
-
-        /* Data: one line of output per packet, flushed so it appears at once. */
-        stats->data_packets++;
-        fwrite(packet.payload, 1, packet.length, stdout);
-        fputc('\n', stdout);
-        fflush(stdout);
+        process_packet(receiver, bytes, (size_t)size);
     }
+    secure_zero(bytes, sizeof bytes);
     return 0;
 }
 
@@ -148,35 +232,33 @@ int receiver_run(receiver_t *receiver)
 /* Starting and stopping                                                    */
 /* ------------------------------------------------------------------------ */
 
-/**
- * Closes the socket.  Statistics are final afterward.  (There is no thread
- * to stop today; if one is added, this is where it is joined.)
- *
- * @param receiver  a receiver for which receiver_start() returned 0
- */
 void receiver_stop(receiver_t *receiver)
 {
     atomic_store(&receiver->stop_requested, true);
     close(receiver->socket_fd);
+    secure_zero(receiver->psk, sizeof receiver->psk);
+    secure_zero(receiver->static_ss, sizeof receiver->static_ss);
+    secure_zero(&receiver->keys, sizeof receiver->keys);
+    secure_zero(&receiver->window, sizeof receiver->window);   /* slots and scratch held decrypted data */
+    secure_zero(receiver->symbol, sizeof receiver->symbol);
 }
 
-/**
- * Opens the socket.
- *
- * @param receiver  caller-owned storage, overwritten; must not move until
- *                  receiver_stop() returns
- * @param config    copied
- * @return 0 if the socket is open; call receiver_run(), then receiver_stop().
- *         -1, with nothing left open, if the socket cannot be opened; the
- *         reason is printed.
- */
 int receiver_start(receiver_t *receiver, const receiver_config_t *config)
 {
     memset(receiver, 0, sizeof *receiver);
-    receiver->config = *config;
+    receiver->config  = *config;
+    receiver->channel = channel_for(config->role, false);   /* the channel this role receives on */
+    if (!rs_init(&receiver->rs, receiver->channel->k, receiver->channel->m)) {
+        fprintf(stderr, "internal error: bad erasure-code parameters\n");
+        return -1;
+    }
+    session_identity((const uint8_t *)config->passphrase, strlen(config->passphrase), config->role,
+                     receiver->psk, receiver->static_ss);
 
     receiver->socket_fd = open_receiving_socket(config->port);
     if (receiver->socket_fd < 0) {
+        secure_zero(receiver->psk, sizeof receiver->psk);
+        secure_zero(receiver->static_ss, sizeof receiver->static_ss);
         return -1;
     }
     return 0;
