@@ -7,8 +7,8 @@
  * has its present value.  Ranges the code relies on are enforced by
  * _Static_assert, so an invalid edit fails to compile.
  *
- * The wire format is version 8 of the protocol, shared byte for byte with
- * the Python reference in ../compare_py (secure_link.py, "Wire format").
+ * The wire format is that of PROTOCOL.md (wire version 9), shared byte for
+ * byte with the Python reference in ../compare_py (secure_link.py, "Wire format").
  *
  * How each constant is declared:
  *   enum           an integer needed at compile time (array sizes, assertions).
@@ -38,43 +38,46 @@ enum {
 };
 
 /* ------------------------------------------------------------------------ */
-/* 2. Packet layout (protocol version 8).                                   */
+/* 2. Packet layout (PROTOCOL.md section 1).                                */
 /*      Multi-byte fields are network byte order (i.e., big-endian).        */
 /*                                                                          */
 /*      offset  size  field                                                 */
-/*           0     1  version     always 8                                  */
+/*           0     1  version     always 9                                  */
 /*           1     3  reserved    always 0; a receiver rejects anything else */
-/*           4    16  session_id  random per run of the sender              */
-/*          20     8  counter     0, 1, 2, ... one per tick, never repeated  */
-/*          28     4  generation  the key generation in use, XOR a mask     */
+/*           4    16  run_id      random per run of the sender              */
+/*          20     8  counter     never repeated by this sender, across runs */
+/*          28     4  reserved    always 0                                  */
 /*          32     *  ciphertext  one symbol (section 3), sealed with AEAD  */
 /*        last    16  tag         the AEAD's authentication tag             */
 /*                                                                          */
 /*      The header is 32 bytes so that the ciphertext starts, and every     */
-/*      field lies, on a 16-byte boundary.  The header (with the masked     */
-/*      generation) and the true generation are the AEAD's associated data. */
+/*      field lies, on a 16-byte boundary.  The header is the AEAD's        */
+/*      associated data; the nonce is 4 zero bytes then the counter.        */
+/*      Everything about a packet's place follows from the counter:        */
+/*        block = counter / m    index = counter % m    era = block / era_blocks */
+/*      index < key_rows is a key row, index < k a data row, else a repair.  */
 /* ------------------------------------------------------------------------ */
 
 enum {
-    WIRE_VERSION = 8,
+    WIRE_VERSION = 9,
 
-    VERSION_BYTES    = 1,
-    RESERVED_BYTES   = 3,
-    SESSION_ID_BYTES = 16,
-    COUNTER_BYTES    = 8,
-    GEN_BYTES        = 4,
-    TAG_BYTES        = 16,
+    VERSION_BYTES   = 1,
+    RESERVED_BYTES  = 3,
+    RUN_ID_BYTES    = 16,
+    COUNTER_BYTES   = 8,
+    RESERVED2_BYTES = 4,
+    TAG_BYTES       = 16,
 
-    OFFSET_VERSION    = 0,
-    OFFSET_RESERVED   = OFFSET_VERSION    + VERSION_BYTES,
-    OFFSET_SESSION_ID = OFFSET_RESERVED   + RESERVED_BYTES,
-    OFFSET_COUNTER    = OFFSET_SESSION_ID + SESSION_ID_BYTES,
-    OFFSET_GEN        = OFFSET_COUNTER    + COUNTER_BYTES,
-    HEADER_BYTES      = OFFSET_GEN        + GEN_BYTES,      /* 32 */
+    OFFSET_VERSION   = 0,
+    OFFSET_RESERVED  = OFFSET_VERSION   + VERSION_BYTES,
+    OFFSET_RUN_ID    = OFFSET_RESERVED  + RESERVED_BYTES,
+    OFFSET_COUNTER   = OFFSET_RUN_ID    + RUN_ID_BYTES,
+    OFFSET_RESERVED2 = OFFSET_COUNTER   + COUNTER_BYTES,
+    HEADER_BYTES     = OFFSET_RESERVED2 + RESERVED2_BYTES,  /* 32 */
     OFFSET_CIPHERTEXT = HEADER_BYTES,
 
     OVERHEAD_BYTES = HEADER_BYTES + TAG_BYTES,              /* 48: packet bytes not carrying the symbol */
-    AAD_BYTES      = HEADER_BYTES + GEN_BYTES               /* 36: header || true generation            */
+    AAD_BYTES      = HEADER_BYTES                           /* the associated data is the header       */
 };
 
 _Static_assert(HEADER_BYTES == 32, "the header is 32 bytes so the ciphertext is 16-byte aligned");
@@ -91,8 +94,9 @@ _Static_assert(HEADER_BYTES % 16 == 0 && TAG_BYTES % 16 == 0, "header and tag ke
 /*      The link is a byte stream: an application symbol carries the next   */
 /*      `length` bytes of it.  A dummy has length 0 and fills a tick with   */
 /*      nothing to send; because the symbol is encrypted, it is             */
-/*      indistinguishable from data on the wire.  Key frames (T_KEY) belong */
-/*      to the key exchange and are ignored by this stage.                  */
+/*      indistinguishable from data on the wire.  Key frames (T_KEY) carry  */
+/*      the era exchange (section 7) in the first key_rows rows of every    */
+/*      block.                                                              */
 /* ------------------------------------------------------------------------ */
 
 enum {
@@ -101,7 +105,7 @@ enum {
     SYMBOL_HEADER_BYTES = SYMBOL_LENGTH_BYTES + SYMBOL_TYPE_BYTES,   /* 3 */
 
     T_APP   = 0,   /* application data                                      */
-    T_KEY   = 1,   /* a key-exchange frame (not produced or used here yet)  */
+    T_KEY   = 1,   /* a key frame: a fragment of EK or CT (keyframe.h)      */
     T_DUMMY = 2    /* a decoy: nothing to send this tick                    */
 };
 
@@ -169,27 +173,37 @@ enum {
      */
     STREAM_BYTES = 256 * 1024,
 
-    /* A tick's symbol index in a block is at most M_MAX - 1. */
+    /* The smallest packet that can carry one data byte: header, tag, symbol header, one byte. */
     PACKET_BYTES_MIN_CHANNEL = OVERHEAD_BYTES + SYMBOL_HEADER_BYTES + 1
 };
 
-/* One channel's parameters.  Chosen at run time from the two presets below. */
+/*
+ * One channel's parameters.  Chosen at run time from the two presets below;
+ * the era schedule (section 7) is part of the channel because both ends must
+ * agree on it.
+ */
 typedef struct {
-    uint16_t packet_bytes;     /* bytes in every packet                      */
-    uint16_t payload_bytes;    /* bytes in the symbol: packet - 48           */
-    uint16_t app_per_symbol;   /* data bytes a symbol can carry: payload - 3 */
-    uint8_t  k;                /* source symbols per block                   */
-    uint8_t  r;                /* repair symbols per block                   */
-    uint8_t  m;                /* k + r                                      */
+    uint16_t packet_bytes;       /* bytes in every packet                                   */
+    uint16_t payload_bytes;      /* bytes in the symbol: packet - 48                        */
+    uint16_t app_per_symbol;     /* data bytes a symbol can carry: payload - 3              */
+    uint16_t frag_per_symbol;    /* key-frame slice a symbol can carry: payload - 3 - 11    */
+    uint8_t  k;                  /* source symbols per block                                */
+    uint8_t  r;                  /* repair symbols per block                                */
+    uint8_t  m;                  /* k + r                                                   */
+    uint8_t  key_rows_classical; /* rows of every block that carry key frames, classical    */
+    uint8_t  key_rows_pq;        /* the same, quantum-safe                                  */
+    uint16_t era_blocks;         /* blocks per era: keys change this often                  */
 } channel_t;
 
 static const channel_t CHANNEL_FORWARD = {
     FWD_PACKET_BYTES, FWD_PACKET_BYTES - OVERHEAD_BYTES, FWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES,
-    FWD_K, FWD_R, FWD_M
+    FWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - 11,
+    FWD_K, FWD_R, FWD_M, 1, 1, 90
 };
 static const channel_t CHANNEL_BACKWARD = {
     BWD_PACKET_BYTES, BWD_PACKET_BYTES - OVERHEAD_BYTES, BWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES,
-    BWD_K, BWD_R, BWD_M
+    BWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - 11,
+    BWD_K, BWD_R, BWD_M, 1, 2, 40
 };
 
 _Static_assert(PACKET_BYTES_MAX_CHANNEL <= PACKET_BYTES_MAX, "the largest packet must fit one Ethernet frame");
@@ -294,71 +308,89 @@ enum {
      *            this holds about 1,800 packets: 0.9 s at 2,000 packets a
      *            second, enough to ride out a pause in the receiving program.
      */
-    SOCKET_BUFFER_BYTES = 4 * 1024 * 1024
+    SOCKET_BUFFER_BYTES = 4 * 1024 * 1024,
+
+    /*
+     * RECEIVE_POLL_US   How long one recv() waits before the receive loop
+     *   checks for a stop request and takes era keys from the engine.
+     *   Range:   1000 upwards.  Only latency to a stop request and to a key
+     *   that arrived while the link was quiet depend on it.
+     */
+    RECEIVE_POLL_US = 50 * 1000,
+
+    /*
+     * ENGINE_STEP_NS   How often the engine looks for a new era to prepare,
+     *   key objects to turn into era keys, and counters to persist.
+     *   Range:   well below one block time of the faster channel.
+     */
+    ENGINE_STEP_NS = 1000 * 1000,
+
+    /*
+     * PREPARE_AHEAD_BLOCKS   How many blocks before an era boundary the
+     *   engine prepares the next era's snapshot.  Late enough that the
+     *   encapsulation in it is made to a fresh peer key (the peer keeps only
+     *   KEEP_DK of its own eras' decapsulation keys), early enough that the
+     *   snapshot is published before the transmit thread needs it.
+     *   Range:   1 upwards; the work takes well under one block time.
+     */
+    PREPARE_AHEAD_BLOCKS = 2
 };
 
 /* ------------------------------------------------------------------------ */
-/* 7. Key exchange and generations (the Python's key frames, KF, and         */
-/*    ProtocolConfig's key-schedule fields).                                 */
+/* 7. The era exchange (PROTOCOL.md sections 2 to 5).                     */
 /*                                                                          */
-/*      key frame body = kind(1) || gen(4 BE) || idx(1) || total(1) || slice */
-/*      carried in a T_KEY symbol; an object (advert or response) is cut    */
-/*      into frag_per_symbol = payload - 10 byte slices.                     */
+/*      Each direction has its own exchange, driven by its receiver: every  */
+/*      era the receiver publishes an ephemeral public key EK(j) on the     */
+/*      channel it sends, and the sender encapsulates to the newest one it  */
+/*      holds and announces CT(g+1) during era g.  Key frames ride in the   */
+/*      first key_rows rows of every block, always under K0, cycling        */
+/*      through EK(g), CT(g), CT(g+1) (the carousel).                        */
+/*                                                                          */
+/*      key frame body = kind(1) || num(8 BE) || idx(1) || total(1) || slice */
+/*        kind 1 = EK, num = the publisher's own era j                      */
+/*        kind 2 = CT, num = the era the key is for; the object is j(8) || CT */
 /* ------------------------------------------------------------------------ */
 
 enum {
-    K_ADVERT = 1,                      /* this side's per-generation public keys           */
-    K_RESP   = 2,                      /* the quantum-safe answer to a peer advert         */
+    K_EK = 1,
+    K_CT = 2,
 
-    KF_HEADER_BYTES = 7,               /* kind, gen, idx, total                            */
-    KF_TOTAL_MAX    = 64,              /* _key_frame: 0 < total <= 64                      */
+    KF_HEADER_BYTES = 11,              /* kind, num, idx, total                              */
+    KF_TOTAL_MAX    = 64,              /* fragments per object the format allows             */
 
-    KX_ADVERT_CLASSICAL_BYTES = 32,    /* an X25519 public key                             */
-    KX_ADVERT_PQ_BYTES  = 32 + 1184,   /* X25519 public key || ML-KEM-768 ek: 1216         */
-    KX_RESP_MIN_BYTES   = 1 + 8 + 1088,         /* flag || bind || ct: 1097                 */
-    KX_RESP_MAX_BYTES   = 1 + 8 + 2 * 1088,     /* ... || ct_static: 2185                   */
-    KX_OBJ_MAX_BYTES    = KX_RESP_MAX_BYTES,
-    KX_BIND_BYTES       = 8,
+    /* Object sizes (exchange.h): EK = X25519 public key [|| ML-KEM ek]; CT = fresh X25519 public key [|| ML-KEM ct]. */
+    EK_CLASSICAL_BYTES = 32,
+    EK_PQ_BYTES        = 32 + 1184,    /* 1216 */
+    CT_CLASSICAL_BYTES = 32,
+    CT_PQ_BYTES        = 32 + 1088,    /* 1120 */
+    CT_OBJ_PQ_BYTES    = 8 + CT_PQ_BYTES,   /* 1128: the key number, then the ciphertext */
+    KEY_OBJ_MAX_BYTES  = EK_PQ_BYTES,  /* the largest key object                            */
 
     /*
-     * Table sizes.  The Python keeps dicts; these are the bounds a hardware
-     * version would have.  Each is a few more than the protocol can have live
-     * at once (keep_generations = 4 plus the one being introduced), and a
-     * table that fills evicts its lowest generation, which is counted.
+     * Carousel and reassembly bounds, from the largest objects on the smallest
+     * channel (frag_per_symbol 194): EK 7 fragments, CT 6, so one cycle is
+     * 7 + 6 + 6 = 19 fragments; on the forward channel (962) it is 2 + 2 + 2.
      */
-    KX_GENS        = 8,                /* generations held per exchange                     */
-    OBJ_GENS       = 8,                /* key objects held per kind                         */
-    KEYQ_SLOTS     = 8,                /* objects queued for sending (deduplicated)          */
-    REASM_SLOTS    = 8,                /* (kind, gen) objects being reassembled              */
-    REASM_PARTS_MAX = 16,              /* fragments per object: the largest genuine is 12    */
-    REASM_BYTES    = 4096,             /* bytes per reassembly slot: >= 3 * 966 and 12 * 198 */
-    PARK_SLOTS     = 4 * M_MAX,        /* packets parked for a generation not yet established (pending maxlen 4*m) */
-    IKEY_SLOTS     = 8,                /* receive-side packet keys cached by generation      */
-    KEYPOOL_SLOTS  = 4                 /* ready ephemeral key pairs, main thread -> sender   */
+    CAROUSEL_FRAGS_MAX = 19,
+    FRAG_BODY_BYTES_MAX = KF_HEADER_BYTES + (FWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - KF_HEADER_BYTES),   /* 973 */
+    REASM_SLOTS     = 6,               /* (kind, num) objects being reassembled: 3 live, room for a change of era */
+    REASM_PARTS_MAX = 8,               /* fragments per object: the largest genuine is 7      */
+    REASM_BYTES     = 2048,            /* bytes per reassembly slot: >= 7 * 194 and 2 * 962    */
+
+    /*
+     * Schedule constants (PROTOCOL.md 4.1, 4.3, 5.1, 5.3).
+     */
+    KEEP_DK          = 3,              /* own receive keys kept, in own eras                   */
+    KEEP_ERAS        = 4,              /* peer era keys kept                                   */
+    STALL_ERAS       = 3,              /* eras without a new era key before a stall alarm      */
+    REJOIN_BLOCKS    = 1000,           /* a counter jump beyond this restarts the window       */
+    COUNTER_RESERVE_LOG2 = 22          /* counters claimed per write of the counter file: 2^22 */
 };
 
-/* One channel's key-schedule parameters (ProtocolConfig; the sender's channel governs). */
-typedef struct {
-    uint16_t era_blocks;         /* blocks per generation                                   */
-    uint16_t key_repeat_blocks;  /* re-send the current key objects every this many blocks  */
-    uint16_t key_switch_blocks;  /* blocks after an object first went out before its generation may be used */
-    uint16_t keep_generations;   /* generations kept below the one in use                   */
-    uint16_t stall_generations;  /* eras without a new peer generation before a stall alarm */
-    uint8_t  key_cap;            /* key symbols per block while data waits: max(1, k * key_share) */
-    uint16_t frag_per_symbol;    /* payload - 3 - 7                                         */
-} kx_params_t;
-
-static const kx_params_t KX_FORWARD  = { 90, 6, 12, 4, 3, FWD_K / 2, FWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - KF_HEADER_BYTES };
-static const kx_params_t KX_BACKWARD = { 40, 6, 12, 4, 3, BWD_K / 2, BWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - KF_HEADER_BYTES };
-
-_Static_assert(FWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - KF_HEADER_BYTES == 966
-               && BWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - KF_HEADER_BYTES == 198,
-               "frag_per_symbol must match the Python (966 forward, 198 backward)");
-_Static_assert(12 <= REASM_PARTS_MAX && KX_RESP_MAX_BYTES <= REASM_BYTES
-               && 3 * 966 <= REASM_BYTES && 12 * 198 <= REASM_BYTES,
+_Static_assert(FWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - KF_HEADER_BYTES == 962
+               && BWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - KF_HEADER_BYTES == 194,
+               "frag_per_symbol must match the Python (962 forward, 194 backward)");
+_Static_assert(7 * 194 <= REASM_BYTES && 2 * 962 <= REASM_BYTES && 7 <= REASM_PARTS_MAX,
                "a reassembly slot must hold the largest genuine object on either channel");
-_Static_assert(KX_GENS >= 4 + 2 && OBJ_GENS >= 4 + 2, "tables must hold keep_generations plus the generations in flight");
-_Static_assert((KEYPOOL_SLOTS & (KEYPOOL_SLOTS - 1)) == 0, "KEYPOOL_SLOTS must be a power of two");
-_Static_assert(KEYPOOL_SLOTS >= 2, "the key pool must hold at least two key pairs");
-
+_Static_assert(FRAG_BODY_BYTES_MAX == APP_PER_SYMBOL_MAX, "a key-frame body fills a symbol exactly like data");
 #endif /* CONSTANTS_H */

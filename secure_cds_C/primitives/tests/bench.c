@@ -1,9 +1,9 @@
 /*
  * bench.c -- microseconds per operation for the parts of a packet's path,
- * in the units of secure_cds/Overview.pptx slide 11 (the Python reference
- * measures 62.7 us to build and 43.2 us to receive one 1,024-byte packet).
+ * in the units of the micro-benchmark tables of secure_cds/Overview.pptx
+ * (processor time per 1,024-byte packet).
  *
- * Forward-channel sizes: 979-byte symbols (1024 - 29 header - 16 tag),
+ * Forward-channel sizes: 976-byte symbols (1024 - 32 header - 16 tag),
  * k = 16, r = 6.  Each figure is the median of several runs of a loop.
  * Build and run with `make bench` (`make bench BACKEND=lib` for the third-party
  * libraries).
@@ -27,12 +27,12 @@
 #define CRYPTO_BACKEND "unknown (not built by the Makefile)"
 #endif
 
-enum { SYMBOL = 979, K = 16, R = 6, M = 22, RUNS = 250 };
+enum { SYMBOL = 976, K = 16, R = 6, M = 22, RUNS = 250 };
 
 static uint8_t  symbols[M][SYMBOL];
 static uint8_t  decoded[K][SYMBOL];
 static rs_t     rs;
-static uint8_t  key[32], nonce[12], aad[33], ct[SYMBOL], tag[16], pt[SYMBOL];
+static uint8_t  key[32], nonce[12], aad[32], ct[SYMBOL], tag[16], pt[SYMBOL];
 static uint8_t  kem_ek[MLKEM768_EK_BYTES], kem_dk[MLKEM768_DK_BYTES], kem_ct[MLKEM768_CT_BYTES], kem_ss[MLKEM768_SS_BYTES];
 
 /** @return the monotonic clock in nanoseconds */
@@ -150,9 +150,11 @@ static void op_open(void)
     chacha20poly1305_open(key, nonce, aad, sizeof aad, ct, SYMBOL, tag, pt);
 }
 
-static void op_gen_mask(void)
+static void op_era_key(void)
 {
-    (void)kdf_gen_mask(key, 12345);
+    uint8_t S[32], k[32];
+    kdf_era_secret(key, key, key, key, S);   /* once per era: the secret, then the packet key from it */
+    kdf_packet_key(key, S, k);
 }
 
 static void op_sha256_1k(void)
@@ -207,11 +209,11 @@ int main(void)
     measure("rs_decode, nothing lost (copies through)", op_rs_decode_no_loss, 200);
     measure("chacha20poly1305_seal, one packet", op_seal, 2000);
     measure("chacha20poly1305_open, one packet", op_open, 2000);
-    measure("kdf_gen_mask, one packet", op_gen_mask, 2000);
+    measure("kdf_era_secret + kdf_packet_key (once per era)", op_era_key, 2000);
     measure("sha256 of one symbol", op_sha256_1k, 2000);
-    measure("x25519 (once per key generation)", op_x25519, 50);
-    measure("mlkem768_keygen (once per key generation)", op_mlkem_keygen, 50);
-    measure("mlkem768_encaps (once per key generation)", op_mlkem_encaps, 50);
-    measure("mlkem768_decaps (once per key generation)", op_mlkem_decaps, 50);
+    measure("x25519 (once per era)", op_x25519, 50);
+    measure("mlkem768_keygen (once per era)", op_mlkem_keygen, 50);
+    measure("mlkem768_encaps (once per era)", op_mlkem_encaps, 50);
+    measure("mlkem768_decaps (once per era)", op_mlkem_decaps, 50);
     return 0;
 }

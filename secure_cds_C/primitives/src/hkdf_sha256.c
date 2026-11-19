@@ -27,13 +27,14 @@
 #include "bytes.h"
 #include "hmac_sha256.h"
 
-void hkdf_sha256(const uint8_t *salt, size_t salt_len,
+bool hkdf_sha256(const uint8_t *salt, size_t salt_len,
                  const uint8_t *ikm, size_t ikm_len,
                  const uint8_t *info, size_t info_len,
                  uint8_t *okm, size_t okm_len)
 {
     if (okm_len == 0 || okm_len > HKDF_OUTPUT_BYTES_MAX) {
-        return;
+        secure_zero(okm, okm_len);
+        return false;
     }
 
     /* Extract (§2.2): PRK = HMAC-Hash(salt, IKM).  An absent salt is 32 zero bytes. */
@@ -57,4 +58,5 @@ void hkdf_sha256(const uint8_t *salt, size_t salt_len,
     memcpy(okm, t1, okm_len);
     secure_zero(prk, sizeof prk);
     secure_zero(t1, sizeof t1);
+    return true;
 }

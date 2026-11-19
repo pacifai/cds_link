@@ -1,7 +1,6 @@
 /*
- * sender_mac.c -- the macOS implementation of platform.h.
- *
- * Compiles to nothing on any other platform.
+ * sender_mac.c -- the macOS implementation of platform.h (platform_random
+ * is in common.c).  Compiles to an empty file on any other platform.
  */
 
 #if defined(__APPLE__)
@@ -18,7 +17,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/mman.h>
-#include <sys/random.h>
 #include <sys/socket.h>
 #include <time.h>
 
@@ -115,7 +113,7 @@ realtime_status_t realtime_setup(int cpu, long interval_ns)
  */
 int keep_off_cpu(int cpu)
 {
-    (void)cpu; // mention the parameter to avoid a compilation warning
+    (void)cpu;
     return ENOTSUP;
 }
 
@@ -137,7 +135,7 @@ int choose_cpu(void)
  */
 bool cpu_is_usable(long cpu)
 {
-    (void)cpu; // mention the parameter to avoid a compilation warning
+    (void)cpu;
     return false;
 }
 
@@ -147,7 +145,7 @@ int lock_memory(const void *region, size_t size, pthread_t thread)
 {
     /*
      * macOS has no mlockall(), so lock the two regions the sender thread
-     * touches: the region (the sender, FIFO included) and the thread's own
+     * touches: the sender (stream and block included) and the thread's own
      * stack.  pthread_get_stackaddr_np() returns the top of the stack.
      */
     if (mlock(region, size) != 0) {
@@ -161,18 +159,9 @@ int lock_memory(const void *region, size_t size, pthread_t thread)
     return 0;
 }
 
-int platform_random(uint8_t *out, size_t length)
+int lock_region(const void *region, size_t size)
 {
-    /* getentropy() fills at most 256 bytes per call. */
-    while (length > 0) {
-        size_t piece = length > 256 ? 256 : length;
-        if (getentropy(out, piece) != 0) {
-            return errno;
-        }
-        out += piece;
-        length -= piece;
-    }
-    return 0;
+    return mlock(region, size) == 0 ? 0 : errno;
 }
 
 #endif /* __APPLE__ */

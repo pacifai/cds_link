@@ -377,8 +377,12 @@ static void test_aead_rejects_tampering(void)
             ct[i] ^= (uint8_t)(1u << bit);
             memset(out, 0xEE, sizeof out);
             CHECK(!chacha20poly1305_open(key, nonce, aad, sizeof aad, ct, sizeof ct, tag, out));
-            CHECK_EQ(out[0], 0);
-            CHECK_EQ(out[sizeof out - 1], 0);
+            for (size_t z = 0; z < sizeof out; z++) {      /* no byte of a rejected message is released */
+                if (out[z] != 0) {
+                    CHECK_MSG(false, "out[%zu] = 0x%02x after a rejected open (want 0)", z, out[z]);
+                    break;
+                }
+            }
             ct[i] ^= (uint8_t)(1u << bit);
         }
     }
@@ -430,20 +434,20 @@ static void test_python_sealed_packet(void)
 {
     uint8_t pt[sizeof PYV_AEAD_PLAINTEXT], ct[sizeof PYV_AEAD_CIPHERTEXT], tag[16];
 
-    CHECK(chacha20poly1305_open(PYV_AEAD_KEY, PYV_AEAD_NONCE, PYV_AEAD_AAD, sizeof PYV_AEAD_AAD,
+    CHECK(chacha20poly1305_open(PYV_AEAD_KEY, PYV_AEAD_NONCE, PYV_AEAD_HEADER, sizeof PYV_AEAD_HEADER,
                                 PYV_AEAD_CIPHERTEXT, sizeof PYV_AEAD_CIPHERTEXT, PYV_AEAD_TAG, pt));
     CHECK_BYTES(pt, PYV_AEAD_PLAINTEXT, sizeof pt);
 
-    chacha20poly1305_seal(PYV_AEAD_KEY, PYV_AEAD_NONCE, PYV_AEAD_AAD, sizeof PYV_AEAD_AAD,
+    chacha20poly1305_seal(PYV_AEAD_KEY, PYV_AEAD_NONCE, PYV_AEAD_HEADER, sizeof PYV_AEAD_HEADER,
                           PYV_AEAD_PLAINTEXT, sizeof PYV_AEAD_PLAINTEXT, ct, tag);
     CHECK_BYTES(ct, PYV_AEAD_CIPHERTEXT, sizeof ct);
     CHECK_BYTES(tag, PYV_AEAD_TAG, 16);
 
-    /* The associated data is the 32-byte v8 header followed by the true generation. */
-    CHECK_EQ(sizeof PYV_AEAD_AAD, 32 + 4);
-    CHECK_BYTES(PYV_AEAD_AAD, PYV_AEAD_HEADER, 32);
-    CHECK_EQ(PYV_AEAD_HEADER[0], 8);                   /* VERSION */
+    /* The associated data is the 32-byte packet header itself. */
+    CHECK_EQ(sizeof PYV_AEAD_HEADER, 32);
+    CHECK_EQ(PYV_AEAD_HEADER[0], 9);                   /* VERSION */
     CHECK_EQ(PYV_AEAD_HEADER[1] | PYV_AEAD_HEADER[2] | PYV_AEAD_HEADER[3], 0);   /* reserved bytes */
+    CHECK_EQ(PYV_AEAD_HEADER[28] | PYV_AEAD_HEADER[29] | PYV_AEAD_HEADER[30] | PYV_AEAD_HEADER[31], 0);
 }
 
 static const test_case_t tests[] = {

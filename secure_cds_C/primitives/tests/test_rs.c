@@ -588,7 +588,6 @@ static void test_encode_follows_cauchy_definition(void)
     }
 }
 
-/** encode(a XOR b) == encode(a) XOR encode(b): the code is linear. */
 /**
  * rs_encode_add: k single-source additions, in forward and in reverse
  * order, give rs_encode's repairs; adding an all-zero source changes nothing.

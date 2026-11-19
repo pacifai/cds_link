@@ -1,0 +1,428 @@
+/*
+ * peer.c -- see peer.h.  The engine of PROTOCOL.md section 6, and the
+ * glue that starts and stops the two other threads.
+ */
+
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+
+#include "bytes.h"
+#include "constants.h"
+#include "peer.h"
+#include "persist.h"
+#include "platform.h"
+
+/* ------------------------------------------------------------------------ */
+/* Eras                                                                     */
+/* ------------------------------------------------------------------------ */
+
+/** @return packets (counters) per era of a channel: m * era_blocks */
+static uint64_t era_packets(const channel_t *channel)
+{
+    return (uint64_t)channel->m * channel->era_blocks;
+}
+
+/**
+ * Prepares and publishes the snapshot for one era of the sending channel,
+ * with fresh seeds for the key pair and the encapsulation.
+ *
+ * @return false if the randomness source or key generation failed
+ */
+static bool publish_era(peer_t *peer, uint64_t era)
+{
+    uint8_t        keygen_seeds[SEEDS_MAX][32], encaps_seeds[SEEDS_MAX][32];
+    era_snapshot_t snapshot;
+    bool           ok = false;
+
+    int err = platform_random(&keygen_seeds[0][0], sizeof keygen_seeds);
+    if (err == 0) {
+        err = platform_random(&encaps_seeds[0][0], sizeof encaps_seeds);
+    }
+    if (err != 0) {
+        if (peer->stats.random_failures++ == 0) {            /* once: the engine retries every step */
+            fprintf(stderr, "cannot read random bytes for era %llu: %s (retrying; the era is under the previous key)\n",
+                    (unsigned long long)era, strerror(err));
+        }
+    } else if (!engine_prepare(&peer->engine, era, keygen_seeds, encaps_seeds, &snapshot)) {
+        peer->stats.prepare_failed++;       /* ML-KEM rejected the seeds: the next step tries again */
+    } else {
+        snapshot_box_write(&peer->box, &snapshot);
+        peer->prepared_era = era;
+        peer->stats.eras_prepared++;
+        ok = true;
+    }
+    secure_zero(keygen_seeds, sizeof keygen_seeds);
+    secure_zero(encaps_seeds, sizeof encaps_seeds);
+    secure_zero(&snapshot, sizeof snapshot);
+    return ok;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Key objects                                                              */
+/* ------------------------------------------------------------------------ */
+
+/** Turns every key object the receive thread completed into what the engine keeps or the receive thread needs. */
+static void take_objects(peer_t *peer)
+{
+    key_object_t obj;
+    while (ring_take(&peer->objects, &obj)) {
+        peer->stats.objects++;
+        if (obj.kind == K_EK) {
+            engine_on_peer_ek(&peer->engine, obj.run_id, obj.num, obj.bytes, obj.length);
+        } else if (obj.kind == K_CT) {
+            era_key_t key;
+            memcpy(key.run_id, obj.run_id, RUN_ID_BYTES);
+            key.era = obj.num;
+            if (engine_on_peer_ct(&peer->engine, obj.bytes, obj.length, obj.peer_root, key.key)) {
+                if (ring_put(&peer->keys_ring, &key)) {
+                    peer->stats.keys_delivered++;
+                } else {
+                    peer->stats.keys_dropped++;   /* the carousel will bring the CT again */
+                }
+            }
+            secure_zero(&key, sizeof key);
+        }
+        secure_zero(&obj, sizeof obj);
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* The persisted counters                                                   */
+/* ------------------------------------------------------------------------ */
+
+/** Keeps the counter file at least half a reserve ahead of the transmit thread (PROTOCOL.md 5.1). */
+static void keep_counter_reserved(peer_t *peer)
+{
+    if (peer->config.counter_file == NULL) {
+        return;
+    }
+    const uint64_t reserve = (uint64_t)1 << COUNTER_RESERVE_LOG2;
+    uint64_t       next    = atomic_load(&peer->sender.tx_counter);
+    /* Written as a sum, not reserved_to - next: if writes keep failing, next can pass
+     * reserved_to (the transmit thread then stops sending), and the difference would wrap. */
+    if (next + reserve / 2 >= peer->reserved_to) {
+        uint64_t to  = peer->reserved_to + reserve;
+        int      err = persist_write_u64(peer->config.counter_file, to);
+        if (err != 0) {
+            peer->stats.file_errors++;
+            fprintf(stderr, "cannot write %s: %s\n", peer->config.counter_file, strerror(err));
+        } else {
+            peer->reserved_to = to;
+            atomic_store(&peer->sender.counter_limit, to);   /* only now may transmit use these counters */
+            peer->stats.counter_reservations++;
+        }
+    }
+}
+
+/**
+ * Writes the high-water mark when a run was adopted, once per era of the
+ * peer, and at a clean stop (PROTOCOL.md 5.3).
+ */
+static void persist_high_water(peer_t *peer, bool force)
+{
+    if (peer->config.high_water_file == NULL || !atomic_load(&peer->receiver.have_high)) {
+        return;
+    }
+    uint64_t high      = atomic_load(&peer->receiver.high);
+    uint64_t adoptions = atomic_load(&peer->receiver.adoptions);
+    uint64_t era       = high / era_packets(peer->recv_channel);
+    bool     due       = force || adoptions != peer->adoptions_seen || !peer->have_high_persisted
+                         || era != peer->high_persisted_era;
+    if (due && (!peer->have_high_persisted || high > peer->high_persisted)) {
+        int err = persist_write_u64(peer->config.high_water_file, high);
+        if (err != 0) {
+            peer->stats.file_errors++;
+            fprintf(stderr, "cannot write %s: %s\n", peer->config.high_water_file, strerror(err));
+        } else {
+            peer->high_persisted      = high;
+            peer->high_persisted_era  = era;
+            peer->have_high_persisted = true;
+            peer->stats.high_water_writes++;
+        }
+    }
+    peer->adoptions_seen = adoptions;
+}
+
+/* ------------------------------------------------------------------------ */
+/* The engine loop                                                          */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Prepares the next era shortly before the transmit thread reaches it, so
+ * that the encapsulation in it is to a fresh peer key (PROTOCOL.md 4.1:
+ * the schedule runs at the era boundary).  Eras are prepared in order; if
+ * the engine has fallen behind, it catches up at once.
+ */
+static void prepare_ahead(peer_t *peer)
+{
+    uint64_t tx_era      = atomic_load(&peer->sender.tx_era);
+    uint64_t tx_counter  = atomic_load(&peer->sender.tx_counter);
+    uint64_t boundary    = (peer->prepared_era + 1) * era_packets(peer->send_channel);   /* where the next era starts */
+    bool     behind      = tx_era > peer->prepared_era;
+    bool     soon        = tx_counter + (uint64_t)PREPARE_AHEAD_BLOCKS * peer->send_channel->m >= boundary;
+    if ((behind || soon) && peer->prepared_era <= tx_era) {
+        publish_era(peer, peer->prepared_era + 1);
+    }
+}
+
+void peer_step(peer_t *peer)
+{
+    engine_retire(&peer->engine, atomic_load(&peer->sender.tx_era));
+    prepare_ahead(peer);
+    take_objects(peer);
+    keep_counter_reserved(peer);
+    persist_high_water(peer, false);
+}
+
+void peer_run(peer_t *peer)
+{
+    while (!atomic_load(&peer->stop_requested)) {
+        peer_step(peer);
+        sleep_until(now_ns() + ENGINE_STEP_NS);
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* Starting and stopping                                                    */
+/* ------------------------------------------------------------------------ */
+
+static void *receive_thread(void *arg)
+{
+    peer_t *peer = arg;
+    peer->receive_status = receiver_run(&peer->receiver);
+    atomic_store(&peer->receive_thread_done, true);
+    return NULL;
+}
+
+static uint64_t wall_clock_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)ts.tv_sec * NANOSECONDS_PER_SECOND + (uint64_t)ts.tv_nsec;
+}
+
+/** The first counter of this run: from the counter file, or the clock (PROTOCOL.md 5.1), at an era boundary. */
+static bool choose_first_counter(peer_t *peer)
+{
+    uint64_t counter;
+    if (peer->config.counter_file != NULL) {
+        int err = persist_read_u64(peer->config.counter_file, &counter);
+        if (err != 0) {
+            fprintf(stderr, "cannot read %s: %s\n", peer->config.counter_file, strerror(err));
+            return false;
+        }
+        if (counter > UINT64_MAX - ((uint64_t)1 << COUNTER_RESERVE_LOG2) - era_packets(peer->send_channel)) {
+            fprintf(stderr, "%s: the counter is too close to 2^64 to continue; this end needs new keys\n",
+                    peer->config.counter_file);
+            return false;
+        }
+        peer->reserved_to = counter + ((uint64_t)1 << COUNTER_RESERVE_LOG2);
+        err = persist_write_u64(peer->config.counter_file, peer->reserved_to);
+        if (err != 0) {
+            fprintf(stderr, "cannot write %s: %s\n", peer->config.counter_file, strerror(err));
+            return false;
+        }
+        peer->stats.counter_reservations++;
+    } else {
+        counter = wall_clock_ns();
+    }
+    uint64_t per_era    = era_packets(peer->send_channel);
+    peer->first_counter = (counter + per_era - 1) / per_era * per_era;   /* the first era boundary at or above */
+    return true;
+}
+
+/** The peer's high-water mark from its file, if the file exists. */
+static bool read_high_water(peer_t *peer, bool *have, uint64_t *high)
+{
+    *have = false;
+    *high = 0;
+    if (peer->config.high_water_file == NULL) {
+        return true;
+    }
+    struct stat st;
+    if (stat(peer->config.high_water_file, &st) != 0) {
+        if (errno == ENOENT) {
+            return true;                               /* no file yet: nothing is known */
+        }
+        /* Any other error must not start the receiver without its mark: replays would be accepted. */
+        fprintf(stderr, "cannot read %s: %s\n", peer->config.high_water_file, strerror(errno));
+        return false;
+    }
+    int err = persist_read_u64(peer->config.high_water_file, high);
+    if (err != 0) {
+        fprintf(stderr, "cannot read %s: %s\n", peer->config.high_water_file, strerror(err));
+        return false;
+    }
+    *have = true;
+    peer->high_persisted      = *high;
+    peer->high_persisted_era  = *high / era_packets(peer->recv_channel);
+    peer->have_high_persisted = true;
+    return true;
+}
+
+void peer_stop(peer_t *peer)
+{
+    atomic_store(&peer->stop_requested, true);
+    if (peer->receive_thread_started) {
+        atomic_store(&peer->receiver.stop_requested, true);
+        pthread_join(peer->receive_thread, NULL);
+        peer->receive_thread_started = false;
+        persist_high_water(peer, true);      /* the final mark: nothing of this peer run can be replayed later */
+        receiver_stop(&peer->receiver);
+    }
+    if (peer->sender_started) {
+        sender_stop(&peer->sender);
+        peer->sender_started = false;
+    }
+    peer->stats.peer_eks        = peer->engine.stats.peer_eks;
+    peer->stats.peer_cts        = peer->engine.stats.peer_cts;
+    peer->stats.cts_unknown_key = peer->engine.stats.cts_unknown_key;
+    peer->stats.cts_rejected    = peer->engine.stats.cts_rejected;
+    peer->stats.own_eras_keyed  = peer->engine.stats.eras_keyed;
+    peer->stats.stale_peer_eks  = peer->engine.stats.stale_peer_eks;
+    engine_wipe(&peer->engine);
+    secure_zero(&peer->box, sizeof peer->box);
+    secure_zero(peer->object_slots, sizeof peer->object_slots);
+    secure_zero(peer->key_slots, sizeof peer->key_slots);
+    secure_zero(&peer->id, sizeof peer->id);
+    secure_zero(&peer->keys, sizeof peer->keys);
+}
+
+int peer_start(peer_t *peer, const peer_config_t *config)
+{
+    memset(peer, 0, sizeof *peer);
+    peer->config        = *config;
+    peer->send_channel  = channel_for(config->role, true);
+    peer->recv_channel  = channel_for(config->role, false);
+    peer->send_key_rows = channel_key_rows(peer->send_channel, config->mode);
+    peer->recv_key_rows = channel_key_rows(peer->recv_channel, config->mode);
+    atomic_init(&peer->stop_requested, false);
+    atomic_init(&peer->receive_thread_done, false);
+    peer->sender.socket_fd = -1;
+    ring_init(&peer->objects, peer->object_slots, OBJECT_RING_SLOTS, sizeof(key_object_t));
+    ring_init(&peer->keys_ring, peer->key_slots, KEY_RING_SLOTS, sizeof(era_key_t));
+    snapshot_box_init(&peer->box);
+
+    /* Every era must have room for two carousel cycles (PROTOCOL.md 3.3). */
+    const channel_t *channels[2] = {peer->send_channel, peer->recv_channel};
+    unsigned         rows[2]     = {peer->send_key_rows, peer->recv_key_rows};
+    for (int i = 0; i < 2; i++) {
+        unsigned cycle = era_carousel_fragments(channels[i], config->mode);
+        if (channels[i]->era_blocks * rows[i] < 2 * cycle) {
+            fprintf(stderr, "internal error: the %s channel's era has %u key rows; two carousel passes need %u\n",
+                    i == 0 ? "sending" : "receiving", channels[i]->era_blocks * rows[i],
+                    2 * cycle);
+            return -1;
+        }
+    }
+
+    /* Keys: the long-term secrets from the key files (or, testing only, a passphrase), a fresh
+     * run id, the run's root and K0. */
+    if (config->key_file != NULL) {
+        if (!session_load_keys(config->key_file, config->psk_share_file, config->role, &peer->id)) {
+            return -1;
+        }
+    } else {
+        session_identity((const uint8_t *)config->passphrase, strlen(config->passphrase), config->role, &peer->id);
+    }
+    uint8_t run_id[RUN_ID_BYTES];
+    int err = platform_random(run_id, sizeof run_id);
+    if (err != 0) {
+        fprintf(stderr, "cannot read random bytes: %s\n", strerror(err));
+        peer_stop(peer);
+        return -1;
+    }
+    run_keys_derive(peer->id.psk, peer->id.static_ss, run_id, &peer->keys);
+    engine_init(&peer->engine, config->mode, peer->send_channel, &peer->keys, peer->id.own_sk, peer->id.peer_pk);
+
+    if (!choose_first_counter(peer)) {
+        peer_stop(peer);
+        return -1;
+    }
+    uint64_t first_era = peer->first_counter / era_packets(peer->send_channel);
+    peer->prepared_era = first_era - 1;
+    for (int attempt = 0; attempt < 8 && peer->prepared_era != first_era; attempt++) {
+        publish_era(peer, first_era);
+    }
+    if (peer->prepared_era != first_era) {
+        fprintf(stderr, "cannot prepare the first era: %llu random-source failures, %llu key generations rejected\n",
+                (unsigned long long)peer->stats.random_failures, (unsigned long long)peer->stats.prepare_failed);
+        peer_stop(peer);
+        return -1;
+    }
+
+    /* The receive thread. */
+    receiver_config_t rc;
+    memset(&rc, 0, sizeof rc);
+    rc.port        = config->listen_port;
+    rc.channel     = peer->recv_channel;
+    rc.key_rows    = peer->recv_key_rows;
+    memcpy(rc.psk, peer->id.psk, 32);
+    memcpy(rc.static_ss, peer->id.static_ss, 32);
+    if (!read_high_water(peer, &rc.have_high, &rc.high)) {
+        peer_stop(peer);
+        return -1;
+    }
+    rc.objects_out = &peer->objects;
+    rc.keys_in     = &peer->keys_ring;
+    if (receiver_start(&peer->receiver, &rc) != 0) {
+        secure_zero(&rc, sizeof rc);
+        peer_stop(peer);
+        return -1;
+    }
+    secure_zero(&rc, sizeof rc);
+    err = pthread_create(&peer->receive_thread, NULL, receive_thread, peer);
+    if (err != 0) {
+        fprintf(stderr, "cannot start the receive thread: %s\n", strerror(err));
+        receiver_stop(&peer->receiver);
+        peer_stop(peer);
+        return -1;
+    }
+    peer->receive_thread_started = true;
+
+    /* The transmit thread. */
+    sender_config_t sc;
+    memset(&sc, 0, sizeof sc);
+    sc.destination_ip     = config->destination_ip;
+    sc.destination_port   = config->destination_port;
+    sc.packets_per_second = config->packets_per_second;
+    sc.cpu                = config->cpu;
+    sc.channel            = peer->send_channel;
+    sc.key_rows           = peer->send_key_rows;
+    sc.first_counter      = peer->first_counter;
+    sc.counter_limit      = config->counter_file != NULL ? peer->reserved_to : UINT64_MAX;
+    sc.keys               = peer->keys;
+    sc.box                = &peer->box;
+    sc.insecure_k0_data   = config->insecure_k0_data;
+    if (sender_start(&peer->sender, &sc) != 0) {        /* cleans up after itself on failure */
+        secure_zero(&sc, sizeof sc);
+        peer_stop(peer);
+        return -1;
+    }
+    peer->sender_started = true;
+    secure_zero(&sc, sizeof sc);
+
+    fprintf(stderr, "%s, %s mode: receiving on port %u, sending to %s:%u\n", role_name(config->role),
+            mode_name(config->mode), config->listen_port, config->destination_ip, config->destination_port);
+    if (config->counter_file == NULL) {
+        fprintf(stderr, "  WARNING: no --counter-file: the counter starts from the clock, so replay protection "
+                        "does not survive a restart (testing only)\n");
+    }
+    if (config->high_water_file == NULL) {
+        fprintf(stderr, "  WARNING: no --high-water-file: an earlier run of the peer can be replayed after a "
+                        "restart of this end (testing only)\n");
+    }
+    if (config->key_file == NULL) {
+        fprintf(stderr, "  WARNING: keys from --secret: one passphrase gives the PSK and both identities, can be "
+                        "guessed offline from one recorded packet, and is visible in ps (testing only; use "
+                        "--key-file and --psk-share-file)\n");
+    }
+    if (config->insecure_k0_data) {
+        fprintf(stderr, "  WARNING: --insecure-k0-data: data is sent under K0, readable with the keys alone "
+                        "(testing only)\n");
+    }
+    return 0;
+}

@@ -3,9 +3,8 @@
  * on it: SHA3-256, SHA3-512, SHAKE128 and SHAKE256 (FIPS 202).
  *
  * The protocol itself hashes with SHA-256 (sha256.h).  Keccak is here for
- * the quantum-safe key exchange, ML-KEM-768 (FIPS 203), which uses all four
- * of these functions internally; adding it later means adding only the
- * lattice arithmetic.
+ * the quantum-safe key exchange, ML-KEM-768 (mlkem768.h, FIPS 203), which
+ * uses all four of these functions internally.
  *
  * The sponge: a 1600-bit state (25 lanes of 64 bits) absorbs the message
  * `rate` bytes at a time, permuting between blocks, then squeezes output
@@ -108,8 +107,10 @@ void shake256_init(shake_t *ctx);
  * @param ctx     a sponge started with shake128_init() or shake256_init()
  * @param data    the bytes; not read if `length` is 0
  * @param length  how many
+ * @return true; false, absorbing nothing, if squeezing has already begun
+ *         (a caller error: the sponge cannot take more input)
  */
-void shake_absorb(shake_t *ctx, const uint8_t *data, size_t length);
+bool shake_absorb(shake_t *ctx, const uint8_t *data, size_t length);
 
 /**
  * Produces output bytes.  The first call pads and ends the input; later

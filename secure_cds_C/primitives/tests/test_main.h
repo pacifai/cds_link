@@ -1,8 +1,8 @@
 /*
- * test_main.h -- what every test program here shares: the CHECK macros of
- * fixed_rate_sender/tests/check.h, a byte-array check, a hex decoder for
- * the vectors quoted from RFCs, and the runner that test_fifo.c's main()
- * uses, so that each test file is only its tests and a table of them.
+ * test_main.h -- what every test program shares (here and in
+ * fixed_rate_sender/tests): the CHECK macros of check.h, a byte-array check,
+ * a hex decoder for the vectors quoted from RFCs, a pattern filler, and the
+ * runner, so that each test file is only its tests and a table of them.
  *
  * Usage:
  *     #include "test_main.h"
@@ -117,8 +117,8 @@ static inline void fill_pattern(uint8_t *buf, size_t length, uint32_t seed)
 
 /**
  * Defines main(): prints the backend under test, runs every test in the
- * table and exits non-zero if any check failed.  Otherwise the same output
- * as fixed_rate_sender/tests/test_fifo.c.
+ * table, prints PASS or FAIL per test, and exits non-zero if any check
+ * failed.
  *
  * @param table  the test_case_t array
  */

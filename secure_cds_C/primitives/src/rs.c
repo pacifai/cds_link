@@ -53,12 +53,13 @@ void rs_encode(const rs_t *rs, const uint8_t *const source[], uint8_t *const rep
 
 void rs_encode_add(const rs_t *rs, unsigned j, const uint8_t *source, uint8_t *const repair[], size_t length)
 {
-    /* Column j of C scaled by the source, XORed into each repair: the j-th term of RSCode.encode's sum. */
+    /* Column j of C scaled by the source, XORed into each repair: the j-th term of RSCode.encode's sum.
+     * The source is plaintext, so it is multiplied in constant time (gf_mul_add_row). */
+    if (j >= rs->k) {
+        return;
+    }
     for (unsigned i = 0; i < rs->r; i++) {
-        uint8_t c = rs->C[i][j];
-        for (size_t b = 0; b < length; b++) {
-            repair[i][b] ^= gf_mul(c, source[b]);
-        }
+        gf_mul_add_row(repair[i], source, rs->C[i][j], length);
     }
 }
 
@@ -171,11 +172,7 @@ bool rs_decode(const rs_t *rs, const uint8_t *const symbol[], size_t length, uin
         }
         memset(dest, 0, length);
         for (unsigned t = 0; t < k; t++) {
-            uint8_t        c   = M[row][k + t];
-            const uint8_t *src = symbol[use[t]];
-            for (size_t b = 0; b < length; b++) {
-                dest[b] ^= gf_mul(c, src[b]);
-            }
+            gf_mul_add_row(dest, symbol[use[t]], M[row][k + t], length);   /* plaintext: constant time */
         }
     }
     return true;

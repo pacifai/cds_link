@@ -223,6 +223,47 @@ static void test_concurrent_across_wrap(void)
     run_stress(UINT32_MAX - STRESS_BYTES / 2);
 }
 
+
+/** Zero-length writes and takes are no-ops, and a take into an empty stream copies nothing. */
+static void test_zero_length(void)
+{
+    stream_t *s = new_stream();
+    uint8_t in[8] = {1, 2, 3, 4, 5, 6, 7, 8}, out[8] = {0};
+    CHECK_EQ(stream_write(s, in, 0), 0);
+    CHECK_EQ(stream_count(s), 0);
+    CHECK_EQ(stream_take(s, out, 0), 0);
+    CHECK_EQ(stream_write(s, in, sizeof in), sizeof in);
+    CHECK_EQ(stream_take(s, out, 0), 0);                  /* nothing taken, nothing lost */
+    CHECK_EQ(stream_count(s), sizeof in);
+    CHECK_EQ(stream_take(s, out, sizeof out), sizeof out);
+    CHECK(memcmp(in, out, sizeof in) == 0);
+    free(s);
+}
+
+/** Many small writes and takes of mismatched sizes keep every byte in order across many wraps. */
+static void test_mismatched_chunks_across_wraps(void)
+{
+    stream_t *s = new_stream();
+    set_counters(s, STREAM_BYTES - 7);                    /* wrap almost at once */
+    size_t written = 0, taken = 0, errors = 0;
+    const size_t total = 3 * STREAM_BYTES + 1000;         /* several wraps */
+    uint8_t chunk[1000], out[777];
+    while (taken < total) {
+        size_t want = 1 + (written * 7919u) % sizeof chunk;
+        if (want > total - written) want = total - written;
+        for (size_t i = 0; i < want; i++) chunk[i] = pattern_byte(written + i);
+        written += stream_write(s, chunk, want);          /* may store fewer when nearly full */
+        size_t n = stream_take(s, out, sizeof out);
+        for (size_t i = 0; i < n; i++) {
+            if (out[i] != pattern_byte(taken + i)) errors++;
+        }
+        taken += n;
+    }
+    CHECK_EQ(errors, 0);
+    CHECK_EQ(stream_count(s), 0);
+    free(s);
+}
+
 static const test_case_t tests[] = {
     TEST(test_init_empty),
     TEST(test_write_then_take),
@@ -230,6 +271,8 @@ static const test_case_t tests[] = {
     TEST(test_write_when_full),
     TEST(test_wrap),
     TEST(test_counter_wrap),
+    TEST(test_zero_length),
+    TEST(test_mismatched_chunks_across_wraps),
     TEST(test_concurrent),
     TEST(test_concurrent_across_wrap),
 };

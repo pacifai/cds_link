@@ -203,6 +203,27 @@ static inline bool ct_equal(const uint8_t *a, const uint8_t *b, size_t length)
 }
 
 /**
+ * Like ct_equal, but returns a mask for selecting by AND/OR: 0xFF if every
+ * byte is equal, 0x00 otherwise.  The mask is computed arithmetically from
+ * the accumulated difference, never from a bool, so the compiler has no
+ * comparison result to turn into a branch.
+ *
+ * @param a       first buffer
+ * @param b       second buffer
+ * @param length  bytes to compare
+ * @return 0xFF if equal, else 0x00
+ */
+static inline uint8_t ct_equal_mask(const uint8_t *a, const uint8_t *b, size_t length)
+{
+    uint32_t difference = 0;
+    for (size_t i = 0; i < length; i++) {
+        difference |= (uint32_t)(a[i] ^ b[i]);
+    }
+    /* difference is 0 ... 255: difference - 1 borrows into bit 8 only when it is 0. */
+    return (uint8_t)(0u - (((difference - 1u) >> 8) & 1u));
+}
+
+/**
  * Zeroes memory that held a secret.  A plain memset() before a buffer goes
  * out of scope is a "dead store" that the compiler may delete; writing
  * through a volatile pointer is a store it must keep.

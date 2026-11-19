@@ -31,7 +31,7 @@ typedef struct {
     uint8_t  symbols[M_MAX][PAYLOAD_BYTES_MAX];   /* rows 0..k-1 sources, k..m-1 repairs      */
     uint64_t block_id;
     unsigned sources_added;                       /* sources folded into the repairs so far   */
-    uint32_t key_rows;                            /* bit j: source row j is a key frame (sealed under the beacon key) */
+    uint32_t key_rows;                            /* bit j: source row j is a key frame (sealed under K0) */
 } tx_block_t;
 
 /**
@@ -95,7 +95,7 @@ typedef struct {
 typedef struct {
     rx_slot_t slots[WINDOW_BLOCKS];               /* block b is in slots[b % WINDOW_BLOCKS]   */
     uint8_t   delivered[K_MAX][PAYLOAD_BYTES_MAX];/* the last delivered block's sources, for the caller to read */
-    uint64_t  first_block;                        /* where this session was joined            */
+    uint64_t  first_block;                        /* where this run was joined                */
     uint64_t  next_block;                         /* the block to deliver next                */
     uint64_t  high_block;                         /* the highest block seen                   */
     uint32_t  later_packets;                      /* packets of later blocks since next_block last advanced */
@@ -105,7 +105,7 @@ typedef enum { RX_INSERTED, RX_LATE, RX_REPEATED } rx_insert_t;
 typedef enum { RX_NOTHING, RX_DELIVERED, RX_RECOVERED, RX_LOST, RX_PREJOIN } rx_drain_t;
 
 /**
- * Starts a window at the block a new session was first seen in.
+ * Starts a window at the block a new run was first seen in.
  *
  * @param window       the window
  * @param first_block  that block

@@ -1,7 +1,6 @@
 /*
- * sender_linux.c -- the Linux implementation of platform.h.
- *
- * Compiles to an empty file on any other platform.
+ * sender_linux.c -- the Linux implementation of platform.h (platform_random
+ * is in common.c).  Compiles to an empty file on any other platform.
  */
 
 #if defined(__linux__)
@@ -17,7 +16,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/mman.h>
-#include <sys/random.h>
 #include <sys/socket.h>
 #include <time.h>
 
@@ -132,17 +130,10 @@ int lock_memory(const void *region, size_t size, pthread_t thread)
     return mlockall(MCL_CURRENT) == 0 ? 0 : errno;
 }
 
-int platform_random(uint8_t *out, size_t length)
+int lock_region(const void *region, size_t size)
 {
-    /* getentropy() (glibc 2.25 and later) fills at most 256 bytes per call. */
-    while (length > 0) {
-        size_t piece = length > 256 ? 256 : length;
-        if (getentropy(out, piece) != 0) {
-            return errno;
-        }
-        out += piece;
-        length -= piece;
-    }
+    (void)region;                      /* mlockall(MCL_CURRENT) in lock_memory() covered it */
+    (void)size;
     return 0;
 }
 

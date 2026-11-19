@@ -9,45 +9,35 @@ Each direction is an independent one-way data diode: fixed-size packets at a
 constant rate (decoy packets when idle), every packet authenticated-encrypted,
 losses repaired by Reed-Solomon erasure coding -- never by acknowledgements.
 
-Two interchangeable key-exchange modes share everything else:
+The protocol is written up in secure_cds_C/PROTOCOL.md.  This copy
+(secure_cds_C/compare_py) is the reference the C port in
+secure_cds_C/fixed_rate_sender is checked against.
 
-  mode="classical"   per-generation X25519 ratchet; identity = static X25519.
-  mode="pq"          hybrid X25519 + ML-KEM-768 ratchet; identity = static
-                     X25519 (hybrid) + static ML-KEM-768.  Quantum-safe.
+Keys
+  Every sender run has a random run_id and a packet counter that never repeats
+  across restarts (persisted in --counter-file).  Time is counted in eras of
+  era_blocks blocks:  block = counter // m,  era = block // era_blocks.
 
-Key material travels IN-BAND, as fragments inside the error-corrected stream
-(the lattice keys are too big for a per-packet header).  A generation's key
-objects are repeated every few blocks until the generation is superseded, so
-loss only delays the ratchet.
+    static_ss = X25519(my identity secret, peer identity public)
+    root      = HKDF(salt = run_id, ikm = PSK || static_ss, "udp-link/v9 root")
+    K0        = HKDF(salt = zeros,  ikm = root, "udp-link/v9 packet key")     key rows, and data before a peer key is known
+    K_g       = HKDF(salt = ss_g,   ikm = root, "udp-link/v9 packet key")     data rows and repairs of era g
 
-Wire format v8.  This copy (secure_cds_C/compare_py) is the reference for the C
-port in secure_cds_C/fixed_rate_sender; it differs from secure_cds only in the
-wire format: a 32-byte header (three reserved zero bytes after the version), a
-generation mask from one ChaCha20 block under a per-session key, and an explicit
-dummy symbol type.  Key labels and the key schedule are unchanged.
-
-Key schedule (both modes)
-  session_root = HKDF(PSK || X25519(static_me, static_peer), salt = session_id)
-  packet_key   = HKDF(session_root, salt = S_g)      S_NONE = zeros (bootstrap)
-  mask_key     = HKDF(session_root, salt = none, info = "udp-link/v8 mask key")
-  gen mask     = ChaCha20(mask_key, block 0, nonce = 0^4 || counter)[0:4], XORed onto the header's generation
-  classical:   S_g = X25519(eph_me_g, eph_peer_g)
-  pq:          S_g = H(X25519 part || KEM secrets of generation g (both directions)
-                        || KEM secrets to the two STATIC identity keys)
-A quantum adversary breaks the X25519 parts only; in pq mode every packet key
-also needs lattice secrets, and every session needs the static lattice secrets,
-so neither confidentiality nor authentication falls.
+  Each direction has its own exchange, driven by its receiver: every era the
+  receiver publishes an ephemeral public key EK(j) on the channel it sends;
+  the sender encapsulates to the newest one it holds and announces CT(g+1)
+  during era g.  classical: X25519.  pq: X25519 + ML-KEM-768, hashed together.
+  The key frames ride in the first key_rows rows of every block, always under
+  K0, cycling through EK(g), CT(g), CT(g+1).
 
 Dependencies: numpy, cryptography; for mode="pq": pqcrypto (C) or kyber-py (pure Python).
-
-Running the two roles on separate machines: see the "Two machines" section at the end
-(`keygen` / `psk` / `run` subcommands, and make_peer() for embedding).
 """
 
 import argparse
 import collections
 import hashlib
 import heapq
+import hmac
 import os
 import queue
 import random
@@ -62,7 +52,6 @@ import numpy as np
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, PrivateFormat, NoEncryption
@@ -183,6 +172,15 @@ def x25519(sk_raw, pk_raw):
     return X25519PrivateKey.from_private_bytes(sk_raw).exchange(X25519PublicKey.from_public_bytes(pk_raw))
 
 
+def _x25519_or_none(sk_raw, pk_raw):
+    """X25519, or None for a low-order point (an all-zero result; the library raises on it)."""
+    try:
+        dh = x25519(sk_raw, pk_raw)
+    except ValueError:
+        return None
+    return None if hmac.compare_digest(dh, ZERO32) else dh
+
+
 class _KEM:
     """Uniform ML-KEM-768 wrapper: keygen()->(pk,sk)  encaps(pk)->(ct,ss)  decaps(sk,ct)->ss."""
     PK, SK, CT, SS = 1184, 2400, 1088, 32
@@ -195,6 +193,8 @@ class _KEM:
         except Exception:
             from kyber_py.ml_kem import ML_KEM_768 as K
             self.backend = "kyber-py (pure Python)"
+            print("secure_link: pqcrypto is not installed; using kyber-py, a pure-Python ML-KEM that is "
+                  "not constant-time (testing only)", file=sys.stderr)
             self._kg = lambda: K.keygen()
             self._enc = lambda pk: tuple(reversed(K.encaps(pk)))   # kyber-py returns (ss, ct)
             self._dec = lambda sk, ct: K.decaps(sk, ct)
@@ -222,248 +222,55 @@ def kem():
 
 
 ZERO32 = b"\x00" * 32
-GEN_NONE = 0xFFFFFFFF      # bootstrap: root key only
-GEN_BEACON = 0xFFFFFFFE    # key frames: root + static lattice secrets (pq) -- always derivable
-MAX_GEN = 0xFFFF0000            # real generation numbers stay below this; above are reserved markers
 ROLES = ("enclave", "external")
-
-
-# =============================================================================
-# Key exchange strategies
-# =============================================================================
-class ClassicalExchange:
-    """Per-generation X25519.  Identity: static X25519 (bound into the session root)."""
-    name = "classical"
-    needs_resp = False
-
-    @staticmethod
-    def generate_identity():
-        return x25519_keypair()
-
-    def __init__(self, role, static_sk, peer_static_pk):
-        self.role = role
-        self.static_ss = x25519(static_sk, peer_static_pk)
-        self.own, self.peer, self._S = {}, {}, {}
-
-    def reset_peer(self):
-        self.peer.clear()
-        self._S.clear()
-
-    def advert(self, gen):
-        if gen not in self.own:
-            self.own[gen] = x25519_keypair()
-        return self.own[gen][1]
-
-    def on_peer_advert(self, gen, data, peer_has_statics=False):
-        if len(data) != 32:
-            return None
-        self.peer.setdefault(gen, data)
-        return None
-
-    def on_peer_resp(self, gen, data):
-        pass
-
-    def established(self, gen):
-        return gen in self.own and gen in self.peer
-
-    def secret(self, gen):
-        s = self._S.get(gen)
-        if s is None:
-            s = self._S[gen] = x25519(self.own[gen][0], self.peer[gen])
-        return s
-
-    def beacon_secret(self):
-        return None                                  # classical: key frames ride under the root key
-
-    def prune(self, floor):
-        for d in (self.own, self.peer, self._S):
-            for g in [g for g in d if g < floor]:
-                del d[g]
-
-    def snapshot(self):
-        return {"own": dict(self.own), "peer": dict(self.peer), "S": dict(self._S)}
-
-
-class PQHybridExchange:
-    """Hybrid X25519 + ML-KEM-768 per generation.  Identity: static X25519 (hybrid,
-    in the session root) + static ML-KEM-768 (encapsulated once per session, both
-    directions, mixed into every generation secret)."""
-    name = "pq"
-    needs_resp = True
-
-    @staticmethod
-    def generate_identity():
-        xs, xp = x25519_keypair()
-        kp, ks = kem().keygen()
-        return xs + ks, xp + kp                       # sk = x(32)||kem_sk ; pk = x(32)||kem_pk(1184)
-
-    def __init__(self, role, static_sk, peer_static_pk):
-        self.stale_resps = 0                         # responses ignored because they answered another advert
-        self.role = role
-        self.static_ss = x25519(static_sk[:32], peer_static_pk[:32])
-        self._static_kem_sk = static_sk[32:]
-        self._peer_static_kem_pk = peer_static_pk[32:]
-        self.own, self.peer_adv = {}, {}
-        self.kss_mine, self.kss_peer, self._resp, self._S = {}, {}, {}, {}
-        self.sss_mine = self.sss_peer = None         # static KEM secrets (this peer session)
-        self._ct_static_mine = None
-
-    def reset_peer(self):
-        self.peer_adv.clear(); self.kss_mine.clear(); self.kss_peer.clear()
-        self._resp.clear(); self._S.clear()
-        self.sss_mine = self.sss_peer = None
-        self._ct_static_mine = None
-
-    def advert(self, gen):
-        if gen not in self.own:
-            xs, xp = x25519_keypair()
-            kp, ks = kem().keygen()
-            self.own[gen] = (xs, xp, ks, kp)
-        o = self.own[gen]
-        return o[1] + o[3]                           # 32 + 1184 bytes
-
-    BIND = 8                                         # bytes of advert fingerprint at the start of every response
-
-    @staticmethod
-    def _bind(advert, core):
-        """Fingerprint of (the advert a response answers, the response's own content).
-
-        A peer can receive a response that was not meant for it: one its partner wrote for a
-        PREVIOUS instance of this peer (a restart), still in the partner's send pipeline or delayed
-        in the network.  Its ciphertexts were made for that instance's keys, so decrypting them
-        yields a different secret; and because the first response for a generation (and the first
-        static ciphertext of a session) is kept, accepting it breaks that generation's keys, or,
-        through the static secret, every generation of the session.  Fragments of such a stale
-        response can also mix, in reassembly, with fragments of the real one.  The receiver
-        recomputes the fingerprint from its OWN advert and what it reassembled, so either case is
-        detected and the object ignored."""
-        return hashlib.sha256(b"udp-link/v7 response bind" + advert + core).digest()[:PQHybridExchange.BIND]
-
-    def on_peer_advert(self, gen, data, peer_has_statics=False):
-        if len(data) != 32 + _KEM.PK:
-            return None
-        if gen in self._resp:
-            return self._resp[gen]                   # idempotent: resend the same response
-        self.peer_adv[gen] = (data[:32], data[32:])
-        ct, ss = kem().encaps(data[32:])
-        self.kss_mine[gen] = ss
-        if self._ct_static_mine is None:             # once per peer session
-            self._ct_static_mine, self.sss_mine = kem().encaps(self._peer_static_kem_pk)
-        include_static = not peer_has_statics        # until the peer proves it holds our static secret
-        core = bytes([1 if include_static else 0]) + ct + (self._ct_static_mine if include_static else b"")
-        resp = core[:1] + self._bind(data, core) + core[1:]
-        self._resp[gen] = resp
-        return resp
-
-    def on_peer_resp(self, gen, data):
-        """Returns False if the response was ignored (not for our advert, or reassembled from
-        fragments of different responses), so the caller can discard it and await a clean copy."""
-        b = self.BIND
-        if gen not in self.own or len(data) < 1 + b + _KEM.CT:
-            return None
-        o = self.own[gen]
-        if data[1:1 + b] != self._bind(o[1] + o[3], data[:1] + data[1 + b:]):
-            self.stale_resps += 1
-            return False
-        ct = data[1 + b:1 + b + _KEM.CT]
-        if gen not in self.kss_peer:
-            self.kss_peer[gen] = kem().decaps(o[2], ct)
-        if data[0] == 1 and self.sss_peer is None and len(data) >= 1 + b + 2 * _KEM.CT:
-            self.sss_peer = kem().decaps(self._static_kem_sk, data[1 + b + _KEM.CT:1 + b + 2 * _KEM.CT])
-        return True
-
-    def established(self, gen):
-        return (gen in self.own and gen in self.peer_adv and gen in self.kss_mine
-                and gen in self.kss_peer and self.sss_mine is not None and self.sss_peer is not None)
-
-    def secret(self, gen):
-        s = self._S.get(gen)
-        if s is None:
-            dh = x25519(self.own[gen][0], self.peer_adv[gen][0])
-            mine, peer = self.kss_mine[gen], self.kss_peer[gen]
-            smine, speer = self.sss_mine, self.sss_peer
-            if self.role == "enclave":   # canonical order: (by enclave, by external)
-                by_e, by_x, s_e, s_x = mine, peer, smine, speer
-            else:
-                by_e, by_x, s_e, s_x = peer, mine, speer, smine
-            s = self._S[gen] = hashlib.sha256(b"udp-link/pq-gen" + dh + by_e + by_x + s_e + s_x).digest()
-        return s
-
-    def beacon_secret(self):
-        """Stable per-session secret from the two static lattice encapsulations: key frames
-        sealed under it are quantum-authenticated and readable regardless of generation."""
-        if self.sss_mine is None or self.sss_peer is None:
-            return None
-        s_e, s_x = (self.sss_mine, self.sss_peer) if self.role == "enclave" else (self.sss_peer, self.sss_mine)
-        return hashlib.sha256(b"udp-link/pq-beacon" + s_e + s_x).digest()
-
-    def prune(self, floor):
-        for d in (self.own, self.peer_adv, self.kss_mine, self.kss_peer, self._resp, self._S):
-            for g in [g for g in d if g < floor]:
-                del d[g]
-
-    def snapshot(self):
-        return {"own": dict(self.own), "peer_adv": dict(self.peer_adv), "kss_mine": dict(self.kss_mine),
-                "kss_peer": dict(self.kss_peer), "S": dict(self._S), "sss": (self.sss_mine, self.sss_peer)}
-
-
-EXCHANGES = {"classical": ClassicalExchange, "pq": PQHybridExchange}
+MODES = ("classical", "pq")
+EXCHANGES = MODES          # the mode names, for command-line choices
 
 
 # =============================================================================
 # Wire format
 #   packet  = HEADER(32) || CIPHERTEXT(payload) || TAG(16)        (fixed size)
-#   HEADER  = version(1) = 8 || reserved(3) = 0 || session_id(16) || counter(8 BE) || masked_gen(4 BE)
-#   source symbol (plaintext) = len(2) || type(1) || body        type 0 = app, 1 = key frame, 2 = dummy (body empty)
-#   key frame body = kind(1) || gen(4) || idx(1) || total(1) || fragment
+#   HEADER  = version(1) = 9 || reserved(3) = 0 || run_id(16) || counter(8 BE) || reserved(4) = 0
+#   source symbol (plaintext) = len(2) || type(1) || body        type 0 = app, 1 = key frame, 2 = dummy
+#   key frame body = kind(1) || num(8) || idx(1) || total(1) || fragment      kind 1 = EK (num = j), 2 = CT (num = era)
 # =============================================================================
-VERSION = 8          # 8: 32-byte header with reserved bytes, ChaCha20 generation mask, explicit dummy symbol type
-HDR = struct.Struct(">B3x16sQI")   # the 3 pad bytes are written as zeros and skipped on unpack
+VERSION = 9
+HDR = struct.Struct(">B3x16sQ4x")   # the pad bytes are written as zeros and skipped on unpack
 TAG = 16
 NONCE_PREFIX = b"\x00\x00\x00\x00"
 SYM = struct.Struct(">HB")
-KF = struct.Struct(">BIBB")
+KF = struct.Struct(">BQBB")        # kind, num (an era or key number, 64-bit like the counter), idx, total
 T_APP, T_KEY, T_DUMMY = 0, 1, 2
-K_ADVERT, K_RESP = 1, 2
+K_EK, K_CT = 1, 2
+MAX_FRAGMENTS = 64        # fragments per key object the reassembler accepts
+MAX_REASSEMBLY = 16       # key objects in reassembly at once
 
 
 def _nonce(counter):
     return NONCE_PREFIX + counter.to_bytes(8, "big")
 
 
-def derive_root(psk, session_id, static_ss):
-    return HKDF(algorithm=hashes.SHA256(), length=32, salt=session_id,
-                info=b"udp-link/v6 session root").derive(psk + static_ss)
+def derive_root(psk, run_id, static_ss):
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=run_id,
+                info=b"udp-link/v9 root").derive(psk + static_ss)
 
 
-def packet_key(session_root, S):
+def packet_key(root, S):
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=S,
-                info=b"udp-link/v6 packet key").derive(session_root)
+                info=b"udp-link/v9 packet key").derive(root)
 
 
-def _mask_key(session_root):
-    """Per-session key for the generation mask: one HKDF per session, not per packet.
-    Depends only on the session root (known to both peers from the first packet)."""
+def era_secret(ee, es, se, kem_ss=b""):
+    """The era secret (PROTOCOL.md 2).  ee = fresh x EK gives forward secrecy; es = fresh x the
+    receiver's identity means only the real receiver can open it; se = the sender's identity x EK means
+    only the real sender can make it.  kem_ss is the ML-KEM secret in quantum-safe mode."""
+    return hashlib.sha256(b"udp-link/v9 era secret" + ee + es + se + kem_ss).digest()
+
+
+def psk_from_shares(share_a, share_b):
+    """The PSK from its two shares, kept in two places so that one leak does not give it away."""
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
-                info=b"udp-link/v8 mask key").derive(session_root)
-
-
-def _gen_mask(mask_key, counter):
-    """4-byte keystream masking the generation field in the clear header, so an
-    observer cannot see which packets carry keys or which generation is in use:
-    the first 4 bytes of ChaCha20(mask_key, block counter 0, nonce = _nonce(counter)).
-    The receiver can unmask before it knows the generation."""
-    enc = Cipher(algorithms.ChaCha20(mask_key, NONCE_PREFIX + _nonce(counter)), mode=None).encryptor()
-    return enc.update(b"\x00" * 4)
-
-
-def _mask_gen(mask_key, counter, used_gen):
-    m = int.from_bytes(_gen_mask(mask_key, counter), "big")
-    return (used_gen ^ m) & 0xFFFFFFFF
-
-
-def _unmask_gen(mask_key, counter, wire_gen):
-    return _mask_gen(mask_key, counter, wire_gen)      # XOR is its own inverse
+                info=b"udp-link/v9 psk").derive(share_a + share_b)
 
 
 def make_symbol(body, typ, payload):
@@ -471,8 +278,73 @@ def make_symbol(body, typ, payload):
 
 
 def parse_symbol(sym):
+    """(type, body); type None for a symbol whose length field runs past its end."""
     n, typ = SYM.unpack(sym[:3])
+    if n > len(sym) - 3:
+        return None, b""
     return typ, sym[3:3 + n]
+
+
+# =============================================================================
+# The per-direction key exchange: the receiver publishes EK, the sender encapsulates to it
+# =============================================================================
+class Exchange:
+    """classical: EK = X25519 public key (32); CT = a fresh X25519 public key (32);
+                  ss = H(label || ee || es || se), the three X25519 terms of era_secret.
+       pq:        EK = X25519 public key || ML-KEM-768 ek (32 + 1184);
+                  CT = fresh X25519 public key || ML-KEM ciphertext (32 + 1088);
+                  ss = H(label || ee || es || se || ML-KEM shared secret).
+       encaps and decaps take this end's identity secret and the peer's identity public key.
+       A decapsulation key is a tuple the receiver keeps; nothing here keeps state."""
+
+    def __init__(self, mode):
+        if mode not in MODES:
+            raise ValueError("mode must be 'classical' or 'pq'")
+        self.mode = mode
+        self.EK = 32 + (_KEM.PK if mode == "pq" else 0)
+        self.CT = 32 + (_KEM.CT if mode == "pq" else 0)
+
+    @staticmethod
+    def generate_identity():
+        """Identity keys are X25519 in both modes (the quantum property comes from the era secrets)."""
+        return x25519_keypair()
+
+    def keygen(self):
+        xs, xp = x25519_keypair()
+        if self.mode == "classical":
+            return xp, (xs,)
+        kp, ks = kem().keygen()
+        return xp + kp, (xs, ks)
+
+    def encaps(self, ek, own_sk, peer_pk):
+        """(CT, ss) for the peer's EK, as the sender with identity secret own_sk to the receiver
+        with identity public key peer_pk; None if EK is malformed or a low-order point."""
+        if len(ek) != self.EK:
+            return None
+        fs, fp = x25519_keypair()
+        ee = _x25519_or_none(fs, ek[:32])
+        es = _x25519_or_none(fs, peer_pk)
+        se = _x25519_or_none(own_sk, ek[:32])
+        if ee is None or es is None or se is None:
+            return None
+        if self.mode == "classical":
+            return fp, era_secret(ee, es, se)
+        kct, kss = kem().encaps(ek[32:])
+        return fp + kct, era_secret(ee, es, se, kss)
+
+    def decaps(self, dk, ct, own_sk, peer_pk):
+        """ss for a CT made for our dk, as the receiver with identity secret own_sk from the sender
+        with identity public key peer_pk; None if CT is malformed or a low-order point."""
+        if len(ct) != self.CT:
+            return None
+        ee = _x25519_or_none(dk[0], ct[:32])
+        es = _x25519_or_none(own_sk, ct[:32])
+        se = _x25519_or_none(dk[0], peer_pk)
+        if ee is None or es is None or se is None:
+            return None
+        if self.mode == "classical":
+            return era_secret(ee, es, se)
+        return era_secret(ee, es, se, kem().decaps(dk[1], ct[32:]))
 
 
 # =============================================================================
@@ -485,19 +357,19 @@ class ProtocolConfig:
     r: int = 6
     interval: float = 0.0005
     reorder_window: int = 8
-    era_blocks: int = 90          # generation length in blocks
-    keep_generations: int = 4
-    key_repeat_blocks: int = 6    # re-send current key objects every N blocks
-    key_switch_blocks: int = 12   # use a generation only this long after announcing it
+    era_blocks: int = 90               # era length in blocks: keys change this often
+    key_rows_classical: int = 1        # rows of every block that carry key frames (classical mode)
+    key_rows_pq: int = 1               # the same in quantum-safe mode (larger key objects)
+    keep_dk: int = 3                   # own receive keys kept, in own eras
+    keep_eras: int = 4                 # peer era keys kept
     feed_buffer_chunks: int = 256
-    clock_tolerance: float = 1e-4
-    future_margin_s: float = 0.25
-    key_share: float = 0.5             # at most this fraction of a block's source symbols may carry key material while data is waiting
+    clock_tolerance: float = 1e-4      # the delay baseline (phi_min) may creep up this many s/s: two clocks drift
     socket_buffer_s: float = 1.0       # kernel socket buffers sized to hold this many seconds of traffic
     loss_timeout_blocks: float = 2.0   # give up on a block this many block-times after the stream moved past it or went silent
-    stall_generations: int = 3         # alarm if the peer's generation has not advanced for this many eras
+    stall_eras: int = 3                # alarm if no era key has arrived for this many eras
     delay_alarm_s: float = 0.0         # alarm if a packet's lag beyond the fastest path exceeds this (0 = off)
-    max_sessions: int = 1024
+    trial_interval_packets: int = 0    # unknown-run trials at most once per this many packets (0 = m)
+    rejoin_blocks: int = 1000          # a counter jump beyond this many blocks restarts the window
 
     @property
     def m(self):
@@ -515,30 +387,39 @@ class ProtocolConfig:
     def frag_per_symbol(self):
         return self.payload - 3 - KF.size
 
+    @property
+    def trial_interval(self):
+        return self.trial_interval_packets or self.m
+
+    def key_rows(self, mode):
+        return self.key_rows_pq if mode == "pq" else self.key_rows_classical
+
     def validate(self):
         if self.m > 256 or self.payload < 3 + KF.size + 16:
             raise ValueError("bad k/r or packet_size too small")
-        if self.era_blocks < 1 or self.keep_generations < 2 or self.key_repeat_blocks < 1:
-            raise ValueError("bad era/keep/repeat")
-        if not 0 < self.key_share <= 1:
-            raise ValueError("key_share must be in (0, 1]")
-        if self.key_switch_blocks > self.era_blocks:
-            # A new key is put into use key_switch_blocks after it is announced.  If that takes
-            # longer than a key period, generations are announced faster than they can come into
-            # use: the generation in use falls ever further behind the one being announced, and
-            # after a restart the two ends cannot reliably meet on a common generation.
-            raise ValueError(f"key_switch_blocks ({self.key_switch_blocks}) must not exceed era_blocks ({self.era_blocks})")
+        if self.era_blocks < 1:
+            raise ValueError("era_blocks must be at least 1")
+        if not (1 <= self.key_rows_classical < self.k and 1 <= self.key_rows_pq < self.k):
+            raise ValueError("key_rows must be between 1 and k - 1")
+        if self.keep_dk < 2 or self.keep_eras < 2:
+            raise ValueError("keep_dk and keep_eras must be at least 2")
+        for mode in MODES:                       # the reassembler takes at most MAX_FRAGMENTS per object
+            x = Exchange(mode)
+            if -(-max(x.EK, 8 + x.CT) // self.frag_per_symbol) > MAX_FRAGMENTS:
+                raise ValueError(f"packet_size too small: a {mode} key object would need more than "
+                                 f"{MAX_FRAGMENTS} fragments")
 
-    def describe(self, name=""):
+    def describe(self, name="", mode="classical"):
         wire = self.packet_size * 8 / self.interval
-        good = self.k * self.app_per_symbol * 8 / (self.m * self.interval)
+        good = (self.k - self.key_rows(mode)) * self.app_per_symbol * 8 / (self.m * self.interval)
         return (f"{name:9s} {self.packet_size}B pkts @ {1/self.interval:,.0f}/s  wire {wire/1e6:.2f} Mbit/s  "
-                f"goodput<={good/1e6:.2f} Mbit/s  k={self.k} r={self.r}  generation ~{self.era_blocks*self.m*self.interval:.2f}s")
+                f"goodput<={good/1e6:.2f} Mbit/s  k={self.k} r={self.r}  era ~{self.era_blocks*self.m*self.interval:.2f}s")
 
 
 def forward_config(**kw):
     """External -> Weight Enclave: high throughput."""
-    c = ProtocolConfig(packet_size=1024, k=16, r=6, interval=0.0005, era_blocks=90)
+    c = ProtocolConfig(packet_size=1024, k=16, r=6, interval=0.0005, era_blocks=90,
+                       key_rows_classical=1, key_rows_pq=1)
     for a, v in kw.items():
         setattr(c, a, v)
     return c
@@ -546,49 +427,90 @@ def forward_config(**kw):
 
 def backward_config(**kw):
     """Weight Enclave -> External: low throughput."""
-    c = ProtocolConfig(packet_size=256, k=8, r=4, interval=0.002, era_blocks=40)
+    c = ProtocolConfig(packet_size=256, k=8, r=4, interval=0.002, era_blocks=40,
+                       key_rows_classical=1, key_rows_pq=2)
     for a, v in kw.items():
         setattr(c, a, v)
     return c
 
 
 # =============================================================================
+# Persisted counters: one 8-byte big-endian value, written to a temporary name and renamed
+# =============================================================================
+COUNTER_RESERVE = 1 << 22       # counters claimed ahead per write: about 35 minutes at 2,000 packets a second
+
+
+def read_u64_file(path):
+    """The value in the file, or 0 if it does not exist.  Any other problem is an error."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return 0
+    if len(raw) != 8:
+        raise ValueError(f"{path}: expected 8 bytes, found {len(raw)}")
+    return int.from_bytes(raw, "big")
+
+
+def write_u64_file(path, value):
+    """Write to a temporary name, flush it, rename it into place, then flush the directory, so a
+    crash or power loss leaves the old value or the new one, never a rolled-back rename."""
+    tmp = f"{path}.tmp.{os.getpid()}"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(value.to_bytes(8, "big"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    dfd = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+# =============================================================================
 # Peer
 # =============================================================================
 class _RxSession:
-    __slots__ = ("blocks", "next_block", "high_block", "phi_min", "phi_time", "pending",
-                 "last_gen_time", "last_gen", "worst_delay", "last_arrival", "moved_on_at", "first_block")
+    """The receiver's view of the current peer run: the reorder window and its timers."""
+    __slots__ = ("blocks", "next_block", "high_block", "phi_min", "phi_time", "worst_delay",
+                 "last_arrival", "moved_on_at", "first_block")
 
-    def __init__(self, first_block):
-        self.blocks, self.next_block, self.high_block, self.phi_min = {}, max(0, first_block), first_block, None
+    def __init__(self, first_block, now):
+        self.blocks, self.next_block, self.high_block, self.phi_min = {}, first_block, first_block, None
         self.phi_time = None       # perf_counter when phi_min was last updated
-        self.last_arrival = None   # when the last authenticated packet of this session arrived
+        self.last_arrival = None   # when the last authenticated packet arrived
         self.moved_on_at = None    # when a packet from a LATER block first arrived while next_block was incomplete
-        self.first_block = first_block   # the block of the first packet seen (set when the session is created)
-        self.pending = {}         # generation -> packets parked until its key frames arrive
-        self.last_gen_time = None  # perf_counter when the peer's generation last advanced
-        self.last_gen = -1
-        self.worst_delay = 0.0     # largest arrival lag beyond the fastest path seen, this session
+        self.first_block = first_block
+        self.worst_delay = 0.0     # largest arrival lag beyond the fastest path seen
 
 
 class Peer:
     def __init__(self, role, psk, send_cfg, recv_cfg, on_data, static_sk, peer_static_pk,
-                 mode="classical", bind=("127.0.0.1", 0), dest=None, rcvbuf=None):
-        """bind = local (host, port) this peer receives on: ("0.0.0.0", <fixed port>) when the
-        other peer is on another machine.  dest = the other peer's (host, port); it must be
-        set (here or as .dest) before start().  rcvbuf = kernel receive buffer request in bytes;
-        None (default) sizes it to recv_cfg.socket_buffer_s seconds of traffic, at least 4 MiB.
-        The sizes the kernel actually granted are recorded in .socket_buffers."""
+                 mode="classical", bind=("127.0.0.1", 0), dest=None, rcvbuf=None,
+                 counter_file=None, high_water_file=None, insecure_k0_data=False, warnings=True):
+        """bind = local (host, port) this peer receives on; dest = the other peer's (host, port),
+        set here or as .dest before start().  rcvbuf = kernel receive buffer request in bytes.
+        counter_file persists the packet counter across restarts (PROTOCOL.md 5.1);
+        high_water_file persists the highest counter accepted from the peer.  Without them
+        the counter starts from the wall clock and no high-water mark is kept: a testing mode,
+        reported on standard error.  insecure_k0_data (testing only) lets data go out before an
+        era key exists, under K0, for a peer that has no partner.  warnings=False silences the
+        testing-mode warnings (for the in-process test links of make_link)."""
         if role not in ROLES:
             raise ValueError("role must be 'enclave' or 'external'")
         send_cfg.validate(); recv_cfg.validate()
         self.role, self.psk, self.mode = role, psk, mode
         self.scfg, self.rcfg, self.on_data = send_cfg, recv_cfg, on_data
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        # A constant 2000 pkt/s stream overruns the default ~200 KB kernel buffer in ~100 ms if the
-        # receive thread stalls, and the burst the kernel then drops silently is beyond what the
-        # error-correction coding can repair.  The kernel may cap the request (Linux:
-        # net.core.rmem_max / wmem_max), so the granted sizes are recorded.
         want_rx = int(rcvbuf) if rcvbuf is not None else \
             int(max(4 << 20, recv_cfg.socket_buffer_s * recv_cfg.packet_size / recv_cfg.interval))
         want_tx = int(max(1 << 20, send_cfg.socket_buffer_s * send_cfg.packet_size / send_cfg.interval))
@@ -603,38 +525,81 @@ class Peer:
         self.addr, self.dest = self.sock.getsockname(), dest
 
         self._static_sk, self._peer_static_pk = static_sk, peer_static_pk
-        self.kx = EXCHANGES[mode](role, static_sk, peer_static_pk)
-        self.session_id = os.urandom(16)
-        self.session_root = derive_root(psk, self.session_id, self.kx.static_ss)
-        self.mask_key = _mask_key(self.session_root)
+        self.exchange = Exchange(mode)
+        self.static_ss = _x25519_or_none(static_sk, peer_static_pk)
+        if self.static_ss is None:
+            raise ValueError("the peer's identity public key is a low-order point")
+        self.insecure_k0_data = insecure_k0_data
+        self.run_id = os.urandom(16)
+        self.root = derive_root(psk, self.run_id, self.static_ss)
+        self.K0 = packet_key(self.root, ZERO32)
+        self.key_rows, self.rkey_rows = send_cfg.key_rows(mode), recv_cfg.key_rows(mode)
         self.lock = threading.Lock()
         self.rs_tx, self.rs_rx = RSCode(send_cfg.k, send_cfg.m), RSCode(recv_cfg.k, recv_cfg.m)
 
+        for cfg, what in ((send_cfg, "send"), (recv_cfg, "receive")):
+            rows, cycle = cfg.era_blocks * cfg.key_rows(mode), self.carousel_fragments(cfg, mode)
+            if rows < 2 * cycle:
+                raise ValueError(f"{what} config: an era has {rows} key rows but two carousel passes need "
+                                 f"{2 * cycle}; raise era_blocks or key rows")
+
+        # ---- the counter (5.1); validated configuration first, so a bad one burns no reserve
+        self._counter_file, self._high_water_file = counter_file, high_water_file
+        for path, what in ((counter_file, "--counter-file / counter_file: the counter starts from the clock"),
+                           (high_water_file, "--high-water-file / high_water_file: no high-water mark is kept, "
+                                             "so an earlier run of the peer can be replayed after a restart")):
+            if path is None and warnings:
+                print(f"[{role}] WARNING: no {what} (testing only)", file=sys.stderr)
+        if insecure_k0_data and warnings:
+            print(f"[{role}] WARNING: insecure_k0_data: data is sent under K0 (testing only)", file=sys.stderr)
+        if counter_file is not None:
+            self._counter = read_u64_file(counter_file)
+            self._reserved_to = self._counter + COUNTER_RESERVE
+            write_u64_file(counter_file, self._reserved_to)
+        else:
+            self._counter, self._reserved_to = time.time_ns(), None
+        era_packets = send_cfg.m * send_cfg.era_blocks
+        self._counter = -(-self._counter // era_packets) * era_packets    # start at an era boundary: every era is whole
+        self.first_counter = self._counter
+
+        # ---- send side (the channel this peer sends on)
         self._inq = queue.Queue(maxsize=send_cfg.feed_buffer_chunks)
         self._buf = bytearray()
-        self._counter, self._blk, self._own_gen = 0, None, -1
-        # Generation numbering.  own generation = _gen_base + (block - _gen_anchor) // era_blocks.
-        # It normally advances on this sender's own schedule, but when the peer announces a HIGHER
-        # number this side adopts it (and re-anchors its schedule there), so both ends converge on
-        # one numbering however far apart they started and however their clocks or rates differ.
-        self._gen_base, self._gen_anchor = 0, 0
-        self._gen_target = -1          # highest generation the peer has announced in this peer session
-        self._objs, self._keyq, self._first_sent, self._frags = {}, collections.deque(), {}, collections.deque()
-        self._okey = {}
+        self._blk = None
+        self._era = None                    # era of the block being built
+        self._era_key = (None, self.K0)     # (era, key) the current era's data rows and repairs are under
+        self._next_key = None               # (era + 1, key) prepared at this era's start, or None
+        self._ct_cur = self._ct_next = None # CT(era), CT(era + 1): j(8) || CT, or None
+        self._carousel = collections.deque()
+        self._peer_ek = None                # (j, EK bytes, own era last heard): the newest key the peer published
         self._ready, self._cond = collections.deque(), threading.Condition()
-        self._out_used, self._in_used_max = None, -1
-        self._send_hook = None            # optional attacker on this peer's OUTGOING channel
-        self._peer_has_beacon = False     # peer proved it holds the static secrets
-        self._dh_budget_gen, self._dh_budget = -1, 0
+        self._send_hook = None              # optional attacker on this peer's OUTGOING channel
 
-        self._roots, self._mkeys, self._ikey, self._rx = {}, {}, {}, {}
-        self._peer_session, self._reasm = None, {}
+        # ---- receive side (the channel this peer receives on)
+        self._dks = {}                      # own era j -> decapsulation key, the last keep_dk eras
+        self._rx_keys = {}                  # peer era g -> K_g, the last keep_eras eras
+        self._peer_run = self._peer_root = self._peer_K0 = None
+        self._high = None                   # highest counter spent by the peer: accepted, or in a delivered block
+        self._high_persisted = None         # (era, value) last written to the high-water file
+        if high_water_file and os.path.exists(high_water_file):
+            self._high = self._high_persisted = read_u64_file(high_water_file)
+        self._seen = 0                      # packets of any kind received, for the trial budgets
+        self._last_trial = [-recv_cfg.trial_interval, -recv_cfg.trial_interval]   # key rows, data rows
+        self._sess = None
+        self._reasm = {}
+        # The stall alarm (PROTOCOL.md 5.6): checked on every received datagram and when idle,
+        # against the time an era key last arrived (or a run was adopted, or the peer started).
+        self._key_time = time.perf_counter()
+        self._alarm_time = None
+
         self.tx = {"sent": 0, "slips": 0, "max_late_s": 0.0, "key_bytes": 0, "key_symbols": 0, "app_bytes": 0,
-                   "gen_jumps": 0}
-        self.rx = {"accepted": 0, "rejected": 0, "rejected_future": 0, "not_ready": 0, "late": 0,
+                   "eras": 0, "eras_keyed": 0, "stale_peer_eks": 0, "errors": 0}
+        self.rx = {"accepted": 0, "rejected": 0, "not_ready": 0, "late": 0, "old_run": 0,
+                   "untried": 0, "runs": 0, "rejoin": 0,
                    "recovered_blocks": 0, "lost_blocks": 0, "lost_by_timeout": 0, "delivered_bytes": 0,
-                   "key_objects": 0, "max_used_gen": -1, "bootstrap_pkts": 0,
-                   "gen_stall_alarms": 0, "delay_alarms": 0, "worst_delay_s": 0.0, "prejoin_blocks": 0}
+                   "key_objects": 0, "eras_keyed": 0, "max_used_gen": -1, "bootstrap_pkts": 0,
+                   "gen_stall_alarms": 0, "delay_alarms": 0, "worst_delay_s": 0.0, "prejoin_blocks": 0,
+                   "k0_data_dropped": 0, "errors": 0}
         self.on_alarm = None     # optional callback(kind:str, detail:str)
 
     # ------------------------------------------------------------------ input
@@ -642,8 +607,7 @@ class Peer:
         self._inq.put(bytes(data))
 
     def pending_chunks(self):
-        """How many feed() chunks are still waiting to be put into packets.  feed() blocks when
-        the queue is full; a caller that would rather pace itself can check this first."""
+        """How many feed() chunks are still waiting to be put into packets."""
         return self._inq.qsize()
 
     def _take(self, n):
@@ -661,109 +625,100 @@ class Peer:
             del self._buf[:t]
         return bytes(out)
 
-    # ------------------------------------------------------------------ key objects (send side)
-    def _enqueue(self, kind, gen, data):
-        self._objs[(kind, gen)] = data
-        self._keyq.append((kind, gen, data))
+    # ------------------------------------------------------------------ send side: eras and key frames
+    @staticmethod
+    def carousel_fragments(cfg, mode):
+        """Fragments in one carousel cycle on `cfg`: EK(g), CT(g), CT(g+1) (PROTOCOL.md 3.3)."""
+        x = Exchange(mode)
+        frag = lambda n: -(-n // cfg.frag_per_symbol)
+        return frag(x.EK) + 2 * frag(8 + x.CT)
 
-    def _fragment(self, kind, gen, data, block_id):
+    def _fragments(self, kind, num, data):
         fps = self.scfg.frag_per_symbol
         parts = [data[i:i + fps] for i in range(0, len(data), fps)] or [b""]
-        self._first_sent.setdefault((kind, gen), block_id)
-        for i, part in enumerate(parts):
-            self._frags.append(KF.pack(kind, gen, i, len(parts)) + part)
+        return [KF.pack(kind, num, i, len(parts)) + part for i, part in enumerate(parts)]
 
-    def _next_symbol(self, block_id, key_allowed=True):
-        cfg = self.scfg
-        if key_allowed:
-            if not self._frags and self._keyq:
-                kind, gen, data = self._keyq.popleft()
-                self._fragment(kind, gen, data, block_id)
-            if self._frags:
-                body = self._frags.popleft()
-                self.tx["key_bytes"] += len(body); self.tx["key_symbols"] += 1
-                return make_symbol(body, T_KEY, cfg.payload), True
-        app = self._take(cfg.app_per_symbol)
-        self.tx["app_bytes"] += len(app)
-        if not app:
-            return make_symbol(b"", T_DUMMY, cfg.payload), False   # decoy: nothing to send this symbol
-        return make_symbol(app, T_APP, cfg.payload), False
-
-    def _block_start(self, block_id):
+    def _era_start(self, era):
+        """The first block of an own era (PROTOCOL.md 4.1): a fresh key pair for the channel we
+        receive, an encapsulation for the channel we send, and the carousel for this era."""
         cfg = self.scfg
         with self.lock:
-            own_gen = self._gen_base + (block_id - self._gen_anchor) // cfg.era_blocks
-            if self._gen_target > own_gen:
-                # The peer is ahead: adopt its number and restart this side's key period here, so
-                # the two schedules do not both add generations (which would double the key traffic).
-                own_gen = self._gen_base = self._gen_target
-                self._gen_anchor = block_id
-                self.tx["gen_jumps"] += 1
-            if own_gen != self._own_gen:
-                self._own_gen = own_gen
-                self._enqueue(K_ADVERT, own_gen, self.kx.advert(own_gen))
-            elif block_id % cfg.key_repeat_blocks == 0:
-                queued = {(k_, g_) for k_, g_, _ in self._keyq}
-                for g in (own_gen - 1, own_gen):
-                    for kind in (K_ADVERT, K_RESP):
-                        if (kind, g) in self._objs and (kind, g) not in queued:
-                            self._keyq.append((kind, g, self._objs[(kind, g)]))
-            used = GEN_NONE
-            gate = K_RESP if self.kx.needs_resp else K_ADVERT
-            for g in range(own_gen, -1, -1):
-                fs = self._first_sent.get((gate, g))
-                if fs is not None and block_id - fs >= cfg.key_switch_blocks and self.kx.established(g):
-                    used = g
-                    break
-            S = self.kx.secret(used) if used != GEN_NONE else ZERO32
-            self._out_used = None if used == GEN_NONE else used
-            est = [g for g in (self._out_used, self._in_used_max if self._in_used_max >= 0 else None) if g is not None]
-            # Keep keep_generations below the oldest generation in use -- or, when none is in use
-            # (waiting for a peer, or just after it restarted), below the current one, so that
-            # keys do not pile up for as long as the wait lasts.
-            floor = (min(est) if est else own_gen) - cfg.keep_generations + 1
-            self.kx.prune(floor)
-            for key in [k_ for k_ in self._objs if k_[1] < floor]:
-                self._objs.pop(key, None); self._first_sent.pop(key, None)
-            bs = self.kx.beacon_secret() if self._peer_has_beacon else None
-        beacon = (GEN_NONE, ZERO32) if bs is None else (GEN_BEACON, bs)
-        keys = {}
-        for u, sec in ((used, S), beacon):
-            k_ = self._okey.get(u)
-            if k_ is None:
-                k_ = packet_key(self.session_root, sec)
-            keys[u] = k_
-        self._okey = keys
-        return (used, keys[used]), (beacon[0], keys[beacon[0]])
+            ek, dk = self.exchange.keygen()
+            self._dks[era] = dk
+            for j in [j for j in self._dks if j < era - cfg.keep_dk + 1]:
+                del self._dks[j]
+            self._era_key = self._next_key if self._next_key and self._next_key[0] == era else (era, self.K0)
+            self._ct_cur = self._ct_next if self._ct_next and self._ct_next[0] == era else None
+            self._next_key = self._ct_next = None
+            heard = self._peer_ek[2] if self._peer_ek is not None else None
+            if heard is not None and era - heard > cfg.keep_dk - 1:
+                # Not heard for keep_dk - 1 eras: the peer has likely wiped its key (the channel we
+                # receive is down).  Encapsulating to it would put data the peer cannot open under a
+                # key; K0 keeps the data back instead, and the next EK heard is taken whatever its j.
+                self._peer_ek = None
+                self.tx["stale_peer_eks"] += 1
+            if self._peer_ek is not None:
+                j, peer_ek, _ = self._peer_ek
+                res = self.exchange.encaps(peer_ek, self._static_sk, self._peer_static_pk)
+                if res is not None:
+                    ct, ss = res
+                    self._next_key = (era + 1, packet_key(self.root, ss))
+                    self._ct_next = (era + 1, j.to_bytes(8, "big") + ct)
+                    self.tx["eras_keyed"] += 1
+            self._era = era
+            self.tx["eras"] += 1
+            frags = self._fragments(K_EK, era, ek)
+            if self._ct_cur:
+                frags += self._fragments(K_CT, self._ct_cur[0], self._ct_cur[1])
+            if self._ct_next:
+                frags += self._fragments(K_CT, self._ct_next[0], self._ct_next[1])
+            self._carousel = collections.deque(frags)
 
     def _next_packet(self):
         cfg = self.scfg
         block_id, idx = divmod(self._counter, cfg.m)
-        if idx == 0:
-            data_k, beacon_k = self._block_start(block_id)
+        if self._blk is None or idx == 0:
+            era = block_id // cfg.era_blocks
+            if era != self._era:
+                self._era_start(era)
             srcs, keyed = [], []
-            # Key material goes first, but while application data is waiting it may fill at most
-            # key_share of the block: otherwise large (quantum-safe) key objects with short key
-            # periods can occupy a small channel completely and starve the data indefinitely.
-            key_cap, n_key = max(1, int(cfg.k * cfg.key_share)), 0
-            for _ in range(cfg.k):
-                data_waiting = bool(self._buf) or not self._inq.empty()
-                sym, is_key = self._next_symbol(block_id, n_key < key_cap or not data_waiting)
-                n_key += is_key
-                srcs.append(sym); keyed.append(beacon_k if is_key else data_k)
+            for row in range(cfg.k):
+                if row < self.key_rows:
+                    body = self._carousel[0]; self._carousel.rotate(-1)
+                    self.tx["key_bytes"] += len(body); self.tx["key_symbols"] += 1
+                    srcs.append(make_symbol(body, T_KEY, cfg.payload)); keyed.append(self.K0)
+                else:
+                    # Data only under an era key (PROTOCOL.md 4.1): K0 rows carry decoys.
+                    keyed_era = self._era_key[1] != self.K0 or self.insecure_k0_data
+                    app = self._take(cfg.app_per_symbol) if keyed_era else b""
+                    self.tx["app_bytes"] += len(app)
+                    srcs.append(make_symbol(app, T_APP, cfg.payload) if app else make_symbol(b"", T_DUMMY, cfg.payload))
+                    keyed.append(self._era_key[1])
             syms = self.rs_tx.encode(srcs)
-            keyed += [data_k] * cfg.r                  # repair symbols under the data key
+            keyed += [self._era_key[1]] * cfg.r               # repairs under the era key
             self._blk = (syms, keyed)
         syms, keyed = self._blk
-        used, key = keyed[idx]
-        wire_gen = _mask_gen(self.mask_key, self._counter, used)
-        hdr = HDR.pack(VERSION, self.session_id, self._counter, wire_gen)
-        aad = hdr + used.to_bytes(4, "big")            # bind the TRUE generation, not the masked one
-        pkt = hdr + ChaCha20Poly1305(key).encrypt(_nonce(self._counter), syms[idx], aad)
+        hdr = HDR.pack(VERSION, self.run_id, self._counter)
+        pkt = hdr + ChaCha20Poly1305(keyed[idx]).encrypt(_nonce(self._counter), syms[idx], hdr)
         self._counter += 1
+        if self._reserved_to is not None and self._counter > self._reserved_to - COUNTER_RESERVE // 2:
+            self._reserved_to += COUNTER_RESERVE
+            write_u64_file(self._counter_file, self._reserved_to)
         return pkt
 
     # ------------------------------------------------------------------ threads
+    def _guarded(self, target, what, stop, *args):
+        """Runs a thread body; an exception stops the peer and raises an alarm instead of ending
+        the thread silently."""
+        try:
+            target(stop, *args)
+        except Exception as e:                           # noqa: BLE001 - reported, then the peer stops
+            (self.tx if what != "receive" else self.rx)["errors"] += 1
+            print(f"[{self.role}] ERROR in the {what} thread: {e!r}; stopping", file=sys.stderr)
+            if self.on_alarm:
+                self.on_alarm("error", f"{what} thread: {e!r}")
+            stop.set()
+
     def _producer(self, stop):
         cap = 2 * self.scfg.m
         while not stop.is_set():
@@ -821,134 +776,123 @@ class Peer:
     def start(self, stop, recv_hook=None, send_hook=None):
         if self.dest is None:
             raise RuntimeError("dest=(host, port) of the remote peer must be set before start()")
-        self._send_hook = send_hook        # tamper with THIS peer's outgoing channel (enclave->external, or external->enclave)
-        self._threads = [threading.Thread(target=t, args=a, daemon=True) for t, a in
-                         ((self._producer, (stop,)), (self._pacer, (stop,)), (self._recv_loop, (stop, recv_hook)))]
+        self._send_hook = send_hook        # tamper with THIS peer's outgoing channel
+        self._threads = [threading.Thread(target=self._guarded, args=(t, what, stop, *a), daemon=True)
+                         for t, what, a in ((self._producer, "producer", ()), (self._pacer, "pacer", ()),
+                                            (self._recv_loop, "receive", (recv_hook,)))]
         for t in self._threads:
             t.start()
 
     def join(self):
+        """Wait for the threads, then write the final high-water mark (PROTOCOL.md 5.1)."""
         for t in self._threads:
             t.join(2)
+        self._persist_high(force=True)
 
     def close(self):
-        """Release the UDP port (after the stop event is set and join() has returned), so another
-        Peer can bind it -- e.g. a test harness that restarts the link with different settings."""
+        """Release the UDP port (after the stop event is set and join() has returned)."""
         try:
             self.sock.close()
         except OSError:
             pass
 
     # ------------------------------------------------------------------ receive side
-    def _root_for(self, sid):
-        r = self._roots.get(sid)
-        if r is None:
-            if len(self._roots) >= self.rcfg.max_sessions:
-                old = next(iter(self._roots))
-                self._roots.pop(old); self._mkeys.pop(old, None)
-            r = self._roots[sid] = derive_root(self.psk, sid, self.kx.static_ss)
-            self._mkeys[sid] = _mask_key(r)
-        return r
+    def _adopt(self, run_id, root, K0, block_id, counter, now):
+        """A packet of a new run of the peer authenticated (PROTOCOL.md 5.3)."""
+        self._peer_run, self._peer_root, self._peer_K0 = run_id, root, K0
+        self._rx_keys.clear(); self._reasm.clear()
+        self._peer_ek = None          # its keys belong to the old run; take the new run's whatever their j
+        self._sess = _RxSession(block_id, now)
+        self._key_time, self._alarm_time = now, None   # a run was adopted: the stall clock restarts
+        self.rx["runs"] += 1
+        self._set_high(counter)
+        self._persist_high(force=True)
 
-    def _mask_key_for(self, sid):
-        self._root_for(sid)
-        return self._mkeys[sid]
+    def _set_high(self, counter):
+        if self._high is None or counter > self._high:
+            self._high = counter
 
-    def process(self, data, _reprocess=False):
+    def _persist_high(self, force=False):
+        """Write the high-water mark on adoption and then once per era (PROTOCOL.md 5.1)."""
+        if self._high_water_file and self._high is not None:
+            era = self._high // (self.rcfg.m * self.rcfg.era_blocks)
+            if (force and self._high != self._high_persisted) or self._high_persisted is None \
+                    or era != self._high_persisted // (self.rcfg.m * self.rcfg.era_blocks):
+                write_u64_file(self._high_water_file, self._high)
+                self._high_persisted = self._high
+
+    def process(self, data):
         cfg = self.rcfg
         now = time.perf_counter()
+        self._seen += 1
+        self._check_stall(now)                        # every datagram, whatever becomes of it (5.6)
         if len(data) != cfg.packet_size:
             self.rx["rejected"] += 1; return
         try:
-            version, sid, counter, wire_gen = HDR.unpack(data[:HDR.size])
+            version, run_id, counter = HDR.unpack(data[:HDR.size])
         except struct.error:
             self.rx["rejected"] += 1; return
-        if version != VERSION:
-            self.rx["rejected"] += 1; return
-        if data[1:4] != b"\x00\x00\x00":                    # reserved bytes, checked before any key work
-            self.rx["rejected"] += 1; return
-        used = _unmask_gen(self._mask_key_for(sid), counter, wire_gen)
+        if version != VERSION or data[1:4] != b"\x00\x00\x00" or data[28:32] != b"\x00\x00\x00\x00":
+            self.rx["rejected"] += 1; return              # reserved bytes: checked before any key work
         block_id, index = divmod(counter, cfg.m)
-        sess = self._rx.get(sid)
-        if sess is not None:
+        era = block_id // cfg.era_blocks
+        hdr = data[:HDR.size]
+
+        if run_id != self._peer_run:
+            # A new run of the peer, or a replay of an old one, or junk.  Order first, then budget.
+            if self._high is not None and counter <= self._high:
+                self.rx["old_run"] += 1; return
+            # Key rows are always under K0; so are the data rows of a run's first era.  Each kind has
+            # its own budget of one trial per trial_interval packets, so a lost key row cannot delay
+            # a new run's adoption, and a run already past its first era is adopted at its next key row.
+            kind = 0 if index < self.rkey_rows else 1
+            if self._seen - self._last_trial[kind] < cfg.trial_interval:
+                self.rx["untried"] += 1; return
+            self._last_trial[kind] = self._seen
+            root = derive_root(self.psk, run_id, self.static_ss)
+            K0 = packet_key(root, ZERO32)
+            try:
+                pt = ChaCha20Poly1305(K0).decrypt(_nonce(counter), data[HDR.size:], hdr)
+            except InvalidTag:
+                self.rx["rejected"] += 1; return
+            with self.lock:
+                self._adopt(run_id, root, K0, block_id, counter, now)
+            sess, key_is_era = self._sess, False
+        else:
+            sess = self._sess
             if block_id < sess.next_block:
                 self.rx["late"] += 1; return
-            if sess.phi_min is not None:
-                c_max = (now - sess.phi_min) / cfg.interval * (1 + cfg.clock_tolerance) + cfg.future_margin_s / cfg.interval
-                if counter > c_max:
-                    self.rx["rejected_future"] += 1; return
-        ckey = (sid, used)
-        key = self._ikey.get(ckey)
-        if key is None:
-            if used == GEN_NONE:
-                S = ZERO32
+            if index < self.rkey_rows:
+                key, key_is_era = self._peer_K0, False
             else:
-                with self.lock:
-                    same = sid == self._peer_session
-                    if used == GEN_BEACON:
-                        S = self.kx.beacon_secret() if same else None
-                    else:
-                        S = self.kx.secret(used) if (same and self.kx.established(used)) else None
-                    near = same and used != GEN_BEACON and used < MAX_GEN and (
-                        used <= self._in_used_max + 3 or abs(used - self._own_gen) <= 3)
-                if S is None:
-                    if near and sess is not None and not _reprocess:   # park until the key frame lands
-                        q = sess.pending.setdefault(used, collections.deque(maxlen=4 * cfg.m))
-                        q.append(data)
-                    else:
-                        self.rx["not_ready"] += 1
-                    return
-            key = packet_key(self._root_for(sid), S)
-        aad = data[:HDR.size] + used.to_bytes(4, "big")
-        try:
-            pt = ChaCha20Poly1305(key).decrypt(_nonce(counter), data[HDR.size:], aad)
-        except InvalidTag:
-            self.rx["rejected"] += 1; return
+                key = self._rx_keys.get(era)
+                key_is_era = key is not None
+                if key is None:
+                    key = self._peer_K0
+            try:
+                pt = ChaCha20Poly1305(key).decrypt(_nonce(counter), data[HDR.size:], hdr)
+            except InvalidTag:
+                if index >= self.rkey_rows and not key_is_era:
+                    self.rx["not_ready"] += 1             # an era we hold no key for
+                else:
+                    self.rx["rejected"] += 1
+                return
+            self._set_high(counter)
+            self._persist_high()
+            if block_id - sess.high_block > cfg.rejoin_blocks:
+                sess = self._sess = _RxSession(block_id, now)   # a reserve skip or a long outage: start over here
+                self.rx["rejoin"] += 1
+
         # ---- authenticated: commit ----
-        if len(self._ikey) > 4096:
-            self._ikey.clear()
-        self._ikey[ckey] = key
-        if sid != self._peer_session:
-            with self.lock:
-                self._peer_session = sid
-                self.kx.reset_peer()
-                self._reasm.clear()
-                for k_ in [k_ for k_ in self._objs if k_[0] == K_RESP]:
-                    self._objs.pop(k_, None); self._first_sent.pop(k_, None)
-                self._keyq = collections.deque(x for x in self._keyq if x[0] != K_RESP)
-                self._frags = collections.deque(f for f in self._frags if KF.unpack(f[:KF.size])[0] != K_RESP)
-                # This peer has heard none of our earlier announcements (it was not there, or it
-                # has restarted and forgotten them).  Forget when they were sent, so no generation
-                # is used for data until its announcement has gone out again in THIS peer session,
-                # and send the current ones now rather than at the next scheduled repeat.
-                self._first_sent.clear()
-                queued = {(k_, g_) for k_, g_, _ in self._keyq}
-                for g_ in (self._own_gen - 1, self._own_gen):
-                    if (K_ADVERT, g_) in self._objs and (K_ADVERT, g_) not in queued:
-                        self._keyq.append((K_ADVERT, g_, self._objs[(K_ADVERT, g_)]))
-                self._gen_target = -1                  # the old peer session's numbering no longer applies
-                self._in_used_max = -1
-                self._peer_has_beacon = False
-                self._ikey = {ckey: key}
-        if used != GEN_NONE:
-            with self.lock:
-                self._peer_has_beacon = True           # beacon or established gen => peer has the statics
-        if used == GEN_NONE:
-            self.rx["bootstrap_pkts"] += 1
-        elif used != GEN_BEACON:
-            with self.lock:
-                self._in_used_max = max(self._in_used_max, used)
-            self.rx["max_used_gen"] = max(self.rx["max_used_gen"], used)
-        if sess is None:
-            sess = self._rx[sid] = _RxSession(max(0, block_id - cfg.reorder_window))
-            sess.high_block = block_id
-            sess.first_block = block_id
-            sess.last_gen_time = now
-            # seed only from a real generation: the first packet is normally a bootstrap packet
-            # (GEN_NONE = 0xFFFFFFFF), and no real generation ever compares greater than that
-            sess.last_gen = used if used not in (GEN_NONE, GEN_BEACON) else -1
+        if index >= self.rkey_rows:
+            if key_is_era:
+                self.rx["max_used_gen"] = max(self.rx["max_used_gen"], era)
+            else:
+                self.rx["bootstrap_pkts"] += 1
         phi = now - counter * cfg.interval
-        if sess.phi_min is not None:
+        if sess.phi_min is None:
+            sess.phi_min = phi
+        else:
             lag = phi - sess.phi_min                   # how far behind the fastest path this packet arrived
             if lag > sess.worst_delay:
                 sess.worst_delay = lag
@@ -957,114 +901,108 @@ class Peer:
                 self.rx["delay_alarms"] += 1
                 if self.on_alarm:
                     self.on_alarm("delay", f"packet {lag*1e3:.1f} ms behind the fastest path")
-        if sess.phi_min is None:
-            sess.phi_min = phi
-        else:
-            # Two machines, two clocks.  A sender whose clock runs slightly slow looks like
-            # ever-growing delay; with phi_min pinned to the all-time fastest arrival, the loss
-            # timeout in _drain() would eventually fire on every block (25 ms of lag at 20 ppm
-            # takes ~20 min).  Let the baseline creep up by at most clock_tolerance s/s so steady
-            # drift is absorbed, while a genuinely faster arrival still pulls it down at once.
-            sess.phi_min = min(phi, sess.phi_min + cfg.clock_tolerance * (now - sess.phi_time))
+            # Two machines, two clocks: let the baseline creep up by at most clock_tolerance s/s so
+            # steady drift is absorbed, while a genuinely faster arrival still pulls it down at once.
+            crept = sess.phi_min + cfg.clock_tolerance * (now - sess.phi_time)
+            sess.phi_min = min(phi, crept)
         sess.phi_time = now
-        if used != GEN_NONE and used != GEN_BEACON and used > sess.last_gen:
-            sess.last_gen, sess.last_gen_time = used, now
         sess.blocks.setdefault(block_id, {})[index] = pt
         sess.high_block = max(sess.high_block, block_id)
         sess.last_arrival = now
         if block_id > sess.next_block and sess.moved_on_at is None:
-            sess.moved_on_at = now                     # the stream has moved past the awaited block
+            sess.moved_on_at = now
         self.rx["accepted"] += 1
-        newly = []
-        if index < cfg.k:                              # a source symbol: key frames act at once
+        if index < self.rkey_rows:                      # a key row: key frames act at once
             typ, body = parse_symbol(pt)
             if typ == T_KEY and len(body) >= KF.size:
-                newly = self._key_frame(body)
+                self._key_frame(body, now)
         self._drain(sess, now)
-        self._check_stall(sess, now)
-        for g in newly:                                # keys arrived: retry parked packets
-            for q in [sess.pending.pop(g, None)]:
-                for d in (q or ()):
-                    self.process(d, _reprocess=True)
 
-    def _emit(self, buf):
-        for s in self.rs_rx.decode(buf):
+    def _emit(self, buf, now, block_id):
+        """Deliver one block.  Application data counts only from data rows of an era held under an
+        era key: K0 rows can be read and forged with the PSK and an identity key, so a sender never
+        puts data there and a receiver never delivers it (PROTOCOL.md 4.2)."""
+        era_keyed = (block_id // self.rcfg.era_blocks) in self._rx_keys
+        for i, s in enumerate(self.rs_rx.decode(buf)):
             typ, body = parse_symbol(s)
-            if typ == T_APP:
+            if typ == T_APP and (i < self.rkey_rows or not era_keyed):
+                self.rx["k0_data_dropped"] += 1
+            elif typ == T_APP:
                 if body:
                     self.rx["delivered_bytes"] += len(body); self.on_data(body)
-            elif typ == T_KEY and len(body) >= KF.size:
-                self._key_frame(body)
-            # T_DUMMY (and anything unknown): a decoy, nothing to deliver
+            elif typ == T_KEY and i < self.rkey_rows and len(body) >= KF.size:
+                self._key_frame(body, now)     # a key row rebuilt by FEC: the one that arrived was fed already
+            # T_DUMMY (and anything unknown) is a decoy
         self.rx["recovered_blocks"] += 1
 
-    def _key_frame(self, body):
-        """Feed one key-frame fragment to the reassembler.  Returns the generations that
-        became established as a result (so parked packets can be retried)."""
-        kind, gen, idx, total = KF.unpack(body[:KF.size])
-        if gen >= MAX_GEN:
-            return []                                  # reserved range: never a real generation
-        entry = self._reasm.get((kind, gen))
+    def _key_frame(self, body, now):
+        """Feed one key-frame fragment to the reassembler; act on a completed object."""
+        kind, num, idx, total = KF.unpack(body[:KF.size])
+        if kind not in (K_EK, K_CT):
+            return
+        entry = self._reasm.get((kind, num))
         if entry is None:
-            if total == 0 or total > 64:
-                return []
-            entry = self._reasm[(kind, gen)] = {"total": total, "parts": {}, "done": False}
-        if entry["done"] or idx >= entry["total"]:
-            return []
-        entry["parts"][idx] = body[KF.size:]
+            if total == 0 or total > MAX_FRAGMENTS or idx >= total:
+                return
+            if len(self._reasm) >= MAX_REASSEMBLY:          # bounded: drop the oldest object in progress
+                del self._reasm[min(self._reasm, key=lambda k_: k_[1])]
+            entry = self._reasm[(kind, num)] = {"total": total, "parts": {}, "done": False}
+        if entry["done"] or total != entry["total"] or idx >= entry["total"]:
+            return
+        part = body[KF.size:]
+        if idx in entry["parts"]:
+            if entry["parts"][idx] != part:                # conflicting fragments: start this object over
+                del self._reasm[(kind, num)]
+            return
+        entry["parts"][idx] = part
         if len(entry["parts"]) < entry["total"]:
-            return []
+            return
         entry["done"] = True
         data = b"".join(entry["parts"][i] for i in range(entry["total"]))
         self.rx["key_objects"] += 1
-        newly = []
         with self.lock:
-            before = {g for g in self.kx.own if self.kx.established(g)}
-            if kind == K_ADVERT:
-                if gen > self._gen_target:
-                    self._gen_target = gen             # the sender adopts it at its next block
-                resp = self.kx.on_peer_advert(gen, data, self._peer_has_beacon)
-                if resp is not None and (K_RESP, gen) not in self._objs:
-                    self._enqueue(K_RESP, gen, resp)
-            elif kind == K_RESP:
-                if self.kx.on_peer_resp(gen, data) is not True:
-                    # Not used: stale, mixed from two responses, or for a generation we have no keys for
-                    # yet.  Forget it, so a later copy (responses are repeated) can complete and be used;
-                    # keeping the slot "complete" would make every later copy be ignored.
-                    self._reasm.pop((kind, gen), None)
-            newly = [g for g in self.kx.own if self.kx.established(g) and g not in before]
-            if self.kx.beacon_secret() is not None:
-                newly.append(GEN_BEACON)
-        for key in [k_ for k_ in self._reasm if k_[1] < gen - 3]:
+            if kind == K_EK and len(data) == self.exchange.EK:
+                if self._peer_ek is None or num > self._peer_ek[0]:
+                    self._peer_ek = (num, data, self._era)   # the sending side uses it at its next era start
+                elif num == self._peer_ek[0]:
+                    self._peer_ek = (num, self._peer_ek[1], self._era)   # a repeat: still current
+            elif kind == K_CT and len(data) > 8:
+                j = int.from_bytes(data[:8], "big")
+                dk = self._dks.get(j)
+                ss = self.exchange.decaps(dk, data[8:], self._static_sk, self._peer_static_pk) if dk is not None else None
+                if ss is not None and num not in self._rx_keys:
+                    self._rx_keys[num] = packet_key(self._peer_root, ss)
+                    for g in [g for g in self._rx_keys if g < num - self.rcfg.keep_eras + 1]:
+                        del self._rx_keys[g]
+                    self.rx["eras_keyed"] += 1
+                    self._key_time = now
+        for key in [k_ for k_ in self._reasm if k_[1] < num - 3]:
             del self._reasm[key]
-        return newly
 
-    def _drain(self, sess, now=None):
+    def _drain(self, sess, now=None, idle=False):
+        """Deliver what is complete, in order, and give up on what is lost.  `idle` is True when
+        called from tick() (the socket timed out): only then is silence evidence, because a
+        receiver that was merely starved of CPU sees its backlog as a burst, not as a gap."""
         cfg = self.rcfg
         now = now if now is not None else time.perf_counter()
         while True:
             nd = sess.next_block
             buf = sess.blocks.get(nd)
             if buf is not None and len(buf) >= cfg.k:
-                self._emit(buf); sess.blocks.pop(nd, None); self._advance(sess, nd + 1, now); continue
-            # Time-based loss.  A block is given up only on evidence from ARRIVALS, never from the
-            # sender's schedule: a sender that runs late is still delivering, and treating lateness as
-            # loss would discard packets that are on their way (and the key frames inside them).
+                self._emit(buf, now, nd); sess.blocks.pop(nd, None); self._advance(sess, nd + 1, now)
+                self._set_high((nd + 1) * cfg.m - 1)        # a delivered block spends all of its counters
+                continue
+            # A block is given up only on evidence from ARRIVALS, never from the sender's schedule:
             #   (a) the stream has moved on: a later block started arriving `grace` seconds ago, or
-            #   (b) the stream has gone silent for `grace` seconds, and this block is one we know exists.
-            # Rule (b) gives up only blocks at or below the highest block seen, so a paused or dead
-            # peer produces one loss report for its half-delivered block, not an unbounded run of
-            # reports for blocks it never sent; the stall alarm reports the silence itself.
+            #   (b) the socket is idle and nothing has arrived for `grace` seconds, and this block is
+            #       one we know exists.
             grace = cfg.loss_timeout_blocks * cfg.m * cfg.interval
             moved_on = sess.moved_on_at is not None and now - sess.moved_on_at >= grace
-            silent = (nd <= sess.high_block and sess.last_arrival is not None
+            silent = (idle and nd <= sess.high_block and sess.last_arrival is not None
                       and now - sess.last_arrival >= grace)
             overdue = moved_on or silent
             if sess.high_block - nd > cfg.reorder_window or overdue:
-                # Joining a stream that was already running: blocks before the first one we saw
-                # (kept open only so early reordered packets are not discarded), and that first
-                # block itself if we caught only its tail, were sent before we were listening.
-                # They are not losses on this link, so they are counted separately, with no alarm.
+                # Blocks before the first one we saw were sent before we were listening: not losses.
                 if sess.first_block > 0 and (nd < sess.first_block and not buf or nd == sess.first_block):
                     self.rx["prejoin_blocks"] += 1
                     sess.blocks.pop(nd, None); self._advance(sess, nd + 1, now); continue
@@ -1078,40 +1016,34 @@ class Peer:
 
     @staticmethod
     def _advance(sess, new_next, now):
-        """Move the delivery point forward.  If packets for blocks beyond the new point are
-        already buffered, the stream has demonstrably moved on, so the timer restarts now;
-        otherwise it waits for the next later-block arrival."""
         sess.next_block = new_next
         sess.moved_on_at = now if sess.high_block > new_next else None
 
-    def _check_stall(self, sess, now):
-        """Alarm when the peer's generation has not advanced for stall_generations eras,
-        while the session is still live. Uses the sender's own era length (recv side)."""
+    def _check_stall(self, now):
+        """Alarm when no era key has been derived for more than stall_eras of the peer's eras,
+        whatever has been arriving meanwhile: nothing (the peer is silent), data under K0, junk,
+        or an earlier run replayed or locked out by a rolled-back counter file (5.1)."""
         cfg = self.rcfg
-        if sess.last_gen_time is None:
-            return
-        era_s = cfg.era_blocks * cfg.m * cfg.interval
-        if now - sess.last_gen_time > cfg.stall_generations * era_s:
+        window = cfg.stall_eras * cfg.era_blocks * cfg.m * cfg.interval
+        since = self._key_time if self._alarm_time is None else max(self._key_time, self._alarm_time)
+        if now - since > window:                         # one alarm per stall window while the stall lasts
             self.rx["gen_stall_alarms"] += 1
-            sess.last_gen_time = now                     # re-arm; one alarm per stall interval
+            self._alarm_time = now
             if self.on_alarm:
-                what = "no generation established" if sess.last_gen < 0 else f"peer generation stuck at {sess.last_gen}"
-                self.on_alarm("stall", f"{what} for over {cfg.stall_generations} key periods")
+                what = "no run of the peer adopted" if self._sess is None else "no new era key"
+                self.on_alarm("stall", f"{what} for over {cfg.stall_eras} eras")
 
     def tick(self):
-        """Call periodically (e.g. every interval) so loss and stall alarms fire even when
-        no packets are arriving at all. Returns the current health view."""
+        """Call periodically so loss and stall alarms fire even when no packets arrive."""
         now = time.perf_counter()
-        for sess in list(self._rx.values()):
-            self._drain(sess, now)
-            self._check_stall(sess, now)
+        if self._sess is not None:
+            self._drain(self._sess, now, idle=True)
+        self._check_stall(now)
         return self.health()
 
     def gen_stalled(self):
-        now = time.perf_counter()
         era_s = self.rcfg.era_blocks * self.rcfg.m * self.rcfg.interval
-        return any(s.last_gen_time is not None and now - s.last_gen_time > self.rcfg.stall_generations * era_s
-                   for s in self._rx.values())
+        return time.perf_counter() - self._key_time > self.rcfg.stall_eras * era_s
 
     def health(self):
         return {"max_used_gen": self.rx["max_used_gen"], "gen_stalled": self.gen_stalled(),
@@ -1120,14 +1052,17 @@ class Peer:
                 "delay_alarms": self.rx["delay_alarms"]}
 
     def flush(self):
-        for sess in self._rx.values():
-            while True:
-                buf = sess.blocks.get(sess.next_block)
-                if buf is not None and len(buf) >= self.rcfg.k:
-                    self._emit(buf); sess.blocks.pop(sess.next_block, None)
-                    self._advance(sess, sess.next_block + 1, time.perf_counter())
-                else:
-                    break
+        sess = self._sess
+        if sess is None:
+            return
+        while True:
+            buf = sess.blocks.get(sess.next_block)
+            if buf is not None and len(buf) >= self.rcfg.k:
+                self._emit(buf, time.perf_counter(), sess.next_block); sess.blocks.pop(sess.next_block, None)
+                self._set_high((sess.next_block + 1) * self.rcfg.m - 1)   # a delivered block spends its counters
+                self._advance(sess, sess.next_block + 1, time.perf_counter())
+            else:
+                break
 
 
 def make_link(mode, fwd=None, bwd=None, psk=None, on_enclave_data=None, on_external_data=None):
@@ -1135,46 +1070,28 @@ def make_link(mode, fwd=None, bwd=None, psk=None, on_enclave_data=None, on_exter
     Forward = external.send (high) -> enclave.recv; backward = enclave.send (low) -> external.recv."""
     fwd, bwd = fwd or forward_config(), bwd or backward_config()
     psk = psk or os.urandom(32)
-    X = EXCHANGES[mode]
-    e_sk, e_pk = X.generate_identity()
-    x_sk, x_pk = X.generate_identity()
+    e_sk, e_pk = Exchange.generate_identity()
+    x_sk, x_pk = Exchange.generate_identity()
     enclave = Peer("enclave", psk, send_cfg=bwd, recv_cfg=fwd, on_data=on_enclave_data or (lambda b: None),
-                   static_sk=e_sk, peer_static_pk=x_pk, mode=mode)
+                   static_sk=e_sk, peer_static_pk=x_pk, mode=mode, warnings=False)
     external = Peer("external", psk, send_cfg=fwd, recv_cfg=bwd, on_data=on_external_data or (lambda b: None),
-                    static_sk=x_sk, peer_static_pk=e_pk, mode=mode)
+                    static_sk=x_sk, peer_static_pk=e_pk, mode=mode, warnings=False)
     enclave.dest, external.dest = external.addr, enclave.addr
     return enclave, external, psk
 
 
 # =============================================================================
 # Two machines  (run `python secure_link.py --help` for all flags)
-#
-#   No flags            -> self-test: both peers in one process over loopback (unchanged).
-#
-#   On the EXTERNAL box, waiting for the enclave:
-#     $ python secure_link.py --external <enclave-ip>:5000 --secret "<shared>" --listen 5001
-#   On the ENCLAVE box, initiating to the external:
-#     $ python secure_link.py --enclave  <external-ip>:5001 --secret "<shared>" --listen 5000
-#
-# Each side generates a labelled plaintext stream, logs every line it SENDS (TX) and every line
-# it RECEIVES (RX) to its terminal, so the two terminals can be diffed for correctness.  --attack
-# injects one threat model onto THIS side's outgoing channel (enclave->external on the enclave,
-# external->enclave on the external); see ATTACKS below.
-#
-# Key material: --secret derives the PSK and both static identities deterministically on both
-# machines, so nothing has to be copied but the passphrase.  This is a TESTING convenience -- a
-# passphrase is not a substitute for real keys.  For production, generate real identities and a
-# random PSK out of band and build the peer with make_peer() (keeping each secret key local).
 # =============================================================================
-def make_peer(role, psk, static_sk, peer_static_pk, mode, bind, dest, on_data, fwd=None, bwd=None):
-    """One end of the link.  Forward (external -> enclave) is the enclave's recv config and the
-    external's send config, backward the reverse -- so both machines must build fwd/bwd from the
-    same presets with the same overrides (packet_size, k, r, interval, era_blocks all go into the
-    wire format or the receiver's timing), or every packet is rejected."""
+def make_peer(role, psk, static_sk, peer_static_pk, mode, bind, dest, on_data, fwd=None, bwd=None,
+              counter_file=None, high_water_file=None):
+    """One end of the link.  Both machines must build fwd/bwd from the same presets with the same
+    overrides (packet_size, k, r, interval, era_blocks, key rows all go into the wire format or the
+    receiver's timing), or every packet is rejected."""
     fwd, bwd = fwd or forward_config(), bwd or backward_config()
     send_cfg, recv_cfg = (bwd, fwd) if role == "enclave" else (fwd, bwd)
     return Peer(role, psk, send_cfg, recv_cfg, on_data, static_sk, peer_static_pk,
-                mode=mode, bind=bind, dest=dest)
+                mode=mode, bind=bind, dest=dest, counter_file=counter_file, high_water_file=high_water_file)
 
 
 def write_hex(path, data, secret=False):
@@ -1188,14 +1105,75 @@ def read_hex(path):
         return bytes.fromhex(f.read().strip())
 
 
+# =============================================================================
+# Key files (PROTOCOL.md 2): what each end holds in production
+#   key file   (one per end, mode 0600)        share file (the second location)
+#     role <enclave|external>                    psk-share-b <64 hex>
+#     secret-key <64 hex>
+#     peer-public-key <64 hex>
+#     psk-share-a <64 hex>
+# psk = psk_from_shares(share_a, share_b).  Keep the share file somewhere else than the key file
+# (another disk, a token, a separately provisioned secret store): one leaked location gives no PSK.
+# =============================================================================
+def _read_fields(path):
+    fields = {}
+    with open(path) as f:
+        for line in f:
+            line = line.split("#", 1)[0].strip()
+            if line:
+                name, _, value = line.partition(" ")
+                fields[name] = value.strip()
+    return fields
+
+
+def _hex32(fields, name, path):
+    try:
+        value = bytes.fromhex(fields[name])
+    except KeyError:
+        raise ValueError(f"{path}: no '{name}' line") from None
+    except ValueError:
+        raise ValueError(f"{path}: '{name}' is not hex") from None
+    if len(value) != 32:
+        raise ValueError(f"{path}: '{name}' must be 32 bytes (64 hex digits)")
+    return value
+
+
+def load_keys(role, key_file, share_file):
+    """(psk, identity secret key, peer identity public key) from this end's two files."""
+    k, s = _read_fields(key_file), _read_fields(share_file)
+    if k.get("role") != role:
+        raise ValueError(f"{key_file}: made for role '{k.get('role')}', not '{role}'")
+    psk = psk_from_shares(_hex32(k, "psk-share-a", key_file), _hex32(s, "psk-share-b", share_file))
+    return psk, _hex32(k, "secret-key", key_file), _hex32(k, "peer-public-key", key_file)
+
+
+def generate_keys(directory):
+    """Writes enclave.key, external.key and psk-share-b.key into `directory` (which must not hold them
+    yet).  Install each .key file on its own end and psk-share-b.key on both, in a second location."""
+    os.makedirs(directory, exist_ok=True)
+    share_a, share_b = os.urandom(32), os.urandom(32)
+    keys = {r: x25519_keypair() for r in ROLES}
+    def write(name, text):
+        fd = os.open(os.path.join(directory, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+    for role in ROLES:
+        other = ROLES[1 - ROLES.index(role)]
+        write(f"{role}.key", f"# secure link key file for the {role}: keep secret (mode 0600)\n"
+                             f"role {role}\nsecret-key {keys[role][0].hex()}\n"
+                             f"peer-public-key {keys[other][1].hex()}\npsk-share-a {share_a.hex()}\n")
+    write("psk-share-b.key", "# second PSK share: install on both ends, apart from the .key file\n"
+                             f"psk-share-b {share_b.hex()}\n")
+
+
 def hostport(s):
     host, port = s.rsplit(":", 1)
     return host, int(port)
 
 
 def _selftest():
-    """Both peers in this process over loopback (the original demo)."""
-    for mode in ("classical", "pq"):
+    """Both peers in this process over loopback."""
+    for mode in MODES:
         if mode == "pq":
             try:
                 kem()
@@ -1203,20 +1181,20 @@ def _selftest():
                 print("[pq] skipped: no ML-KEM library is installed (pip install pqcrypto, or kyber-py)")
                 continue
         got_e, got_x = bytearray(), bytearray()
-        fwd, bwd = forward_config(era_blocks=12, key_switch_blocks=6), backward_config(era_blocks=6, key_switch_blocks=4)
+        fwd, bwd = forward_config(era_blocks=12), backward_config(era_blocks=20)
         enclave, external, _ = make_link(mode, fwd, bwd, on_enclave_data=got_e.extend, on_external_data=got_x.extend)
         stop = threading.Event()
         enclave.start(stop); external.start(stop)
         msg_fwd, msg_bwd = os.urandom(200_000), os.urandom(20_000)
         external.feed(msg_fwd); enclave.feed(msg_bwd)
         time.sleep(2.5); stop.set(); enclave.join(); external.join(); enclave.flush(); external.flush()
-        print(f"[{mode}] forward intact={bytes(got_e)==msg_fwd} gen={enclave.rx['max_used_gen']}  "
-              f"backward intact={bytes(got_x)==msg_bwd} gen={external.rx['max_used_gen']}  "
+        print(f"[{mode}] forward intact={bytes(got_e)==msg_fwd} eras keyed={enclave.rx['eras_keyed']}  "
+              f"backward intact={bytes(got_x)==msg_bwd} eras keyed={external.rx['eras_keyed']}  "
               f"key bytes fwd={external.tx['key_bytes']} bwd={enclave.tx['key_bytes']}")
 
 
 # =============================================================================
-# Deterministic key material from a shared passphrase (testing convenience; see note above)
+# Deterministic key material from a shared passphrase (testing convenience)
 # =============================================================================
 DEMO_SECRET = "secure-link demo passphrase -- CHANGE ME"
 
@@ -1229,30 +1207,17 @@ def derive_psk(secret):
     return _kdf(secret, b"psk")
 
 
-def derive_identity(secret, label, mode):
-    """Reproduce EXCHANGES[mode].generate_identity() deterministically from (secret, label), so both
-    machines compute the same (sk, pk) for each role without exchanging key files."""
+def derive_identity(secret, label, mode="classical"):
+    """The X25519 identity for a role, deterministically from (secret, label), so both machines
+    compute the same (sk, pk) without exchanging key files.  Identities are X25519 in both modes."""
     x_sk = _kdf(secret, b"id/x25519/" + label)
-    x_pk = X25519PublicKey.from_public_bytes(                      # round-trip to the public half
-        X25519PrivateKey.from_private_bytes(x_sk).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-    ).public_bytes(Encoding.Raw, PublicFormat.Raw)
-    if mode == "classical":
-        return x_sk, x_pk
-    try:
-        from kyber_py.ml_kem import ML_KEM_768 as K          # needs the pure-Python backend for seeded keygen
-    except Exception:
-        sys.exit("--secret with --mode pq needs kyber-py (pip install kyber-py); "
-                 "or use --mode classical, or build the peer with explicit key files via make_peer()")
-    ek, dk = K._keygen_internal(_kdf(secret, b"id/mlkem-d/" + label), _kdf(secret, b"id/mlkem-z/" + label))
-    return x_sk + bytes(dk), x_pk + bytes(ek)                 # sk = x||kem_sk ; pk = x||kem_pk
+    x_pk = X25519PrivateKey.from_private_bytes(x_sk).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    return x_sk, x_pk
 
 
 # =============================================================================
 # Threat models: attacks injected onto this peer's OUTGOING channel.
-# Each is applied to the post-encryption packet stream a wire attacker would see, so each exercises
-# a specific protection; with default rates the link still delivers every line (the protection
-# holds and the stats show the attack), and turning the rate up past the erasure budget is how you
-# watch it finally break.  A hook is callable(pkt, now)->iterable[bytes]; optional flush()->iterable.
+# A hook is callable(pkt, now)->iterable[bytes]; optional flush()->iterable.
 # =============================================================================
 class _Attack:
     name = "none"
@@ -1279,7 +1244,7 @@ class _Attack:
 
 
 class _Tamper(_Attack):
-    name = "tamper"      # flip a ciphertext/tag bit -> AEAD InvalidTag -> rejected (tests authentication)
+    name = "tamper"      # flip a ciphertext/tag bit -> AEAD InvalidTag -> rejected
 
     def _apply(self, pkt, now):
         if self.rng.random() < self.rate:
@@ -1293,7 +1258,7 @@ class _Tamper(_Attack):
 
 
 class _Drop(_Attack):
-    name = "drop"        # delete packets -> Reed-Solomon recovers up to r per block (tests erasure coding)
+    name = "drop"        # delete packets -> Reed-Solomon recovers up to r per block
 
     def _apply(self, pkt, now):
         if self.rng.random() < self.rate:
@@ -1303,7 +1268,7 @@ class _Drop(_Attack):
 
 
 class _Duplicate(_Attack):
-    name = "duplicate"   # resend the same packet -> same (block,index) slot overwrites; block emits once (tests dedup)
+    name = "duplicate"   # resend the same packet -> same (block,index) slot; block emits once
 
     def _apply(self, pkt, now):
         yield pkt
@@ -1313,19 +1278,19 @@ class _Duplicate(_Attack):
 
 
 class _Forge(_Attack):
-    name = "forge"       # inject well-formed garbage under the real session id -> AEAD/future-check rejects (tests forgery resistance)
+    name = "forge"       # inject well-formed garbage under the real run id -> AEAD rejects
 
     def _apply(self, pkt, now):
         yield pkt
         if self.rng.random() < self.rate:
             self.n_hit += 1
-            sid = pkt[4:4 + 16]
-            hdr = HDR.pack(VERSION, sid, self.rng.getrandbits(64), self.rng.getrandbits(32))
+            v, run_id, counter = HDR.unpack(pkt[:HDR.size])
+            hdr = HDR.pack(VERSION, run_id, counter + self.rng.randrange(1, 64))
             yield hdr + os.urandom(len(pkt) - HDR.size)
 
 
 class _Replay(_Attack):
-    name = "replay"      # re-send an earlier packet -> old counter is late/duplicate, never re-delivered (tests replay protection)
+    name = "replay"      # re-send an earlier packet -> old counter is late/duplicate, never re-delivered
 
     def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
@@ -1340,7 +1305,7 @@ class _Replay(_Attack):
 
 
 class _Reorder(_Attack):
-    name = "reorder"     # shuffle within a window -> reorder window + erasure absorb it (tests ordering resilience)
+    name = "reorder"     # shuffle within a window -> reorder window + erasure absorb it
 
     def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
@@ -1361,7 +1326,7 @@ class _Reorder(_Attack):
 
 
 class _Delay(_Attack):
-    name = "delay"       # hold a fraction of packets by ms (jitter) -> future margin + loss timeout tolerate it (tests the delay model)
+    name = "delay"       # hold a fraction of packets by ms (jitter) -> future margin + loss timeout tolerate it
 
     def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
@@ -1401,7 +1366,6 @@ def make_attack(name, cfg, rate=None, window=None, ms=None, seed=None):
 # Run one end of the link, generating and logging a labelled plaintext stream
 # =============================================================================
 def _line_logger(tag):
-    """Reassemble the newline-framed peer stream and log each complete line as RX <line>."""
     buf = bytearray()
 
     def on_data(b):
@@ -1416,15 +1380,13 @@ def _line_logger(tag):
 
 
 def _sender(stop, peer, role, rate):
-    """Feed one labelled, numbered line every 1/rate s and log it as TX; wait until we've heard an
-    authenticated packet from the peer first, so startup decoys/bootstrap don't look like loss."""
     while not stop.is_set() and peer.rx["accepted"] == 0:
         if stop.wait(0.05):
             return
     n, period, nxt = 0, 1.0 / rate, time.perf_counter()
     while not stop.is_set():
         content = f"{role}#{n:06d} {os.urandom(4).hex()}"
-        print(f"[{role}] TX  {content}", flush=True)          # same text the peer will log as RX
+        print(f"[{role}] TX  {content}", flush=True)
         peer.feed((content + "\n").encode())
         n += 1; nxt += period
         d = nxt - time.perf_counter()
@@ -1433,19 +1395,24 @@ def _sender(stop, peer, role, rate):
 
 
 def _run(role, address, a):
-    secret = a.secret or DEMO_SECRET
-    if a.secret is None:
-        print(f"[{role}] WARNING: no --secret given; using the built-in demo passphrase. Keys are PUBLIC -- "
-              f"this authenticates nothing against anyone who has this file. Testing only.", file=sys.stderr)
-    psk = derive_psk(secret)
-    e_sk, e_pk = derive_identity(secret, b"enclave", a.mode)
-    x_sk, x_pk = derive_identity(secret, b"external", a.mode)
-    static_sk, peer_pk = (e_sk, x_pk) if role == "enclave" else (x_sk, e_pk)
+    if a.key_file is not None:
+        if a.psk_share_file is None:
+            raise SystemExit("--key-file needs --psk-share-file (the PSK's second share)")
+        psk, static_sk, peer_pk = load_keys(role, a.key_file, a.psk_share_file)
+    else:
+        secret = a.secret or DEMO_SECRET
+        print(f"[{role}] WARNING: keys derived from {'--secret' if a.secret else 'the built-in demo passphrase'}: "
+              f"one passphrase gives the PSK and both identity keys, can be guessed offline from one recorded "
+              f"packet, and is visible in ps.  Testing only; use --key-file and --psk-share-file.", file=sys.stderr)
+        psk = derive_psk(secret)
+        e_sk, e_pk = derive_identity(secret, b"enclave", a.mode)
+        x_sk, x_pk = derive_identity(secret, b"external", a.mode)
+        static_sk, peer_pk = (e_sk, x_pk) if role == "enclave" else (x_sk, e_pk)
 
-    peer_host, peer_port = hostport(address)                  # the OTHER side
+    peer_host, peer_port = hostport(address)
     bind = (a.bind, a.listen if a.listen is not None else peer_port)
     peer = make_peer(role, psk, static_sk, peer_pk, a.mode, bind=bind, dest=(peer_host, peer_port),
-                     on_data=_line_logger(role))
+                     on_data=_line_logger(role), counter_file=a.counter_file, high_water_file=a.high_water_file)
     peer.on_alarm = lambda kind, detail: print(f"[{role}] ALARM {kind}: {detail}", file=sys.stderr)
     attack = make_attack(a.attack, peer.scfg, rate=a.attack_rate, window=a.attack_window, ms=a.attack_ms)
 
@@ -1480,8 +1447,13 @@ def _cli(argv):
                       help="run as the enclave and initiate the link to the external at host:port")
     role.add_argument("--external", metavar="ENCLAVE_ADDR",
                       help="run as the external and wait for the enclave at host:port")
-    ap.add_argument("--mode", choices=EXCHANGES, default="classical", help="key-exchange mode (default: classical)")
-    ap.add_argument("--secret", help="shared passphrase both sides derive keys from (default: built-in demo passphrase)")
+    ap.add_argument("--mode", choices=MODES, default="classical", help="key-exchange mode (default: classical)")
+    ap.add_argument("--key-file", help="this end's key file (see --keygen); production keys")
+    ap.add_argument("--psk-share-file", help="the PSK's second share, kept apart from the key file")
+    ap.add_argument("--keygen", metavar="DIR", help="write enclave.key, external.key and psk-share-b.key into DIR, then exit")
+    ap.add_argument("--secret", help="testing only: a passphrase both sides derive every key from")
+    ap.add_argument("--counter-file", help="file holding this sender's packet counter across restarts")
+    ap.add_argument("--high-water-file", help="file holding the highest counter accepted from the peer")
     ap.add_argument("--listen", type=int, metavar="PORT",
                     help="local UDP port to receive on (default: same port as the peer address)")
     ap.add_argument("--bind", default="0.0.0.0", help="local interface to bind (default: 0.0.0.0)")
@@ -1493,7 +1465,10 @@ def _cli(argv):
     ap.add_argument("--msg-rate", type=float, default=2.0, help="plaintext lines generated per second (default: 2)")
     ap.add_argument("--seconds", type=float, default=0.0, help="run for this long then stop (default: 0 = until Ctrl-C)")
     a = ap.parse_args(argv)
-    if a.enclave:
+    if a.keygen:
+        generate_keys(a.keygen)
+        print(f"wrote {a.keygen}/enclave.key, external.key, psk-share-b.key", file=sys.stderr)
+    elif a.enclave:
         _run("enclave", a.enclave, a)
     elif a.external:
         _run("external", a.external, a)

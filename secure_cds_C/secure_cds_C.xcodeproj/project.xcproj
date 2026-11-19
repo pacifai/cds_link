@@ -11,6 +11,15 @@
     ],
   },
   "files": [
+    { "kind": "folder", "path": "compare_py", "target-membership": [ "receiver", "sender" ] },
+    {
+      "path": "Makefile",
+      "target-membership": [
+        "sender/compile-sources",
+        "receiver/compile-sources",
+      ],
+    },
+    { "path": "PROTOCOL.md" },
     {
       "kind": "folder",
       "path": "primitives",

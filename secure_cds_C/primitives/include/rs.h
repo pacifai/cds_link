@@ -15,8 +15,7 @@
  *
  * with the Cauchy matrix C[i][j] = 1 / ((k + i) XOR j).  Every square
  * submatrix of [ I ; C ] is invertible, which is what makes any k symbols
- * enough (the code is MDS).  Identical to class RSCode in secure_link.py
- * (lines 116-161), so a block coded by one side decodes on the other.
+ * enough (the code is MDS).  Identical to class RSCode in secure_link.py, so a block coded by one side decodes on the other.
  *
  * A symbol is `length` bytes; all symbols of one block have the same length
  * (the packet payload).  Symbols are passed as arrays of pointers, so the

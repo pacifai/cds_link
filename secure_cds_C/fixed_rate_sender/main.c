@@ -1,38 +1,44 @@
 /*
- * main.c -- the secure link: runs as the sender or the receiver.
+ * main.c -- the secure link: one end of it, as one program.
  *
- * Sender (--sender): reads a byte stream from standard input and hands it to
- * the sender thread (src/sender.c), which groups it into erasure-coded blocks,
- * seals one fixed-size UDP packet per tick and sends it.  When the stream is
- * empty the packets carry decoys, so a packet goes out at every tick.
+ * Each end sends one channel and receives the other (PROTOCOL.md section 4):
+ * the enclave sends the backward channel and receives the forward one, the
+ * external the reverse.  Bytes on standard input go out on the channel this
+ * role sends; bytes recovered from the channel it receives come out on
+ * standard output.  When standard input is empty the packets carry decoys,
+ * so a packet goes out at every tick regardless.
  *
- *     standard input --> main --> stream --> sender thread --> UDP
- *                                             (one packet per tick, encrypted)
- *
- * Receiver (--receiver): authenticates, decrypts and reassembles the packets
- * (src/receiver.c) and writes the recovered byte stream to standard output.
- *
- *     UDP --> check --> open --> reorder window --> standard output
- *
- * Both ends derive their keys from a shared passphrase (--secret) and a role
- * (--role enclave|external); the role fixes which channel each sends and
- * receives.  The wire format is version 8, shared with ../compare_py.
+ *     standard input --> feeder --> stream --> transmit thread --> UDP
+ *     UDP --> receive thread --> standard output
+ *     engine (this thread): era keys, key objects, the persisted counters
  *
  * Build:  make           (production: no packet statistics)
  *         make DEBUG=1   (adds the statistics on standard error)
- * Run:    ./cdslink --receiver PORT --secret PHRASE --role enclave > output
- *         ./cdslink --sender DEST_IP DEST_PORT PPS [CPU] --secret PHRASE --role external < input
- * The passphrase is visible to other users in `ps`; this is a testing
- * convenience, matching the Python reference's --secret.
- * On Linux the sender's real-time priority and locked memory usually need
- * root, CAP_SYS_NICE and CAP_IPC_LOCK, or matching ulimits.  On macOS an
- * ordinary user can have both.
+ * Run:    ./cdslink --role enclave|external --key-file F --psk-share-file F
+ *                   --listen PORT --dest IP:PORT --pps N
+ *                   [--mode classical|pq] [--cpu N] [--counter-file F] [--high-water-file F]
+ *                   [--exit-after-eof] < input > output
+ *
+ * Key files are made by `python3 compare_py/secure_link.py --keygen DIR`.
+ * --secret PHRASE in place of the two files derives every key from one
+ * phrase, as the Python reference's --secret: a testing convenience (the
+ * phrase can be guessed offline, and is briefly visible in `ps` before it
+ * is blanked).  --insecure-k0-data lets a peer with no partner send data
+ * under K0, for timing tests only.  Without
+ * --counter-file the counter starts from the clock, so replay protection
+ * does not survive a restart (PROTOCOL.md 5.1): testing only.
+ * On Linux the transmit thread's real-time priority and locked memory
+ * usually need root, CAP_SYS_NICE and CAP_IPC_LOCK, or matching ulimits.  On
+ * macOS an ordinary user can have both.
  */
 
 #if defined(__linux__)
 #define _GNU_SOURCE /* for sigaction() */
 #endif
 
+#include <errno.h>
+#include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -40,32 +46,53 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/types.h>
+#include <unistd.h>
 
+#include "bytes.h"
 #include "constants.h"
+#include "peer.h"
 #include "platform.h"
-#include "receiver.h"
-#include "sender.h"
 #include "session.h"
 #include "util.h"
+
+/* The peer holds the stream, blocks and key tables (about a megabyte), so it is not on the stack. */
+static peer_t peer;
+
+/* A private copy of --secret, wiped once the keys are derived (testing mode only). */
+static char passphrase[512];
+
+/* The handler writes an atomic_bool; that is only signal-safe if it is lock-free. */
+_Static_assert(ATOMIC_BOOL_LOCK_FREE == 2, "atomic_bool must be lock-free to be set from a signal handler");
+
+/** Signal handler: asks peer_run() to return. */
+static void request_stop(int signal_number)
+{
+    (void)signal_number;
+    atomic_store(&peer.stop_requested, true);
+}
 
 /* ------------------------------------------------------------------------ */
 /* Option parsing                                                           */
 /* ------------------------------------------------------------------------ */
 
+static void usage(const char *program)
+{
+    fprintf(stderr,
+            "usage: %s --role enclave|external (--key-file F --psk-share-file F | --secret PHRASE)\n"
+            "          --listen PORT --dest IP:PORT --pps N\n"
+            "          [--mode classical|pq] [--cpu N] [--counter-file F] [--high-water-file F] [--exit-after-eof]\n"
+            "          [--insecure-k0-data] < input > output\n",
+            program);
+}
+
 /**
- * Finds "--name VALUE" in the arguments and removes the pair, so what is left
- * is the positional arguments.
+ * Finds "--name VALUE" in the arguments and removes the pair.
  *
- * @param argc   count of `argv`; lowered by 2 if the option is found
- * @param argv   the arguments; the pair is removed in place
- * @param name   the option, e.g. "--secret"
- * @param value  receives the value if found
  * @return true if the option was present with a value
  */
 static bool take_option(int *argc, char **argv, const char *name, const char **value)
 {
-    for (int i = 0; i < *argc; i++) {
+    for (int i = 1; i < *argc; i++) {
         if (strcmp(argv[i], name) == 0 && i + 1 < *argc) {
             *value = argv[i + 1];
             for (int j = i; j + 2 < *argc; j++) {
@@ -78,254 +105,285 @@ static bool take_option(int *argc, char **argv, const char *name, const char **v
     return false;
 }
 
-/**
- * Reads --secret and --role, required by both modes.
- *
- * @param argc        count of `argv`; lowered for each option removed
- * @param argv        the arguments; the options are removed in place
- * @param passphrase  receives the --secret value
- * @param role        receives the --role value
- * @return true if both were present and valid
- */
-static bool take_secret_and_role(int *argc, char **argv, const char **passphrase, role_t *role)
+/** Finds "--name" alone and removes it. */
+static bool take_flag(int *argc, char **argv, const char *name)
 {
-    const char *role_text;
-    if (!take_option(argc, argv, "--secret", passphrase)) {
-        fprintf(stderr, "--secret PHRASE is required\n");
-        return false;
+    for (int i = 1; i < *argc; i++) {
+        if (strcmp(argv[i], name) == 0) {
+            for (int j = i; j + 1 < *argc; j++) {
+                argv[j] = argv[j + 1];
+            }
+            *argc -= 1;
+            return true;
+        }
     }
-    if (!take_option(argc, argv, "--role", &role_text)) {
+    return false;
+}
+
+/**
+ * Reads the command line into a peer configuration.
+ *
+ * @return true if every required option was present and valid
+ */
+static bool parse_arguments(int argc, char **argv, peer_config_t *config, bool *exit_after_eof)
+{
+    const char *text;
+    long        number;
+
+    memset(config, 0, sizeof *config);
+    config->cpu  = -1;
+    config->mode = MODE_CLASSICAL;
+    *exit_after_eof = take_flag(&argc, argv, "--exit-after-eof");
+    config->insecure_k0_data = take_flag(&argc, argv, "--insecure-k0-data");
+
+    if (!take_option(&argc, argv, "--role", &text)) {
         fprintf(stderr, "--role enclave|external is required\n");
         return false;
     }
-    if (strcmp(role_text, "enclave") == 0) {
-        *role = ROLE_ENCLAVE;
-    } else if (strcmp(role_text, "external") == 0) {
-        *role = ROLE_EXTERNAL;
+    if (strcmp(text, "enclave") == 0) {
+        config->role = ROLE_ENCLAVE;
+    } else if (strcmp(text, "external") == 0) {
+        config->role = ROLE_EXTERNAL;
     } else {
         fprintf(stderr, "--role must be enclave or external\n");
+        return false;
+    }
+    bool have_key_file = take_option(&argc, argv, "--key-file", &config->key_file);
+    bool have_share    = take_option(&argc, argv, "--psk-share-file", &config->psk_share_file);
+    bool have_secret   = take_option(&argc, argv, "--secret", &config->passphrase);
+    if (have_key_file != have_share || have_key_file == have_secret) {
+        fprintf(stderr, "give either --key-file F and --psk-share-file F, or (testing only) --secret PHRASE\n");
+        return false;
+    }
+    if (have_secret) {
+        /* Keep a private copy and blank the argument, so the phrase is not left in ps for the whole run. */
+        size_t n = strlen(config->passphrase);
+        if (n >= sizeof passphrase) {
+            fprintf(stderr, "--secret is longer than %zu bytes\n", sizeof passphrase - 1);
+            return false;
+        }
+        memcpy(passphrase, config->passphrase, n + 1);
+        secure_zero((char *)config->passphrase, n);
+        config->passphrase = passphrase;
+    }
+    if (!take_option(&argc, argv, "--listen", &text) || !parse_number(text, 1, 65535, &number)) {
+        fprintf(stderr, "--listen PORT is required, a number from 1 to 65535\n");
+        return false;
+    }
+    config->listen_port = (uint16_t)number;
+    if (!take_option(&argc, argv, "--dest", &text)) {
+        fprintf(stderr, "--dest IP:PORT is required\n");
+        return false;
+    }
+    static char destination[64];
+    const char *colon = strrchr(text, ':');
+    if (colon == NULL || colon == text || (size_t)(colon - text) >= sizeof destination ||
+        !parse_number(colon + 1, 1, 65535, &number)) {
+        fprintf(stderr, "--dest must be IP:PORT with a port from 1 to 65535\n");
+        return false;
+    }
+    memcpy(destination, text, (size_t)(colon - text));
+    destination[colon - text]  = '\0';
+    config->destination_ip     = destination;
+    config->destination_port   = (uint16_t)number;
+    if (!take_option(&argc, argv, "--pps", &text) ||
+        !parse_number(text, PACKETS_PER_SECOND_MIN, PACKETS_PER_SECOND_MAX, &number)) {
+        fprintf(stderr, "--pps N is required, a number from %d to %d\n", PACKETS_PER_SECOND_MIN, PACKETS_PER_SECOND_MAX);
+        return false;
+    }
+    config->packets_per_second = number;
+    if (take_option(&argc, argv, "--mode", &text)) {
+        if (strcmp(text, "classical") == 0) {
+            config->mode = MODE_CLASSICAL;
+        } else if (strcmp(text, "pq") == 0) {
+            config->mode = MODE_PQ;
+        } else {
+            fprintf(stderr, "--mode must be classical or pq\n");
+            return false;
+        }
+    }
+    if (take_option(&argc, argv, "--cpu", &text)) {
+        if (!parse_number(text, 0, INT32_MAX, &number) || !cpu_is_usable(number)) {
+            fprintf(stderr, "--cpu must name a core this process may use (%s)\n", no_separate_core_reason);
+            return false;
+        }
+        config->cpu = (int)number;
+    } else {
+        config->cpu = choose_cpu();
+    }
+    take_option(&argc, argv, "--counter-file", &config->counter_file);
+    take_option(&argc, argv, "--high-water-file", &config->high_water_file);
+    if (argc != 1) {
+        fprintf(stderr, "unexpected argument: %s\n", argv[1]);
         return false;
     }
     return true;
 }
 
 /* ------------------------------------------------------------------------ */
-/* Sender: standard input to the stream                                     */
+/* Standard input to the stream                                             */
 /* ------------------------------------------------------------------------ */
 
-/* The sender holds the stream and a block (about 280 KB), so it is not on the stack. */
-static sender_t sender;
+static atomic_bool input_ended;
 
 /**
- * Prints the sender's totals on standard error.  Compiled in only with
- * DEBUG: packet statistics are a side channel, so a production build has none.
- *
- * @param stats  the totals, final after sender_stop()
+ * Feeds standard input into the stream, waiting when it is full, until end of
+ * input or a stop.  Standard input is polled with a timeout rather than read
+ * blindly, so a stop is seen within FEEDER_POLL_MS even when no input comes
+ * (a terminal or an idle pipe) and the thread can always be joined.
  */
-static void report_sender_stats(const sender_stats_t *stats)
+static void *feeder_thread(void *arg)
 {
-#ifdef DEBUG
-    fprintf(stderr, "sent %llu packets of %u bytes: %llu data, %llu dummy, %llu repair; %llu app bytes\n",
-            (unsigned long long)stats->packets, sender.channel->packet_bytes,
-            (unsigned long long)stats->data_symbols, (unsigned long long)stats->dummy_symbols,
-            (unsigned long long)stats->repair_packets, (unsigned long long)stats->app_bytes);
-    fprintf(stderr, "missed ticks %llu, late %llu, worst lateness %.3f ms, send errors %llu\n",
-            (unsigned long long)stats->missed_ticks, (unsigned long long)stats->late_packets,
-            (double)stats->worst_lateness_ns / 1e6, (unsigned long long)stats->send_errors);
-#else
-    (void)stats;
-#endif
-}
-
-/**
- * Runs the sender: feeds stdin into the stream until end of input, then stops.
- *
- * @param program  program name, for the usage message
- * @param argc     count of `argv`
- * @param argv     "--sender", DEST_IP, DEST_PORT, PPS [, CPU], with --secret and --role removed
- * @return exit status: 0, 1 if the sender cannot start, 2 on bad arguments
- */
-static int run_sender(const char *program, int argc, char **argv)
-{
-    sender_config_t config = {0};
-    if (!take_secret_and_role(&argc, argv, &config.passphrase, &config.role)) {
-        return 2;
-    }
-    if (argc != 4 && argc != 5) {
-        fprintf(stderr, "usage: %s --sender DEST_IP DEST_PORT PPS [CPU] --secret PHRASE --role enclave|external < input\n",
-                program);
-        return 2;
-    }
-
-    config.destination_ip = argv[1];
-    long port, rate, cpu;
-    if (!parse_number(argv[2], 1, 65535, &port)) {
-        fprintf(stderr, "DEST_PORT must be a number from 1 to 65535\n");
-        return 2;
-    }
-    if (!parse_number(argv[3], PACKETS_PER_SECOND_MIN, PACKETS_PER_SECOND_MAX, &rate)) {
-        fprintf(stderr, "PPS must be a number from %d to %d\n", PACKETS_PER_SECOND_MIN, PACKETS_PER_SECOND_MAX);
-        return 2;
-    }
-    if (argc == 5) {
-        if (!parse_number(argv[4], 0, INT32_MAX, &cpu) || !cpu_is_usable(cpu)) {
-            fprintf(stderr, "CPU must be one this process may use (%s)\n", no_separate_core_reason);
-            return 2;
-        }
-    } else {
-        cpu = choose_cpu();
-    }
-    config.destination_port   = (uint16_t)port;
-    config.packets_per_second = rate;
-    config.cpu                = (int)cpu;
-
-    if (sender_start(&sender, &config) != 0) {
-        return 1;
-    }
-
-    /* Feed standard input into the stream, waiting when it is full. */
+    (void)arg;
+    enum { FEEDER_POLL_MS = 100 };
     uint8_t chunk[4096];
-    size_t  n;
-    while ((n = fread(chunk, 1, sizeof chunk, stdin)) > 0) {
+    while (!atomic_load(&peer.stop_requested)) {
+        struct pollfd in = {.fd = STDIN_FILENO, .events = POLLIN};
+        int ready = poll(&in, 1, FEEDER_POLL_MS);
+        if (ready < 0 && errno == EINTR) {
+            continue;
+        }
+        if (ready == 0) {
+            continue;                                  /* nothing yet: check the stop flag again */
+        }
+        ssize_t n = ready > 0 ? read(STDIN_FILENO, chunk, sizeof chunk) : -1;
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            break;                                     /* end of input, or an error */
+        }
         size_t off = 0;
-        while (off < n) {
-            off += stream_write(&sender.stream, chunk + off, n - off);
-            if (off < n) {
-                sleep_one_interval(&sender);   /* the stream is full: let the sender drain it */
+        while (off < (size_t)n && !atomic_load(&peer.stop_requested)) {
+            off += stream_write(&peer.sender.stream, chunk + off, (size_t)n - off);
+            if (off < (size_t)n) {
+                peer_sleep_interval(&peer);   /* the stream is full: let the transmit thread drain it */
             }
         }
     }
-
-    /*
-     * End of input.  Let the sender empty the stream, then run on for one
-     * block plus the one tick of look-ahead, so the last bytes, which may sit
-     * in a block that is still being sent, go out.
-     */
-    while (stream_count(&sender.stream) > 0) {
-        sleep_one_interval(&sender);
-    }
-    for (unsigned i = 0; i < sender.channel->m + 2; i++) {
-        sleep_one_interval(&sender);
-    }
-    sender_stop(&sender);
-
-    report_sender_stats(&sender.stats);
-    return 0;
+    secure_zero(chunk, sizeof chunk);
+    atomic_store(&input_ended, true);
+    return NULL;
 }
 
 /* ------------------------------------------------------------------------ */
-/* Receiver: UDP to standard output                                         */
+/* Statistics                                                               */
 /* ------------------------------------------------------------------------ */
 
-/* File scope, like `sender`, so the signal handler below can reach it. */
-static receiver_t receiver;
-
-/* The handler writes an atomic_bool; that is only signal-safe if it is lock-free. */
-_Static_assert(ATOMIC_BOOL_LOCK_FREE == 2, "atomic_bool must be lock-free to be set from a signal handler");
-
 /**
- * Signal handler: asks receiver_run() to return.
- *
- * @param signal_number  ignored
+ * Prints the totals on standard error.  Compiled in only with DEBUG: packet
+ * statistics are a side channel, so a production build has none.
  */
-static void request_receiver_stop(int signal_number)
-{
-    (void)signal_number;
-    atomic_store(&receiver.stop_requested, true);
-}
-
-/**
- * Prints the receiver's totals on standard error.  Compiled in only with
- * DEBUG: packet statistics are a side channel, so a production build has none.
- *
- * @param stats  the totals, final after receiver_stop()
- */
-static void report_receiver_stats(const receiver_stats_t *stats)
+static void report_stats(void)
 {
 #ifdef DEBUG
-    fprintf(stderr, "received %llu packets: %llu data, %llu dummy symbols; %llu app bytes\n",
-            (unsigned long long)stats->packets, (unsigned long long)stats->data_symbols,
-            (unsigned long long)stats->dummy_symbols, (unsigned long long)stats->delivered_bytes);
-    fprintf(stderr, "blocks: %llu delivered, %llu recovered, %llu lost; %llu sessions\n",
-            (unsigned long long)stats->delivered_blocks, (unsigned long long)stats->recovered_blocks,
-            (unsigned long long)stats->lost_blocks, (unsigned long long)stats->sessions);
-    fprintf(stderr, "dropped: %llu late, %llu repeated, %llu not ready\n",
-            (unsigned long long)stats->late, (unsigned long long)stats->repeated,
-            (unsigned long long)stats->not_ready);
-    fprintf(stderr, "rejected: %llu wrong size, %llu bad version, %llu bad reserved, %llu did not authenticate\n",
-            (unsigned long long)stats->wrong_size, (unsigned long long)stats->bad_version,
-            (unsigned long long)stats->bad_reserved, (unsigned long long)stats->auth_failed);
-#else
-    (void)stats;
+    const sender_stats_t   *tx = &peer.sender.stats;
+    const receiver_stats_t *rx = &peer.receiver.stats;
+    const peer_stats_t     *en = &peer.stats;
+    fprintf(stderr, "sent %llu packets of %u bytes: %llu data, %llu dummy, %llu key, %llu repair; %llu app bytes; "
+                    "%llu eras (%llu with a late snapshot)\n",
+            (unsigned long long)tx->packets, peer.send_channel->packet_bytes, (unsigned long long)tx->data_symbols,
+            (unsigned long long)tx->dummy_symbols, (unsigned long long)tx->key_symbols,
+            (unsigned long long)tx->repair_packets, (unsigned long long)tx->app_bytes, (unsigned long long)tx->eras,
+            (unsigned long long)tx->snapshot_late);
+    fprintf(stderr, "  missed ticks %llu, late %llu, worst lateness %.3f ms, send errors %llu, unreserved ticks %llu\n",
+            (unsigned long long)tx->missed_ticks, (unsigned long long)tx->late_packets,
+            (double)tx->worst_lateness_ns / 1e6, (unsigned long long)tx->send_errors,
+            (unsigned long long)tx->unreserved_ticks);
+    fprintf(stderr, "received %llu packets: %llu data, %llu dummy, %llu key symbols; %llu app bytes; "
+                    "%llu under K0, %llu under era keys\n",
+            (unsigned long long)rx->packets, (unsigned long long)rx->data_symbols,
+            (unsigned long long)rx->dummy_symbols, (unsigned long long)rx->key_symbols,
+            (unsigned long long)rx->delivered_bytes, (unsigned long long)rx->bootstrap_packets,
+            (unsigned long long)rx->era_packets);
+    fprintf(stderr, "  blocks: %llu delivered, %llu recovered, %llu lost; %llu runs, %llu rejoins, "
+                    "%llu key objects, %llu eras keyed, %llu stall alarms\n",
+            (unsigned long long)rx->delivered_blocks, (unsigned long long)rx->recovered_blocks,
+            (unsigned long long)rx->lost_blocks, (unsigned long long)rx->runs, (unsigned long long)rx->rejoin,
+            (unsigned long long)rx->key_objects, (unsigned long long)rx->eras_keyed,
+            (unsigned long long)rx->stall_alarms);
+    fprintf(stderr, "  dropped: %llu late, %llu repeated, %llu not ready, %llu old run, %llu untried, "
+                    "%llu data symbols under K0 or in a key row\n",
+            (unsigned long long)rx->late, (unsigned long long)rx->repeated, (unsigned long long)rx->not_ready,
+            (unsigned long long)rx->old_run, (unsigned long long)rx->untried,
+            (unsigned long long)rx->k0_data_dropped);
+    fprintf(stderr, "  rejected: %llu wrong size, %llu bad version, %llu bad reserved, %llu did not authenticate\n",
+            (unsigned long long)rx->wrong_size, (unsigned long long)rx->bad_version,
+            (unsigned long long)rx->bad_reserved, (unsigned long long)rx->auth_failed);
+    fprintf(stderr, "engine: %llu eras prepared (%llu retried after a key-generation failure, %llu after a "
+                    "randomness failure), %llu key objects, %llu keys delivered (%llu dropped), "
+                    "%llu counter reservations, %llu high-water writes, %llu file errors\n",
+            (unsigned long long)en->eras_prepared, (unsigned long long)en->prepare_failed,
+            (unsigned long long)en->random_failures, (unsigned long long)en->objects,
+            (unsigned long long)en->keys_delivered, (unsigned long long)en->keys_dropped,
+            (unsigned long long)en->counter_reservations, (unsigned long long)en->high_water_writes,
+            (unsigned long long)en->file_errors);
+    fprintf(stderr, "  exchange: %llu peer EKs (%llu dropped as stale), %llu peer CTs (%llu for a key not held, "
+                    "%llu rejected), %llu own eras keyed\n",
+            (unsigned long long)en->peer_eks, (unsigned long long)en->stale_peer_eks,
+            (unsigned long long)en->peer_cts, (unsigned long long)en->cts_unknown_key,
+            (unsigned long long)en->cts_rejected, (unsigned long long)en->own_eras_keyed);
 #endif
 }
 
-/**
- * Runs the receiver: writes the recovered stream to stdout until SIGINT or
- * SIGTERM, then stops.
- *
- * @param program  program name, for the usage message
- * @param argc     count of `argv`
- * @param argv     "--receiver", PORT, with --secret and --role removed
- * @return exit status: 0, 1 if the receiver cannot start or receiving fails,
- *         2 on bad arguments
- */
-static int run_receiver(const char *program, int argc, char **argv)
-{
-    receiver_config_t config = {0};
-    if (!take_secret_and_role(&argc, argv, &config.passphrase, &config.role)) {
-        return 2;
-    }
-    if (argc != 2) {
-        fprintf(stderr, "usage: %s --receiver PORT --secret PHRASE --role enclave|external > output\n", program);
-        return 2;
-    }
-    long port;
-    if (!parse_number(argv[1], 1, 65535, &port)) {
-        fprintf(stderr, "PORT must be a number from 1 to 65535\n");
-        return 2;
-    }
-    config.port = (uint16_t)port;
-
-    if (receiver_start(&receiver, &config) != 0) {
-        return 1;
-    }
-
-    /* Ctrl-C and "kill" end receiver_run().  No SA_RESTART, so a waiting recv() returns at once. */
-    struct sigaction on_stop = {0};
-    on_stop.sa_handler = request_receiver_stop;
-    sigaction(SIGINT, &on_stop, NULL);
-    sigaction(SIGTERM, &on_stop, NULL);
-
-    int status = receiver_run(&receiver);
-    receiver_stop(&receiver);
-
-    report_receiver_stats(&receiver.stats);
-    return status;
-}
-
 /* ------------------------------------------------------------------------ */
-/* Mode selection                                                           */
+/* Main                                                                     */
 /* ------------------------------------------------------------------------ */
 
 /**
- * Runs as the sender or the receiver, chosen by the first argument.
- *
- * @param argc  argument count
- * @param argv  program name, "--sender" or "--receiver", then that mode's arguments
- * @return exit status: 0, 1 on a runtime failure, 2 on bad arguments
+ * @return exit status: 0; 1 if the peer cannot start or receiving failed; 2 on bad arguments
  */
 int main(int argc, char **argv)
 {
-    if (argc >= 2 && strcmp(argv[1], "--sender") == 0) {
-        return run_sender(argv[0], argc - 1, argv + 1);
+    peer_config_t config;
+    bool          exit_after_eof;
+    if (!parse_arguments(argc, argv, &config, &exit_after_eof)) {
+        usage(argv[0]);
+        return 2;
     }
-    if (argc >= 2 && strcmp(argv[1], "--receiver") == 0) {
-        return run_receiver(argv[0], argc - 1, argv + 1);
+    int started = peer_start(&peer, &config);
+    secure_zero(passphrase, sizeof passphrase);      /* the keys are derived: the phrase is no longer needed */
+    if (started != 0) {
+        return 1;
     }
-    fprintf(stderr,
-            "usage: %s --sender DEST_IP DEST_PORT PPS [CPU] --secret PHRASE --role enclave|external < input\n"
-            "       %s --receiver PORT --secret PHRASE --role enclave|external > output\n",
-            argv[0], argv[0]);
-    return 2;
+
+    /* Ctrl-C and "kill" end the run.  No SA_RESTART, so a waiting read returns at once. */
+    struct sigaction on_stop = {0};
+    on_stop.sa_handler = request_stop;
+    sigaction(SIGINT, &on_stop, NULL);
+    sigaction(SIGTERM, &on_stop, NULL);
+
+    pthread_t feeder;
+    if (pthread_create(&feeder, NULL, feeder_thread, NULL) != 0) {
+        perror("cannot start the input thread");
+        peer_stop(&peer);
+        return 1;
+    }
+
+    /* The engine, until a stop is requested; with --exit-after-eof, until the input has all been sent. */
+    while (!atomic_load(&peer.stop_requested)) {
+        peer_step(&peer);
+        if (atomic_load(&peer.receive_thread_done)) {
+            fprintf(stderr, "the receive thread stopped (status %d); ending the run\n", peer.receive_status);
+            break;
+        }
+        if (exit_after_eof && atomic_load(&input_ended) && stream_count(&peer.sender.stream) == 0) {
+            break;
+        }
+        sleep_until(now_ns() + ENGINE_STEP_NS);
+    }
+    if (exit_after_eof && !atomic_load(&peer.stop_requested)) {
+        /* Let the last bytes, which may sit in a block still being sent, go out; keep the engine running meanwhile. */
+        int64_t until = now_ns() + (int64_t)(peer.send_channel->m + 2) * whole_interval_ns(&peer.sender);
+        while (now_ns() < until && !atomic_load(&peer.stop_requested)) {
+            peer_step(&peer);
+            sleep_until(now_ns() + ENGINE_STEP_NS);
+        }
+    }
+    atomic_store(&peer.stop_requested, true);
+    pthread_join(feeder, NULL);
+    peer_stop(&peer);
+    fflush(stdout);
+    report_stats();
+    return peer.receive_status;
 }

@@ -1,13 +1,16 @@
 /*
- * sender.h -- the fixed-rate sender: one fixed-size, encrypted UDP packet at
- * every tick.
+ * sender.h -- the transmit thread: one fixed-size, encrypted UDP packet at
+ * every tick, on the channel this peer sends.
  *
- * The caller starts a sender with sender_start(), writes a byte stream to it
- * with sender->stream (see stream.h), and stops it with sender_stop().  The
- * sender thread builds an erasure-coded block of m packets from the stream,
- * seals one packet per tick under the session's bootstrap key, and sends it;
- * when the stream is empty the symbols are decoys, so a packet goes out at
- * every tick regardless.  See src/sender.c for how the rate is held.
+ * The peer (peer.h) starts a sender with sender_start(), writes the byte
+ * stream to sender->stream (see stream.h), and stops it with sender_stop().
+ * The thread builds an erasure-coded block of m packets from the stream and
+ * the current era's carousel, seals one packet per tick, and sends it; when
+ * the stream is empty the data rows are decoys, so a packet goes out at
+ * every tick regardless.  Key rows are sealed under K0, data rows and
+ * repairs under the era key from the engine's snapshot (era.h), which the
+ * thread reads once at each era boundary and never waits for.  See
+ * src/sender.c for how the rate is held.
  */
 
 #ifndef SENDER_H
@@ -20,6 +23,7 @@
 
 #include "block.h"
 #include "constants.h"
+#include "era.h"
 #include "platform.h"
 #include "rs.h"
 #include "session.h"
@@ -27,12 +31,18 @@
 
 /* Chosen by the caller of sender_start(). */
 typedef struct {
-    const char *destination_ip;
-    uint16_t    destination_port;
-    long        packets_per_second;   /* in the range PACKETS_PER_SECOND_MIN ... _MAX */
-    int         cpu;                  /* core for the sender thread; -1: none         */
-    const char *passphrase;           /* shared secret the keys are derived from      */
-    role_t      role;                 /* this end's role (fixes the channel)          */
+    const char      *destination_ip;
+    uint16_t         destination_port;
+    long             packets_per_second;   /* in the range PACKETS_PER_SECOND_MIN ... _MAX */
+    int              cpu;                  /* core for the sender thread; -1: none         */
+    const channel_t *channel;              /* the channel this peer sends on               */
+    unsigned         key_rows;             /* rows of every block that carry key frames    */
+    uint64_t         first_counter;        /* the run's first counter: an era boundary     */
+    uint64_t         counter_limit;        /* first counter the counter file has not reserved;
+                                              UINT64_MAX without a counter file (PROTOCOL.md 5.1) */
+    run_keys_t       keys;                 /* this run's id and K0 (the root is not needed) */
+    era_box_t       *box;                  /* where the engine publishes era snapshots     */
+    bool             insecure_k0_data;     /* testing only: data rows under K0 carry data   */
 } sender_config_t;
 
 /* Sender thread totals.  Not thread-safe: read only after sender_stop(). */
@@ -40,51 +50,62 @@ typedef struct {
     uint64_t packets;            /* packets sent (including failed sends)             */
     uint64_t data_symbols;       /* source symbols carrying application data           */
     uint64_t dummy_symbols;      /* source symbols that were decoys                    */
+    uint64_t key_symbols;        /* source symbols carrying key frames                 */
     uint64_t repair_packets;     /* packets carrying a repair symbol                   */
     uint64_t app_bytes;          /* application bytes taken from the stream            */
+    uint64_t eras;               /* era boundaries passed                              */
+    uint64_t snapshot_late;      /* eras begun before the engine's snapshot was ready  */
     uint64_t late_packets;       /* packets sent over half an interval late            */
     uint64_t missed_ticks;       /* ticks skipped with no packet sent                  */
     int64_t  worst_lateness_ns;  /* the greatest delay of any packet sent, in ns       */
     uint64_t send_errors;        /* failed or incomplete sends                         */
+    uint64_t unreserved_ticks;   /* ticks not sent: the counter file was not ahead     */
 } sender_stats_t;
 
-/* One sender: its settings, its thread, and the state shared with main. */
+/* One sender: its settings, its thread, and the state shared with the peer. */
 typedef struct {
     sender_config_t   config;             /* settings passed to sender_start()           */
     const channel_t  *channel;            /* the channel this role sends on              */
     stream_t          stream;             /* data to send: main writes, sender takes     */
-    rs_t              rs;                  /* the channel's erasure code                  */
+    rs_t              rs;                 /* the channel's erasure code                  */
     tx_block_t        block;              /* the block being sent                        */
-    session_keys_t    keys;               /* root, mask key and bootstrap key            */
-    uint64_t          counter;            /* next tick number                            */
+    era_snapshot_t    snap;               /* the era's keys and carousel                 */
+    bool              have_snap;
+    bool              snap_late;          /* this era's snapshot was not ready: retried per block */
+    uint64_t          era;                /* the era the block being built belongs to    */
+    uint8_t           data_key[32];       /* the era key the data rows are sealed under  */
+    unsigned          carousel_pos;       /* the next carousel fragment to send          */
     uint8_t           packet[PACKET_BYTES_MAX_CHANNEL];  /* the packet prepared for the next tick */
     int               socket_fd;          /* UDP socket, connected to the destination    */
     pthread_t         thread;             /* the sender thread                           */
     atomic_bool       started;            /* set by the sender once realtime_status is ready */
-    atomic_bool       stop_requested;     /* set by main to tell the sender to stop      */
+    atomic_bool       stop_requested;     /* set by the peer to tell the sender to stop  */
+    _Atomic uint64_t  tx_era;             /* the era in progress, for the engine         */
+    _Atomic uint64_t  tx_counter;         /* the next counter, for the counter file      */
+    _Atomic uint64_t  counter_limit;      /* raised by the engine as it reserves more    */
+    bool              thread_running;     /* the sender thread is started and not joined */
     realtime_status_t realtime_status;    /* the core and priority the sender got        */
     sender_stats_t    stats;              /* totals; read only after sender_stop()       */
 } sender_t;
 
 /**
- * Opens the socket, derives the session keys and starts the sender thread.
- * Call from the thread that will write the stream; it is kept off config->cpu.
- * Prints to stderr what it got.
+ * Opens the socket and starts the sender thread.  Call from the thread that
+ * will write the stream; it is kept off config->cpu.  Prints to stderr what
+ * it got.  The snapshot for the first era must already be published.
  *
  * @param sender  caller-owned storage, overwritten; must not move until
  *                sender_stop() returns
- * @param config  copied; packets_per_second in range, destination_ip an IPv4
- *                address, passphrase and role set
+ * @param config  copied
  * @return 0 if running with real-time priority and locked memory; call
  *         sender_stop() later.  -1, with nothing left open, if the rate is
- *         out of range, keys or entropy are unavailable, the socket or thread
- *         cannot be created, or real-time priority or locked memory is denied.
+ *         out of range, the socket or thread cannot be created, or real-time
+ *         priority or locked memory is denied.
  */
 int sender_start(sender_t *sender, const sender_config_t *config);
 
 /**
  * Stops the sender thread, closes the socket and wipes the keys.  Statistics
- * are final afterward.
+ * are final afterward.  Safe to call more than once.
  *
  * @param sender  a sender for which sender_start() returned 0
  */
@@ -96,12 +117,7 @@ void sender_stop(sender_t *sender);
  */
 long whole_interval_ns(const sender_t *sender);
 
-/**
- * Sleeps for one packet interval.  Here rather than in util.h because it
- * needs the sender's interval.
- *
- * @param sender  the sender whose interval to sleep for
- */
+/** Sleeps for one packet interval. */
 static inline void sleep_one_interval(const sender_t *sender)
 {
     sleep_until(now_ns() + whole_interval_ns(sender));

@@ -665,7 +665,7 @@ bool mlkem768_decaps(const uint8_t dk[MLKEM768_DK_BYTES], const uint8_t ct[MLKEM
      * 32 bytes, so a forged ciphertext takes the same time as a valid one.
      * A careless version writes `if (memcmp(c, c2, ...) != 0)`.
      */
-    uint8_t mask = (uint8_t)(0u - (unsigned)!ct_equal(ct, c2, MLKEM768_CT_BYTES));   /* all ones if they differ */
+    uint8_t mask = (uint8_t)~ct_equal_mask(ct, c2, MLKEM768_CT_BYTES);   /* all ones if they differ */
     for (unsigned i = 0; i < MLKEM768_SS_BYTES; i++) {
         ss[i] = (uint8_t)((g[i] & (uint8_t)~mask) | (k_bar[i] & mask));
     }

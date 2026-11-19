@@ -1,23 +1,15 @@
 /*
- * session.h -- the keys of one session, and the two roles.
+ * session.h -- the long-term identities, the keys of one sender run, and the
+ * two roles (PROTOCOL.md section 2).
  *
- * A session is one run of a sender, named by its random 16-byte session id.
- * From the pre-shared key, the two sides' identity keys and that id, both
- * sides derive the same keys (the Python reference's derive_root,
- * packet_key and _mask_key):
- *
- *   static_ss  = X25519(own identity secret, peer identity public)      once
- *   root       = HKDF(salt = session id, psk || static_ss)              per session
- *   mask_key   = HKDF(root, "udp-link/v8 mask key")                     per session
- *   data_key   = HKDF(salt = generation secret, root)                   per generation
- *
- * This stage has no key exchange yet, so the only generation is GEN_NONE,
- * whose secret is all zeros: the "bootstrap" key, protected by the
- * pre-shared key and the identity keys alone.
+ *   static_ss = X25519(own identity secret, peer identity public)      once
+ *   root      = HKDF(salt = run id, psk || static_ss)                  per run
+ *   K0        = HKDF(salt = ZERO32, root)                               per run: key rows, and data before a peer key
+ *   K_g       = HKDF(salt = era secret, root)                           per era (exchange.h)
  *
  * Keys come from a passphrase, exactly as the Python's --secret mode
- * (derive_psk, derive_identity): a testing convenience, so that nothing
- * but the phrase has to be shared between the two ends.
+ * (derive_psk, derive_identity): a testing convenience, so that nothing but
+ * the phrase has to be shared between the two ends.
  *
  * See src/session.c.
  */
@@ -30,6 +22,7 @@
 #include <stdint.h>
 
 #include "constants.h"
+#include "exchange.h"
 
 /* The two ends of the link.  The enclave sends the backward channel and receives the forward one. */
 typedef enum {
@@ -37,39 +30,59 @@ typedef enum {
     ROLE_EXTERNAL
 } role_t;
 
-/* Everything derived for one session. */
+/* The keys of one sender run: ours, or the peer's as the receiver derives them. */
 typedef struct {
-    uint8_t session_id[SESSION_ID_BYTES];
+    uint8_t run_id[RUN_ID_BYTES];
     uint8_t root[32];
-    uint8_t mask_key[32];
-    uint8_t data_key[32];      /* the GEN_NONE packet key, this stage's only key */
-} session_keys_t;
+    uint8_t K0[32];
+} run_keys_t;
+
+/* The long-term secrets of one end (PROTOCOL.md 2). */
+typedef struct {
+    uint8_t psk[32];         /* the pre-shared key                                       */
+    uint8_t own_sk[32];      /* this end's identity secret key                           */
+    uint8_t peer_pk[32];     /* the other end's identity public key                      */
+    uint8_t static_ss[32];   /* X25519(own_sk, peer_pk), for the run roots               */
+} identity_t;
 
 /**
- * The long-term secrets of one role, from the passphrase: the pre-shared key
- * and the X25519 secret shared with the other role's identity.  The identity
- * keys themselves are derived, used and zeroed inside.
+ * Testing only: every long-term secret of one role from a shared passphrase,
+ * as the Python reference's --secret.  One phrase gives the PSK and both
+ * identities, and can be guessed offline; production uses session_load_keys().
  *
  * @param passphrase  the shared phrase, UTF-8
  * @param length      its length in bytes
  * @param role        which end this is
- * @param psk         receives the 32-byte pre-shared key
- * @param static_ss   receives the 32-byte static shared secret
+ * @param id          receives the secrets
  */
-void session_identity(const uint8_t *passphrase, size_t length, role_t role,
-                      uint8_t psk[32], uint8_t static_ss[32]);
+void session_identity(const uint8_t *passphrase, size_t length, role_t role, identity_t *id);
 
 /**
- * The keys of one session.  The sender calls this once with its fresh
- * session id; the receiver, for each session id it sees.
+ * The long-term secrets of one role from its two files (the format of
+ * compare_py/secure_link.py, load_keys): the key file holds "role",
+ * "secret-key", "peer-public-key" and "psk-share-a"; the share file, kept
+ * elsewhere, holds "psk-share-b".  Each value is 64 hex digits.
  *
- * @param psk         from session_identity
- * @param static_ss   from session_identity
- * @param session_id  the sender's 16 bytes
- * @param keys        receives the keys
+ * @param key_file    this end's key file
+ * @param share_file  the PSK's second share
+ * @param role        which end this is; must match the key file
+ * @param id          receives the secrets (wiped on failure)
+ * @return true, or false after printing why (unreadable, malformed, wrong
+ *         role, or a peer key that is a low-order point)
  */
-void session_derive(const uint8_t psk[32], const uint8_t static_ss[32], const uint8_t session_id[SESSION_ID_BYTES],
-                    session_keys_t *keys);
+bool session_load_keys(const char *key_file, const char *share_file, role_t role, identity_t *id);
+
+/**
+ * The keys of one run.  The sender calls this once with its fresh run id;
+ * the receiver, for a run id it is trying to adopt.
+ *
+ * @param psk        from session_identity
+ * @param static_ss  from session_identity
+ * @param run_id     the sender's 16 bytes
+ * @param keys       receives the keys
+ */
+void run_keys_derive(const uint8_t psk[32], const uint8_t static_ss[32], const uint8_t run_id[RUN_ID_BYTES],
+                     run_keys_t *keys);
 
 /**
  * @param role     which end this is
@@ -79,16 +92,22 @@ void session_derive(const uint8_t psk[32], const uint8_t static_ss[32], const ui
 const channel_t *channel_for(role_t role, bool sending);
 
 /**
- * @param role     which end this is
- * @param sending  true for the channel this role sends on, false for the one it receives on
- * @return that channel's key-schedule parameters (constants.h section 7)
+ * @param channel  a channel
+ * @param mode     the mode
+ * @return rows of every block of that channel that carry key frames
  */
-const kx_params_t *kx_params_for(role_t role, bool sending);
+unsigned channel_key_rows(const channel_t *channel, link_mode_t mode);
 
 /**
  * @param role  a role
  * @return its name, "enclave" or "external": also the label its identity is derived with
  */
 const char *role_name(role_t role);
+
+/**
+ * @param mode  a mode
+ * @return its name, "classical" or "pq"
+ */
+const char *mode_name(link_mode_t mode);
 
 #endif /* SESSION_H */

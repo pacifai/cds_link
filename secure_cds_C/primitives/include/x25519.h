@@ -5,16 +5,16 @@
  * Each side has a 32-byte secret scalar; its public key is the scalar times
  * the base point (u = 9) on Curve25519, and the shared secret is one side's
  * scalar times the other's public key.  The protocol uses it for the static
- * identity keys and for each generation's ephemeral keys (secure_link.py,
- * `x25519_keypair` and `x25519`, lines 167-174).
+ * identity keys and for each era's ephemeral keys (secure_link.py,
+ * `x25519_keypair` and `x25519`).
  *
  * The implementation is the TweetNaCl form: a field element is sixteen
  * 16-bit limbs held in int64_t, so that products fit with room to spare,
  * and the scalar multiplication is a Montgomery ladder of exactly 255 steps
  * whose swaps are done by mask.  Nothing branches on, or indexes memory by,
  * a secret.  It is about a hundred lines and meant to be read against the
- * RFC; it is not fast, and does not need to be (a few operations per key
- * generation, about once a second).
+ * RFC; it is not fast, and does not need to be (a few operations per era,
+ * about once a second, off the paced path).
  *
  * See src/x25519.c.
  */

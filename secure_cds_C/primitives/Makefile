@@ -1,7 +1,7 @@
 # Makefile -- builds the crypto library and runs its tests.
 #
 #   make                 build libcrypto.a from src/
-#   make test            build and run every test (same as `make all test`)
+#   make test            build and run every test program (one per module, plus the cross-check)
 #   make longtest        the same tests over more inputs, longer messages and more seeds
 #                        (a minute or two); built in $(BUILD)/long
 #   make crosscheck      build and run tests/test_crosscheck.c alone: src/ against the libraries
@@ -30,7 +30,7 @@ CC      = cc
 AR      = ar
 CFLAGS  = -std=c11 -O2 -Wall -Wextra -Iinclude
 PYTHON  = python3
-PY_REF  = ../compare_py              # the v8 copy of the Python reference (see ../compare_py/README.md)
+PY_REF  = ../compare_py              # the Python reference (see ../compare_py/README.md)
 BACKEND = src
 LONG    = 0
 
@@ -71,7 +71,7 @@ VENDOR_OBJECTS = $(VENDOR_SOURCES:%.c=$(BUILD)/%.o)
 # `make longtest` reruns `make test` with LONG=1 and TEST_BUILD=$(BUILD)/long, so the long
 # binaries sit beside the normal ones and share the same library.
 TEST_BUILD   = $(BUILD)
-TESTS        = gf256 rs sha256 hkdf chacha20poly1305 keccak x25519 mlkem768 kdf crosscheck
+TESTS        = bytes gf256 rs sha256 hkdf chacha20poly1305 keccak x25519 mlkem768 kdf crosscheck
 TEST_BINS    = $(TESTS:%=$(TEST_BUILD)/test_%)
 TEST_HEADERS = tests/test_main.h ../fixed_rate_sender/tests/check.h $(wildcard tests/vectors/*.h)
 TEST_CFLAGS  = $(CFLAGS) -Itests -I../fixed_rate_sender/tests -DLONG_TEST=$(LONG)

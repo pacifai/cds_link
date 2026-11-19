@@ -4,6 +4,8 @@
  * See gf256.h for what the field is.  This file is how.
  */
 
+#include <stdbool.h>
+
 #include "gf256.h"
 
 uint8_t GF_EXP[2 * GF_ORDER];
@@ -15,6 +17,10 @@ uint8_t GF_LOG[GF_ORDER];
 
 void gf256_init(void)
 {
+    static bool built;   /* the tables are built once: later calls change nothing */
+    if (built) {
+        return;
+    }
     /*
      * Walk the powers of 2: x starts at 2^0 = 1, and each step multiplies by
      * 2 (shift left), reducing by the primitive polynomial when the x^8 bit
@@ -34,6 +40,7 @@ void gf256_init(void)
         GF_EXP[i] = GF_EXP[i - GF_MULTIPLICATIVE_ORDER];
     }
     GF_LOG[0] = 0;   /* no logarithm of 0; never read by the functions below */
+    built = true;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -62,6 +69,24 @@ uint8_t gf_mul_bitwise(uint8_t a, uint8_t b)
         shifted ^= GF_PRIMITIVE_POLYNOMIAL & (0u - ((shifted >> 8) & 1u));
     }
     return (uint8_t)product;
+}
+
+void gf_mul_add_row(uint8_t *dest, const uint8_t *src, uint8_t c, size_t length)
+{
+    /* c * x for each byte x of src, as the XOR of c * 2^bit over the set bits of x.  The eight
+     * multiples of the public coefficient are computed once; each byte then costs eight masked
+     * XORs, with no table indexed by, and no branch on, the (secret) data. */
+    uint8_t multiple[8];
+    for (int bit = 0; bit < 8; bit++) {
+        multiple[bit] = gf_mul_bitwise(c, (uint8_t)(1u << bit));
+    }
+    for (size_t b = 0; b < length; b++) {
+        uint8_t x = src[b], product = 0;
+        for (int bit = 0; bit < 8; bit++) {
+            product ^= multiple[bit] & (uint8_t)(0u - ((x >> bit) & 1u));
+        }
+        dest[b] ^= product;
+    }
 }
 
 uint8_t gf_inv(uint8_t a)

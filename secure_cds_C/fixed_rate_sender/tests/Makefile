@@ -1,92 +1,109 @@
 # Makefile -- builds and runs the tests for the secure link.
 #
-#   make          run all the tests (same as `make test`)
-#   make stream   unit tests of the byte stream (src/stream.c)
-#   make wire     unit tests of the wire format (src/wire.c), incl. Python vectors
-#   make block    unit tests of block building and reassembly (src/block.c)
-#   make link     end-to-end tests of the real sender over UDP on loopback
-#   make interop  C against the Python reference (needs the venv; see interop.sh)
-#   make asan     the stream tests with AddressSanitizer + UndefinedBehaviorSanitizer
-#   make tsan     the stream tests with ThreadSanitizer (checks the concurrent tests)
-#   make clean    remove what make built
-#   make DEBUG=1 link   the link tests with a sender that prints its statistics
+#   make              run every test: the unit tests, then the end-to-end link tests
+#   make unit         the unit tests only (no network, no real-time priority needed)
+#   make link         the end-to-end tests: the real programs over UDP on loopback
+#   make interop      the C programs against the Python reference (needs the venv; see interop.sh)
+#   make asan         the unit tests under AddressSanitizer + UndefinedBehaviorSanitizer
+#   make tsan         the lock-free rings (stream, ring) under ThreadSanitizer
+#   make clean        remove what make built
+#   make DEBUG=1 link the link tests with programs that print their statistics
 #
-# The link tests run the sender, which needs real-time priority and locked
-# memory.  On macOS an ordinary user usually has both.  On Linux, run
+# One unit-test program per module; `make NAME` builds and runs one:
+#   stream    the byte ring between the application and the transmit thread (src/stream.c)
+#   ring      the mailboxes between the peer's threads: SPSC ring, snapshot box (include/ring.h)
+#   wire      header, seal/open, symbols, incl. a Python-sealed packet       (src/wire.c)
+#   block     erasure-coded blocks and the receiver's reorder window         (src/block.c)
+#   session   passphrase identities, run keys, role -> channel               (src/session.c)
+#   keyframe  key-frame fragmentation and reassembly                         (src/keyframe.c)
+#   exchange  the classical and quantum-safe exchanges, vs Python vectors    (src/exchange.c)
+#   era       the engine: era schedule, carousel, key objects -> era keys    (src/era.c)
+#   persist   the counter files                                              (src/persist.c)
+#
+# The link tests run the real program, whose transmit thread needs real-time
+# priority and locked memory.  On macOS an ordinary user usually has both.  On Linux, run
 # `sudo make link`, or raise the limits:  ulimit -r 50; ulimit -l unlimited.
 
-CC      = cc
-SRC     = ..
-PRIM    = ../../primitives
-CFLAGS  = -std=c11 -O2 -g -Wall -Wextra -I. -I$(SRC)/include -I$(PRIM)/include -I$(PRIM)/tests
-LDFLAGS = -pthread
+CC        = cc
+SRC       = ..
+PRIM      = ../../primitives
+CFLAGS    = -std=c11 -O2 -g -Wall -Wextra -I. -I$(SRC)/include -I$(PRIM)/include -I$(PRIM)/tests \
+            -DCRYPTO_BACKEND='"in-house code (primitives/libcrypto.a)"'
+LDFLAGS   = -pthread
 LIBCRYPTO = $(PRIM)/libcrypto.a
 
 ifeq ($(DEBUG),1)
 CFLAGS += -DDEBUG
 endif
 
-# The modules each test links (plus libcrypto.a for the crypto).
-WIRE_SRC   = $(SRC)/src/wire.c
-BLOCK_SRC  = $(SRC)/src/block.c $(SRC)/src/stream.c $(SRC)/src/wire.c
-LINK_MODS  = $(SRC)/src/wire.c $(SRC)/src/session.c $(SRC)/src/block.c $(SRC)/src/stream.c
+# The modules each test program links, besides libcrypto.a.
+UNIT_TESTS    = stream ring wire block session keyframe exchange era persist
+MODS_stream   = stream
+MODS_ring     =
+MODS_wire     = wire
+MODS_block    = block stream wire
+MODS_session  = session exchange era keyframe
+MODS_keyframe = keyframe
+MODS_exchange = exchange
+MODS_era      = era exchange keyframe session
+MODS_persist  = persist
+MODS_link     = wire session exchange block stream keyframe era persist
 
-HEADERS = check.h $(wildcard $(SRC)/include/*.h)
+UNIT_BINS = $(UNIT_TESTS:%=test_%)
+ASAN_BINS = $(UNIT_TESTS:%=test_%_asan)
+TSAN_BINS = test_stream_tsan test_ring_tsan
+HEADERS   = check.h $(PRIM)/tests/test_main.h $(wildcard $(SRC)/include/*.h) $(wildcard $(PRIM)/tests/vectors/*.h)
 
-test: stream wire block link
+ASAN_CFLAGS = -O1 -fno-omit-frame-pointer -fsanitize=address,undefined
+TSAN_CFLAGS = -O1 -fsanitize=thread
+
+.SECONDEXPANSION:
+
+test: unit link
 
 all: test
 
-stream: test_stream
-	./test_stream
-wire: test_wire
-	./test_wire
-block: test_block
-	./test_block
+unit: $(UNIT_BINS)
+	@status=0; for t in $(UNIT_BINS); do echo "== $$t"; ./$$t || status=1; echo; done; exit $$status
+
+$(UNIT_TESTS): %: test_%
+	./test_$*
+
 link: test_link cdslink
 	./test_link ./cdslink
 
-asan: test_stream_asan
-	./test_stream_asan
-tsan: test_stream_tsan
-	./test_stream_tsan
+interop: cdslink
+	./interop.sh ./cdslink
+
+asan: $(ASAN_BINS)
+	@status=0; for t in $(ASAN_BINS); do echo "== $$t"; ./$$t || status=1; echo; done; exit $$status
+
+tsan: $(TSAN_BINS)
+	@status=0; for t in $(TSAN_BINS); do echo "== $$t"; ./$$t || status=1; echo; done; exit $$status
 
 # Build (or rebuild) the crypto library from its own directory.
 $(LIBCRYPTO): force
 	$(MAKE) -C $(PRIM)
 force:
 
-test_stream: test_stream.c $(SRC)/src/stream.c $(HEADERS)
-	$(CC) $(CFLAGS) $(LDFLAGS) test_stream.c $(SRC)/src/stream.c -o $@
+test_%: test_%.c $$(addprefix $(SRC)/src/,$$(addsuffix .c,$$(MODS_$$*))) $(HEADERS) $(LIBCRYPTO)
+	$(CC) $(CFLAGS) $(LDFLAGS) $< $(MODS_$*:%=$(SRC)/src/%.c) $(LIBCRYPTO) -o $@ -lm
 
-test_stream_asan: test_stream.c $(SRC)/src/stream.c $(HEADERS)
-	$(CC) $(CFLAGS) -O1 -fno-omit-frame-pointer -fsanitize=address,undefined $(LDFLAGS) \
-	    test_stream.c $(SRC)/src/stream.c -o $@
+test_%_asan: test_%.c $$(addprefix $(SRC)/src/,$$(addsuffix .c,$$(MODS_$$*))) $(HEADERS) $(LIBCRYPTO)
+	$(CC) $(CFLAGS) $(ASAN_CFLAGS) $(LDFLAGS) $< $(MODS_$*:%=$(SRC)/src/%.c) $(LIBCRYPTO) -o $@
 
-test_stream_tsan: test_stream.c $(SRC)/src/stream.c $(HEADERS)
-	$(CC) $(CFLAGS) -O1 -fsanitize=thread $(LDFLAGS) test_stream.c $(SRC)/src/stream.c -o $@
+test_%_tsan: test_%.c $$(addprefix $(SRC)/src/,$$(addsuffix .c,$$(MODS_$$*))) $(HEADERS) $(LIBCRYPTO)
+	$(CC) $(CFLAGS) $(TSAN_CFLAGS) $(LDFLAGS) $< $(MODS_$*:%=$(SRC)/src/%.c) $(LIBCRYPTO) -o $@
 
-test_wire: test_wire.c $(WIRE_SRC) $(HEADERS) $(LIBCRYPTO)
-	$(CC) $(CFLAGS) $(LDFLAGS) test_wire.c $(WIRE_SRC) $(LIBCRYPTO) -o $@
-
-test_block: test_block.c $(BLOCK_SRC) $(HEADERS) $(LIBCRYPTO)
-	$(CC) $(CFLAGS) $(LDFLAGS) test_block.c $(BLOCK_SRC) $(LIBCRYPTO) -o $@
-
-# test_link opens and reassembles the packets with the link's own modules.
-test_link: test_link.c $(LINK_MODS) $(HEADERS) $(LIBCRYPTO)
-	$(CC) $(CFLAGS) $(LDFLAGS) test_link.c $(LINK_MODS) $(LIBCRYPTO) -o $@ -lm
-
-# The program under test (run as --sender), built here from its sources.
-LINK_SOURCES = $(SRC)/main.c $(SRC)/src/sender.c $(SRC)/src/receiver.c $(SRC)/src/stream.c \
+# The program under test (one end of the link), built here from its sources.
+LINK_SOURCES = $(SRC)/main.c $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiver.c $(SRC)/src/era.c \
+               $(SRC)/src/exchange.c $(SRC)/src/keyframe.c $(SRC)/src/persist.c $(SRC)/src/stream.c \
                $(SRC)/src/wire.c $(SRC)/src/session.c $(SRC)/src/block.c \
-               $(SRC)/src/platform/sender_linux.c $(SRC)/src/platform/sender_mac.c
+               $(SRC)/src/platform/common.c $(SRC)/src/platform/sender_linux.c $(SRC)/src/platform/sender_mac.c
 cdslink: $(LINK_SOURCES) $(HEADERS) $(LIBCRYPTO)
 	$(CC) $(CFLAGS) $(LDFLAGS) $(LINK_SOURCES) $(LIBCRYPTO) -o $@
 
-interop: cdslink
-	./interop.sh ./cdslink
-
 clean:
-	rm -rf test_stream test_stream_asan test_stream_tsan test_wire test_block test_link cdslink *.dSYM
+	rm -rf $(UNIT_BINS) $(ASAN_BINS) $(TSAN_BINS) test_link cdslink *.dSYM
 
-.PHONY: all test stream wire block link interop asan tsan clean force
+.PHONY: all test unit link interop asan tsan clean force $(UNIT_TESTS)

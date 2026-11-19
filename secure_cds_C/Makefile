@@ -1,23 +1,87 @@
-# Makefile -- runs every test suite in this repository, one after the other.
+# Makefile -- every build and test target in this repository, from one place.
 #
-#   make test     primitives tests (10 programs), then the fixed_rate_sender tests
-#                 (FIFO unit tests, then the end-to-end link tests on loopback)
-#   make asan     the sanitizer builds of both suites
-#   make clean    remove what the suites built
+#   make help        this list
+#   make             build everything: primitives/libcrypto.a and fixed_rate_sender/cdslink
+#   make test        every test suite, in order: primitives (11 programs), then
+#                    fixed_rate_sender unit tests (9 programs), then the end-to-end
+#                    link tests (two real peers over loopback)
+#   make unit        the unit tests only: primitives plus fixed_rate_sender/tests `unit`
+#                    (no network, no real-time priority needed)
+#   make link        the end-to-end tests only (need real-time priority; see below)
+#   make longtest    the primitives tests over far more inputs (about a minute)
+#   make crosscheck  primitives/src against the vendored third-party libraries
+#   make libtest     the primitives suite against the third-party libraries (BACKEND=lib)
+#   make asan        the sanitizer builds of both suites (AddressSanitizer + UndefinedBehaviorSanitizer):
+#                    the primitives' Reed-Solomon, AEAD and ML-KEM tests, every fixed_rate_sender unit test
+#   make tsan        the lock-free mailboxes (stream, ring) under ThreadSanitizer
+#   make interop     the C programs against the Python reference in compare_py
+#                    (needs a Python with numpy, cryptography and kyber-py; see
+#                    fixed_rate_sender/tests/interop.sh and the PY variable)
+#   make bench       microseconds per primitive operation
+#   make vectors     regenerate primitives/tests/vectors/*.h from compare_py
+#                    (PYTHON=... selects the interpreter)
+#   make clean       remove everything the Makefiles built
 #
-# Each suite runs to completion even if an earlier one failed; the exit status
-# is non-zero if any of them failed.  See primitives/README.md and
-# fixed_rate_sender/tests/README.md for what the suites check.
+# A suite runs to completion even when an earlier one failed; the exit status
+# is non-zero if any failed.  Each directory's own Makefile runs its suite alone
+# (see primitives/README.md and fixed_rate_sender/tests/README.md).
+#
+# The link tests run the real peer, whose transmit thread refuses to start without real-time
+# priority and locked memory.  On macOS an ordinary user usually has both.  On
+# Linux, run them as root (`sudo make link`) or raise the limits:
+#     ulimit -r 50; ulimit -l unlimited
 
-SUITES = primitives fixed_rate_sender/tests
+PRIM = primitives
+LINK = fixed_rate_sender
+LINK_TESTS = $(LINK)/tests
+
+# Runs one make target in each listed directory, continuing past failures.
+define run_in
+	@status=0; for d in $(1); do echo "#### $$d: make $(2)"; $(MAKE) -C $$d $(2) || status=1; echo; done; exit $$status
+endef
+
+all:
+	$(MAKE) -C $(PRIM)
+	$(MAKE) -C $(LINK)
+
+help:
+	@sed -n '2,/^$$/p' Makefile | sed 's/^# \{0,1\}//'
 
 test:
-	@status=0; for d in $(SUITES); do echo "#### $$d"; $(MAKE) -C $$d test || status=1; echo; done; exit $$status
+	$(call run_in,$(PRIM) $(LINK_TESTS),test)
+
+unit:
+	@status=0; $(MAKE) -C $(PRIM) test || status=1; echo; $(MAKE) -C $(LINK_TESTS) unit || status=1; exit $$status
+
+link:
+	$(MAKE) -C $(LINK_TESTS) link
+
+longtest:
+	$(MAKE) -C $(PRIM) longtest
+
+crosscheck:
+	$(MAKE) -C $(PRIM) crosscheck
+
+libtest:
+	$(MAKE) -C $(PRIM) test BACKEND=lib
 
 asan:
-	@status=0; for d in $(SUITES); do echo "#### $$d (asan)"; $(MAKE) -C $$d asan || status=1; echo; done; exit $$status
+	$(call run_in,$(PRIM) $(LINK_TESTS),asan)
+
+tsan:
+	$(MAKE) -C $(LINK_TESTS) tsan
+
+interop:
+	$(MAKE) -C $(LINK_TESTS) interop
+
+bench:
+	$(MAKE) -C $(PRIM) bench
+
+vectors:
+	$(MAKE) -C $(PRIM) vectors
 
 clean:
-	@for d in $(SUITES); do $(MAKE) -C $$d clean; done
+	$(MAKE) -C $(PRIM) clean
+	$(MAKE) -C $(LINK) clean
 
-.PHONY: test asan clean
+.PHONY: all help test unit link longtest crosscheck libtest asan tsan interop bench vectors clean

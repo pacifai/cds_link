@@ -18,6 +18,7 @@
 #define HKDF_SHA256_H
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "sha256.h"
@@ -26,8 +27,8 @@ enum {
     /*
      * HKDF_OUTPUT_BYTES_MAX   Longest key this HKDF produces.
      *   Range:   up to 255 * 32 in the RFC.
-     *   Present: 32, one Expand block.  The protocol needs 32 (keys) and 4
-     *            (the generation mask), nothing longer.
+     *   Present: 32, one Expand block.  Every protocol key is 32 bytes;
+     *            nothing longer is derived.
      */
     HKDF_OUTPUT_BYTES_MAX = SHA256_DIGEST_BYTES
 };
@@ -43,9 +44,12 @@ enum {
  * @param info      context string, bound into the output
  * @param info_len  bytes of info
  * @param okm       receives the output keying material
- * @param okm_len   1 to HKDF_OUTPUT_BYTES_MAX; larger requests write nothing
+ * @param okm_len   1 to HKDF_OUTPUT_BYTES_MAX
+ * @return true; false for a length out of range, in which case all okm_len
+ *         bytes of okm are zeroed rather than left holding whatever was there
+ *         (every caller in this project passes a constant 32)
  */
-void hkdf_sha256(const uint8_t *salt, size_t salt_len,
+bool hkdf_sha256(const uint8_t *salt, size_t salt_len,
                  const uint8_t *ikm, size_t ikm_len,
                  const uint8_t *info, size_t info_len,
                  uint8_t *okm, size_t okm_len);

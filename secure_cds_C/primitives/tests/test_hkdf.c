@@ -139,7 +139,7 @@ static void check_hkdf(const uint8_t *salt, size_t salt_len, const uint8_t *ikm,
     CHECK(hex_to_bytes(okm_hex, expected) >= 32);
     hkdf_sha256(salt, salt_len, ikm, ikm_len, info, info_len, okm, 32);
     CHECK_BYTES(okm, expected, 32);
-    /* A shorter request is a prefix of the longer one (used for the 4-byte generation mask). */
+    /* A shorter request is a prefix of the longer one. */
     uint8_t four[4];
     hkdf_sha256(salt, salt_len, ikm, ikm_len, info, info_len, four, 4);
     CHECK_BYTES(four, expected, 4);
@@ -218,18 +218,21 @@ static void test_hkdf_wycheproof(void)
     }
 }
 
-/** Requests beyond one block are refused and write nothing. */
+/** Requests beyond one block are refused: false, and the requested bytes zeroed rather than left as they were. */
 static void test_hkdf_refuses_long_output(void)
 {
     uint8_t ikm[8] = {1, 2, 3, 4, 5, 6, 7, 8};
     uint8_t okm[40];
     memset(okm, 0xEE, sizeof okm);
-    hkdf_sha256(NULL, 0, ikm, sizeof ikm, NULL, 0, okm, 33);
-    for (size_t i = 0; i < sizeof okm; i++) {
-        CHECK_EQ(okm[i], 0xEE);
+    CHECK(!hkdf_sha256(NULL, 0, ikm, sizeof ikm, NULL, 0, okm, 33));
+    for (size_t i = 0; i < 33; i++) {
+        CHECK_MSG(okm[i] == 0, "okm[%zu] = 0x%02x after a refused request (want 0)", i, okm[i]);
     }
-    hkdf_sha256(NULL, 0, ikm, sizeof ikm, NULL, 0, okm, 0);
+    CHECK_EQ(okm[33], 0xEE);                                     /* nothing past the request */
+    memset(okm, 0xEE, sizeof okm);
+    CHECK(!hkdf_sha256(NULL, 0, ikm, sizeof ikm, NULL, 0, okm, 0));
     CHECK_EQ(okm[0], 0xEE);
+    CHECK(hkdf_sha256(NULL, 0, ikm, sizeof ikm, NULL, 0, okm, 32));
 }
 
 static const test_case_t tests[] = {

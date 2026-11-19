@@ -97,6 +97,13 @@ void chacha20poly1305_seal(const uint8_t key[AEAD_KEY_BYTES], const uint8_t nonc
                            const uint8_t *plaintext, size_t length,
                            uint8_t *ciphertext, uint8_t tag[AEAD_TAG_BYTES])
 {
+    if ((uint64_t)length > AEAD_MESSAGE_BYTES_MAX) {
+        /* The 32-bit block counter would wrap onto block 0, the MAC key.  Refuse: an all-zero
+         * tag and ciphertext, which no receiver accepts. */
+        memset(ciphertext, 0, length);
+        memset(tag, 0, AEAD_TAG_BYTES);
+        return;
+    }
     chacha20_xor(key, 1, nonce, plaintext, ciphertext, length);   /* blocks 1, 2, ...; block 0 is the MAC key */
     compute_tag(key, nonce, aad, aad_len, ciphertext, length, tag);
 }
@@ -106,6 +113,9 @@ bool chacha20poly1305_open(const uint8_t key[AEAD_KEY_BYTES], const uint8_t nonc
                            const uint8_t *ciphertext, size_t length,
                            const uint8_t tag[AEAD_TAG_BYTES], uint8_t *plaintext)
 {
+    if ((uint64_t)length > AEAD_MESSAGE_BYTES_MAX) {
+        return false;                       /* longer than RFC 8439 allows (P_MAX) */
+    }
     uint8_t expected[AEAD_TAG_BYTES];
     compute_tag(key, nonce, aad, aad_len, ciphertext, length, expected);
 

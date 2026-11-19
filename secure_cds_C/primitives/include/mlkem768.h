@@ -6,12 +6,11 @@
  * the holder of an encapsulation key ek lets anyone produce a ciphertext
  * and a 32-byte shared secret, and only the matching decapsulation key dk
  * recovers the secret from the ciphertext.  The protocol's quantum-safe
- * exchange (secure_link.py, `_KEM` lines 177-212 and `PQHybridExchange`
- * lines 278-398) uses it twice per generation, once in each direction, and
- * once per session against each side's static key.  The passphrase-derived
- * identities (`derive_identity`, lines 1204-1219) need the key generation
- * to be deterministic from its seeds, which is why these are FIPS 203's
- * "internal" forms: randomness is the caller's.  Key generation takes the
+ * mode (secure_link.py, `_KEM` and `Exchange`) uses it once per era in each
+ * direction: the receiver of a channel publishes an ML-KEM key beside its
+ * X25519 one, and the sender encapsulates to both (PROTOCOL.md section 2).
+ * These are FIPS 203's "internal" forms, deterministic from their seeds, so
+ * that randomness is the caller's and the tests are reproducible.  Key generation takes the
  * two 32-byte seeds d and z, and encapsulation takes the 32-byte message m.
  * For real keys and real encapsulations they must be fresh random bytes.
  *

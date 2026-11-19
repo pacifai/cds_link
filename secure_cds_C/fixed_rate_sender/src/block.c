@@ -13,7 +13,7 @@
  * over as soon as k of its symbols are present, rebuilt by the erasure code
  * if some sources are missing; a block too far behind the highest seen, or
  * one that has waited while LOSS_TIMEOUT_BLOCKS blocks' worth of later
- * packets arrived, is given up on.  The block the session joined in, and
+ * packets arrived, is given up on.  The block the run joined in, and
  * anything before it, is "prejoin": incomplete there is expected, not a loss.
  */
 
@@ -197,7 +197,7 @@ rx_drain_t rx_window_next(rx_window_t *window, const channel_t *channel, const r
     }
 
     /* Not enough yet: give up on it if the stream has clearly moved on.  A block
-     * before the one the session joined in is prejoin -- its absence is expected,
+     * before the one the run joined in is prejoin -- its absence is expected,
      * not a loss. */
     bool too_far = window->high_block - window->next_block > REORDER_WINDOW;
     bool waited  = window->later_packets >= (uint32_t)LOSS_TIMEOUT_BLOCKS * channel->m;

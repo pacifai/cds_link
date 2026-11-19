@@ -1,85 +1,58 @@
 /*
- * keyframe.c -- see keyframe.h.  Peer._fragment and the reassembly half of
- * Peer._key_frame, with fixed tables in place of the Python's deque and dicts.
+ * keyframe.c -- see keyframe.h.  Peer._fragments and the reassembly half of
+ * Peer._key_frame, with fixed tables in place of the Python's dicts.
  */
 
 #include <string.h>
 
 #include "bytes.h"
-#include "kdf.h"        /* MAX_GEN */
 #include "keyframe.h"
 
 /* ------------------------------------------------------------------------ */
 /* Fragment header                                                          */
 /* ------------------------------------------------------------------------ */
 
-void kf_pack_header(uint8_t out[KF_HEADER_BYTES], uint8_t kind, uint32_t gen, uint8_t idx, uint8_t total)
+void kf_pack_header(uint8_t out[KF_HEADER_BYTES], uint8_t kind, uint64_t num, uint8_t idx, uint8_t total)
 {
-    out[0] = kind;                     /* KF = struct.Struct(">BIBB") */
-    store_u32_be(out + 1, gen);
-    out[5] = idx;
-    out[6] = total;
+    out[0] = kind;                     /* KF = struct.Struct(">BQBB") */
+    store_u64_be(out + 1, num);
+    out[9]  = idx;
+    out[10] = total;
 }
 
-bool kf_parse(const uint8_t *body, size_t length, uint8_t *kind, uint32_t *gen, uint8_t *idx, uint8_t *total,
+bool kf_parse(const uint8_t *body, size_t length, uint8_t *kind, uint64_t *num, uint8_t *idx, uint8_t *total,
               const uint8_t **slice, size_t *slen)
 {
     if (length < KF_HEADER_BYTES) {
-        return false;                  /* process: `len(body) >= KF.size` */
+        return false;
     }
     *kind  = body[0];
-    *gen   = load_u32_be(body + 1);
-    *idx   = body[5];
-    *total = body[6];
+    *num   = load_u64_be(body + 1);
+    *idx   = body[9];
+    *total = body[10];
     *slice = body + KF_HEADER_BYTES;
     *slen  = length - KF_HEADER_BYTES;
     return true;
 }
 
-/* ------------------------------------------------------------------------ */
-/* Fragmenting                                                              */
-/* ------------------------------------------------------------------------ */
-
-void kf_frag_begin(kf_frag_t *f, uint8_t kind, uint32_t gen, const uint8_t *data, size_t length, uint16_t fps)
+unsigned kf_fragment(uint8_t kind, uint64_t num, const uint8_t *data, size_t length, uint16_t fps,
+                     uint8_t bodies[][FRAG_BODY_BYTES_MAX], uint16_t *lens, unsigned max)
 {
-    if (length > KX_OBJ_MAX_BYTES) {
-        length = KX_OBJ_MAX_BYTES;     /* never for a genuine object; caller's error */
+    unsigned total = length == 0 ? 1 : (unsigned)((length + fps - 1) / fps);   /* parts = slices "or [b'']" */
+    if (total > max || total > KF_TOTAL_MAX || fps + KF_HEADER_BYTES > FRAG_BODY_BYTES_MAX) {
+        return 0;
     }
-    f->active = true;
-    f->kind   = kind;
-    f->gen    = gen;
-    f->length = (uint16_t)length;
-    memcpy(f->data, data, length);
-    f->next   = 0;
-    f->total  = length == 0 ? 1 : (uint8_t)((length + fps - 1) / fps);   /* parts = slices "or [b'']" */
-    f->fps    = fps;
-}
-
-bool kf_frag_pending(const kf_frag_t *f)
-{
-    return f->active && f->next < f->total;
-}
-
-size_t kf_frag_next(kf_frag_t *f, uint8_t *body)
-{
-    size_t offset = (size_t)f->next * f->fps;
-    size_t slice  = offset < f->length ? f->length - offset : 0;
-    if (slice > f->fps) {
-        slice = f->fps;
+    for (unsigned i = 0; i < total; i++) {
+        size_t offset = (size_t)i * fps;
+        size_t slice  = offset < length ? length - offset : 0;
+        if (slice > fps) {
+            slice = fps;
+        }
+        kf_pack_header(bodies[i], kind, num, (uint8_t)i, (uint8_t)total);
+        memcpy(bodies[i] + KF_HEADER_BYTES, data + offset, slice);
+        lens[i] = (uint16_t)(KF_HEADER_BYTES + slice);
     }
-    kf_pack_header(body, f->kind, f->gen, f->next, f->total);
-    memcpy(body + KF_HEADER_BYTES, f->data + offset, slice);
-    f->next++;
-    if (f->next >= f->total) {
-        f->active = false;
-        secure_zero(f->data, sizeof f->data);
-    }
-    return KF_HEADER_BYTES + slice;
-}
-
-void kf_frag_drop(kf_frag_t *f)
-{
-    secure_zero(f, sizeof *f);
+    return total;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -88,21 +61,21 @@ void kf_frag_drop(kf_frag_t *f)
 
 void kf_reasm_clear(kf_reasm_t *r)
 {
-    secure_zero(r->slots, sizeof r->slots);
+    secure_zero(r, sizeof *r);
 }
 
-/** The slot holding (kind, gen), or NULL. */
-static kf_slot_t *find_slot(kf_reasm_t *r, uint8_t kind, uint32_t gen)
+/** The slot holding (kind, num), or NULL. */
+static kf_slot_t *find_slot(kf_reasm_t *r, uint8_t kind, uint64_t num)
 {
     for (unsigned i = 0; i < REASM_SLOTS; i++) {
-        if (r->slots[i].used && r->slots[i].kind == kind && r->slots[i].gen == gen) {
+        if (r->slots[i].used && r->slots[i].kind == kind && r->slots[i].num == num) {
             return &r->slots[i];
         }
     }
     return NULL;
 }
 
-/** A free slot, or the live slot with the lowest generation (evicting it). */
+/** A free slot, or the live slot with the lowest number (evicting it). */
 static kf_slot_t *take_slot(kf_reasm_t *r)
 {
     kf_slot_t *lowest = NULL;
@@ -110,7 +83,7 @@ static kf_slot_t *take_slot(kf_reasm_t *r)
         if (!r->slots[i].used) {
             return &r->slots[i];
         }
-        if (lowest == NULL || r->slots[i].gen < lowest->gen) {
+        if (lowest == NULL || r->slots[i].num < lowest->num) {
             lowest = &r->slots[i];
         }
     }
@@ -120,19 +93,19 @@ static kf_slot_t *take_slot(kf_reasm_t *r)
 }
 
 kf_feed_t kf_reasm_feed(kf_reasm_t *r, const uint8_t *body, size_t length, uint16_t fps,
-                        uint8_t *kind, uint32_t *gen, uint8_t *object, size_t *olen)
+                        uint8_t *kind, uint64_t *num, uint8_t *object, size_t *olen)
 {
     uint8_t        idx, total;
     const uint8_t *slice;
     size_t         slen;
-    if (!kf_parse(body, length, kind, gen, &idx, &total, &slice, &slen)) {
+    if (!kf_parse(body, length, kind, num, &idx, &total, &slice, &slen)) {
         return KF_IGNORED;
     }
-    if (*gen >= MAX_GEN) {
-        return KF_IGNORED;             /* reserved range: never a real generation */
+    if ((*kind != K_EK && *kind != K_CT) || slen > fps) {
+        return KF_IGNORED;             /* not an object this protocol has, or not a fragment of one */
     }
 
-    kf_slot_t *slot = find_slot(r, *kind, *gen);
+    kf_slot_t *slot = find_slot(r, *kind, *num);
     if (slot == NULL) {
         if (total == 0 || total > KF_TOTAL_MAX) {
             return KF_IGNORED;
@@ -143,19 +116,14 @@ kf_feed_t kf_reasm_feed(kf_reasm_t *r, const uint8_t *body, size_t length, uint1
         slot = take_slot(r);
         slot->used  = true;
         slot->kind  = *kind;
-        slot->gen   = *gen;
+        slot->num   = *num;
         slot->total = total;           /* the first fragment fixes the total */
     }
     if (slot->done || idx >= slot->total) {
         return KF_IGNORED;
     }
-    if (slen > fps) {
-        slen = fps;                    /* a slice can be no longer than the stride it is stored at */
-    }
-
     /* parts[idx] = slice: a repeat overwrites. */
-    uint8_t *at = slot->bytes + (size_t)idx * fps;
-    memcpy(at, slice, slen);
+    memcpy(slot->bytes + (size_t)idx * fps, slice, slen);
     slot->part_len[idx] = (uint16_t)slen;
     if (!(slot->have & (uint16_t)(1u << idx))) {
         slot->have |= (uint16_t)(1u << idx);
@@ -176,18 +144,18 @@ kf_feed_t kf_reasm_feed(kf_reasm_t *r, const uint8_t *body, size_t length, uint1
     return KF_COMPLETE;
 }
 
-void kf_reasm_drop(kf_reasm_t *r, uint8_t kind, uint32_t gen)
+void kf_reasm_drop(kf_reasm_t *r, uint8_t kind, uint64_t num)
 {
-    kf_slot_t *slot = find_slot(r, kind, gen);
+    kf_slot_t *slot = find_slot(r, kind, num);
     if (slot != NULL) {
         secure_zero(slot, sizeof *slot);
     }
 }
 
-void kf_reasm_prune(kf_reasm_t *r, int64_t below)
+void kf_reasm_prune(kf_reasm_t *r, uint64_t below)
 {
     for (unsigned i = 0; i < REASM_SLOTS; i++) {
-        if (r->slots[i].used && (int64_t)r->slots[i].gen < below) {
+        if (r->slots[i].used && r->slots[i].num < below) {
             secure_zero(&r->slots[i], sizeof r->slots[i]);
         }
     }

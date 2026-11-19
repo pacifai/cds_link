@@ -10,12 +10,13 @@
  *        unread, and the link treats it as lost (an erasure the FEC repairs).
  *
  * The associated data is sent in the clear but covered by the tag: the
- * protocol puts the packet header there (secure_link.py, line 742), so a
+ * protocol puts the packet header there (secure_link.py, Peer._next_packet), so a
  * header altered in flight fails the tag too.
  *
  * The key and nonce together must never be reused.  The protocol's nonce is
- * the packet counter (kdf.h, nonce_from_counter), which never repeats within
- * a session, and the key is fresh per session and generation.
+ * the packet counter (kdf.h, nonce_from_counter), which the sender never
+ * repeats, across restarts included (PROTOCOL.md 5.1), and every run and
+ * every era has its own key.
  *
  * See src/chacha20poly1305.c.
  */
@@ -35,6 +36,11 @@ enum {
     AEAD_NONCE_BYTES = CHACHA20_NONCE_BYTES,   /* 12 */
     AEAD_TAG_BYTES   = POLY1305_TAG_BYTES      /* 16 */
 };
+
+/* Longest message (RFC 8439 2.8, P_MAX = 2^38 - 64): beyond it the 32-bit block
+ * counter would wrap onto block 0, the Poly1305 key.  seal refuses (zero tag),
+ * open returns false. */
+#define AEAD_MESSAGE_BYTES_MAX UINT64_C(274877906880)
 
 /**
  * Encrypts and authenticates (RFC 8439 §2.8.1).

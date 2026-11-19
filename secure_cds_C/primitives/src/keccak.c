@@ -87,6 +87,8 @@ static void theta(uint64_t A[KECCAK_LANES])
     for (int i = 0; i < KECCAK_LANES; i++) {
         A[i] ^= D[i % 5];
     }
+    secure_zero(C, sizeof C);   /* the state may be secret (ML-KEM seeds, keys) */
+    secure_zero(D, sizeof D);
 }
 
 /* Rho (§3.2.2) and pi (§3.2.3) together: rotate each lane, then move it to (y, 2x+3y). */
@@ -99,6 +101,7 @@ static void rho_pi(uint64_t A[KECCAK_LANES])
         }
     }
     memcpy(A, B, sizeof B);
+    secure_zero(B, sizeof B);
 }
 
 /* Chi (§3.2.4): the only non-linear step; each lane XORs the AND of NOT its right neighbor and the one past it. */
@@ -110,6 +113,7 @@ static void chi(uint64_t A[KECCAK_LANES])
         for (int x = 0; x < 5; x++) {
             A[x + 5 * y] = row[x] ^ (~row[(x + 1) % 5] & row[(x + 2) % 5]);
         }
+        secure_zero(row, sizeof row);
     }
 }
 
@@ -257,11 +261,13 @@ void shake256_init(shake_t *ctx)
     sponge_init(ctx, SHAKE256_RATE_BYTES);
 }
 
-void shake_absorb(shake_t *ctx, const uint8_t *data, size_t length)
+bool shake_absorb(shake_t *ctx, const uint8_t *data, size_t length)
 {
-    if (!ctx->squeezing) {
-        sponge_absorb(ctx, data, length);
+    if (ctx->squeezing) {
+        return false;
     }
+    sponge_absorb(ctx, data, length);
+    return true;
 }
 
 void shake_squeeze(shake_t *ctx, uint8_t *out, size_t length)

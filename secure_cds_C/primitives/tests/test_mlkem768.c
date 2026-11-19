@@ -236,9 +236,15 @@ static void test_multiply_ntts_is_schoolbook(void)
         ntt_inverse(h);
         CHECK_BYTES(h, expected, sizeof h);
 
-        /* Accumulating twice gives twice the product. */
-        multiply_ntts_acc(h, f, g);   /* h is no longer in the NTT domain, but linearity holds either way */
-        (void)h;
+        /* Accumulating twice in the NTT domain gives twice the product: the function adds, it does not overwrite. */
+        memset(h, 0, sizeof h);
+        multiply_ntts_acc(h, f, g);
+        multiply_ntts_acc(h, f, g);
+        ntt_inverse(h);
+        for (unsigned i = 0; i < N; i++) {
+            CHECK_MSG(h[i] == (uint16_t)((2u * expected[i]) % Q), "coefficient %u: got %u, want 2 * %u mod q = %u",
+                      i, h[i], expected[i], (2u * expected[i]) % Q);
+        }
     }
 }
 

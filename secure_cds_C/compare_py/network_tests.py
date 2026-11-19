@@ -115,6 +115,13 @@ class RecordParser:
                 continue
             end = pos + REC.size + n + CRC.size
             if n_buf < end:
+                # Incomplete: wait for more bytes, unless a complete, valid record already starts
+                # inside the span this header claims.  Genuine records never overlap, so then this
+                # header is a stray magic in a damaged payload (its length field is noise, up to
+                # max_payload), and waiting would hold back every good record behind it.
+                if self._valid_record_within(pos + 1, end):
+                    pos += 1; self.skipped += 1
+                    continue
                 break
             if zlib.crc32(bytes(buf[pos + 2:end - CRC.size])) != CRC.unpack_from(buf, end - CRC.size)[0]:
                 self.bad_crc += 1
@@ -124,6 +131,20 @@ class RecordParser:
             pos = end
         del buf[:pos]
         return out
+
+    def _valid_record_within(self, start, limit):
+        """Whether a complete record with a good header and CRC starts in buf[start:limit]."""
+        buf, n_buf = self.buf, len(self.buf)
+        i = buf.find(MAGIC, start, limit)
+        while i >= 0:
+            if n_buf - i >= REC.size:
+                _, rtype, _, _, n = REC.unpack_from(buf, i)
+                end = i + REC.size + n + CRC.size
+                if (T_DATA <= rtype <= T_MARK and n <= self.max_payload and end <= n_buf
+                        and zlib.crc32(bytes(buf[i + 2:end - CRC.size])) == CRC.unpack_from(buf, end - CRC.size)[0]):
+                    return True
+            i = buf.find(MAGIC, i + 1, limit)
+        return False
 
 
 class Payloads:
@@ -198,7 +219,7 @@ ATTACK_HELP = {
     "tamper":    "flip one bit of a packet                     (authentication rejects it; it then counts as a dropped packet)",
     "duplicate": "send packets twice                           (the copy must be ignored)",
     "replay":    "re-send earlier packets                      (old packets must never be delivered again)",
-    "forge":     "inject made-up packets under the real session (must all be rejected)",
+    "forge":     "inject made-up packets under the real run id (must all be rejected)",
     "reorder":   "hold packets back by up to --attack-window   (delivery order must not change)",
     "delay":     "hold packets back by --attack-ms             (late packets are still delivered)",
 }
@@ -258,35 +279,27 @@ def pipeline_s(cfg):
 
 def channel_config(direction, pps, size):
     """A forward ('fwd': external -> enclave) or backward ('bwd') configuration at the given
-    packet rate and size.  The key period, switch delay and repeat interval keep their preset
-    DURATIONS, so changing the packet rate does not change how often keys are exchanged."""
+    packet rate and size.  The era keeps its preset DURATION, so changing the packet rate does
+    not change how often keys change -- except that an era must hold two full carousel passes
+    in either mode (PROTOCOL.md 3.1), which puts a floor under era_blocks on slow channels."""
     preset = L.forward_config if direction == "fwd" else L.backward_config
     base = preset()
     interval = 1.0 / pps if pps else base.interval
     size = size or base.packet_size
-    blocks = lambda n: max(1, round(n * base.interval / interval))
-    era = max(2, blocks(base.era_blocks))
-    cfg = preset(packet_size=size, interval=interval, era_blocks=era,
-                 key_switch_blocks=min(era, blocks(base.key_switch_blocks)),
-                 key_repeat_blocks=min(era, blocks(base.key_repeat_blocks)))
+    cfg = preset(packet_size=size, interval=interval)
+    era = max(2, round(base.era_blocks * base.interval / interval))
+    floor = max(-(-2 * L.Peer.carousel_fragments(cfg, mode) // cfg.key_rows(mode)) for mode in L.MODES)
+    cfg.era_blocks = max(era, floor)
     cfg.validate()
     return cfg
 
 
-def goodput_bps(cfg):
-    return cfg.k * cfg.app_per_symbol * 8 / (cfg.m * cfg.interval)
-
-
 def usable_bps(cfg, mode):
-    """Goodput left for data after key traffic.  Classical keys are 32 bytes per key period and
-    do not matter.  Quantum-safe key objects are kilobytes and are repeated, which on a small
-    channel takes the whole key_share; on a large one it is a few percent."""
-    good = goodput_bps(cfg)
-    if mode != "pq":
-        return 0.97 * good
-    block_s = cfg.m * cfg.interval
-    key_bps = 8 * (2 * (1216 + 1097) / (cfg.key_repeat_blocks * block_s) + (1216 + 2185) / (cfg.era_blocks * block_s))
-    return good - min(good * cfg.key_share, key_bps) * 1.05
+    """Goodput left for data after key traffic: key frames occupy key_rows of the k source rows
+    of every block (1 in both modes on the forward channel; 1 classical / 2 quantum-safe on the
+    backward channel), whether or not there is anything to announce (PROTOCOL.md 5.5)."""
+    good = (cfg.k - cfg.key_rows(mode)) * cfg.app_per_symbol * 8 / (cfg.m * cfg.interval)
+    return 0.97 * good
 
 
 class Params:
@@ -440,8 +453,8 @@ def link_stats(peer):
     rx, tx = peer.rx, peer.tx
     queued, size, drops = socket_queue(peer.sock)
     return {"rx_queue_bytes": queued, "rx_buffer_bytes": size, "rx_kernel_drops": drops,
-            "sent": tx["sent"], "slips": tx["slips"], "gen_jumps": tx.get("gen_jumps", 0),
-            "accepted": rx["accepted"], "rejected": rx["rejected"], "rejected_future": rx["rejected_future"],
+            "sent": tx["sent"], "slips": tx["slips"],
+            "accepted": rx["accepted"], "rejected": rx["rejected"],
             "not_ready": rx["not_ready"], "lost_blocks": rx["lost_blocks"], "lost_by_timeout": rx["lost_by_timeout"],
             "prejoin_blocks": rx.get("prejoin_blocks", 0), "recovered_blocks": rx["recovered_blocks"],
             "max_used_gen": rx["max_used_gen"], "bootstrap_pkts": rx["bootstrap_pkts"],
@@ -831,7 +844,7 @@ def origin_step(P, keys, payloads, idx, pps, log):
         res["link_up_s"] = round(time.perf_counter() - t0, 2)
         if not res["came_up"]:
             rx = peer.rx
-            arrived = rx["accepted"] + rx["rejected"] + rx["rejected_future"] + rx["not_ready"] + rx["late"]
+            arrived = rx["accepted"] + rx["rejected"] + rx["not_ready"] + rx["late"]
             if arrived == 0:
                 hint = (f"no packets arrived on port {P.listen} at all: check that the {P.R} is running, "
                         f"the address and ports on both ends, and any firewall")
@@ -1102,8 +1115,9 @@ def fmt_link(d, late_pct):
     if d is None:
         return "no report received"
     return (f"sent {d['sent']:,} packets ({late_pct:.1f} % late); received {d['accepted']:,} authentic, "
-            f"rejected {d['rejected']:,} forged/corrupt + {d['rejected_future']:,} implausible; "
-            f"blocks delivered {d['recovered_blocks']:,}, lost {d['lost_blocks']:,}; key generation {d['max_used_gen']}")
+            f"rejected {d['rejected']:,} forged/corrupt; "
+            f"blocks delivered {d['recovered_blocks']:,}, lost {d['lost_blocks']:,}; "
+            f"data under era keys: {'yes' if d['max_used_gen'] >= 0 else 'no (K0 only)'}")
 
 
 def print_step(P, r, log):

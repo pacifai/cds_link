@@ -8,16 +8,21 @@
  *
  * with 2 (the polynomial x) as the generator: its powers 2^0, 2^1, ... 2^254
  * run through every non-zero element once.  These are the same choices as
- * the Python reference (secure_link.py, `_PRIM` and `_init_gf`, lines 65-80),
+ * the Python reference (secure_link.py, `_PRIM` and `_init_gf`),
  * so the two implementations compute identical repair symbols.
  *
- * Two multiplications are provided:
- *   gf_mul          by logarithm tables, as the Python does.  One table
- *                   lookup each way, no conditionals on the operands.
+ * Three multiplications are provided:
+ *   gf_mul          by logarithm tables, as the Python does.  It branches on
+ *                   a zero operand and indexes tables by the operands, so
+ *                   its timing depends on them: use it on public values only
+ *                   (the code's coefficients, the decoder's matrix).
  *   gf_mul_bitwise  shift-and-reduce, eight fixed steps of AND, XOR and
  *                   shift with no tables.  This is the form that maps
  *                   directly onto hardware, and the reference the tests
  *                   check gf_mul against.
+ *   gf_mul_add_row  dest ^= c * src over a row of bytes, constant-time in
+ *                   the bytes of src: what the Reed-Solomon code runs on
+ *                   plaintext symbols.
  *
  * See src/gf256.c.
  */
@@ -25,6 +30,7 @@
 #ifndef GF256_H
 #define GF256_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* ------------------------------------------------------------------------ */
@@ -80,6 +86,17 @@ uint8_t gf_mul(uint8_t a, uint8_t b);
  * @return the product
  */
 uint8_t gf_mul_bitwise(uint8_t a, uint8_t b);
+
+/**
+ * dest[b] ^= c * src[b] for every b < length.  Constant-time in src: no table
+ * lookup indexed by, and no branch on, a byte of src.  c is public.
+ *
+ * @param dest    the row to add into
+ * @param src     the row to scale (may be secret)
+ * @param c       the coefficient
+ * @param length  bytes in each row
+ */
+void gf_mul_add_row(uint8_t *dest, const uint8_t *src, uint8_t c, size_t length);
 
 /**
  * The multiplicative inverse: 2^(255 - log a), so that a * inv(a) = 1.

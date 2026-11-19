@@ -1,16 +1,16 @@
 /*
  * platform.h -- what the sender needs from the operating system.
  *
- * These functions cover the parts of the sender that differ between Linux
-  * and macOS.  There is one implementation of each per platform:
-  *
-  *     ../src/platform/sender_linux.c   (Linux)
-  *     ../src/platform/sender_mac.c     (macOS)
-  *
-  * Each of those files is guarded by an #if on its own platform macro
-  * (__linux__ or __APPLE__), so the build can compile both files on every
-  * platform: the file for the other platform expands to an empty translation
-  * unit and contributes no symbols.
+ * The parts of the sender that differ between Linux and macOS, one
+ * implementation of each per platform, plus what they share:
+ *
+ *     src/platform/sender_linux.c   Linux
+ *     src/platform/sender_mac.c     macOS
+ *     src/platform/common.c         both (platform_random)
+ *
+ * Each platform file is guarded by its platform macro (__linux__ or
+ * __APPLE__), so every build compiles all three: the file for the other
+ * platform is an empty translation unit.
  */
 
 #ifndef PLATFORM_H
@@ -37,9 +37,8 @@ typedef struct {
 
 /**
  * Fills a buffer with random bytes from the operating system (getentropy).
- * The one system call the link's setup needs with no user-space substitute;
- * it is called once, in sender_start(), for the session id, never from the
- * sender thread, so the data path itself still makes no system calls.
+ * Called by the engine (peer.c) for the run id and for every era's key
+ * seeds, never from the transmit thread.
  *
  * @param out     receives `length` bytes
  * @param length  how many
@@ -109,11 +108,19 @@ extern const char *const no_separate_core_reason;
  * Locks in memory everything the sender thread touches.  Called from main
  * after the thread has started.
  *
- * @param region  start of the sender memory region (FIFO included)
+ * @param region  start of the sender memory region (stream and block included)
  * @param size    bytes at `region`
  * @param thread  the sender thread, whose stack is also locked
  * @return 0, or an errno value
  */
 int lock_memory(const void *region, size_t size, pthread_t thread);
+
+/**
+ * Locks one more region the sender thread reads (the era snapshot box, which
+ * lives outside the sender).  On Linux lock_memory() already locked it.
+ *
+ * @return 0, or an errno value
+ */
+int lock_region(const void *region, size_t size);
 
 #endif /* PLATFORM_H */

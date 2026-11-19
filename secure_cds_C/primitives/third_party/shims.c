@@ -124,13 +124,15 @@ void hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data, size_t
 /* HKDF-SHA256                                                              */
 /* ------------------------------------------------------------------------ */
 
-void hkdf_sha256(const uint8_t *salt, size_t salt_len, const uint8_t *ikm, size_t ikm_len,
+bool hkdf_sha256(const uint8_t *salt, size_t salt_len, const uint8_t *ikm, size_t ikm_len,
                  const uint8_t *info, size_t info_len, uint8_t *okm, size_t okm_len)
 {
-    if (okm_len > HKDF_OUTPUT_BYTES_MAX) {
-        return;                            /* this library's one-block limit (hkdf_sha256.h) */
+    if (okm_len == 0 || okm_len > HKDF_OUTPUT_BYTES_MAX) {
+        memset(okm, 0, okm_len);           /* this library's one-block limit (hkdf_sha256.h) */
+        return false;
     }
     lib_hkdf_sha256(salt, salt_len, ikm, ikm_len, info, info_len, okm, okm_len);
+    return true;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -234,12 +236,13 @@ void shake256_init(shake_t *ctx)
     ctx->squeezing = false;
 }
 
-void shake_absorb(shake_t *ctx, const uint8_t *data, size_t length)
+bool shake_absorb(shake_t *ctx, const uint8_t *data, size_t length)
 {
     if (ctx->squeezing) {
-        return;                            /* keccak.h: absorbing after squeezing has begun is ignored */
+        return false;                      /* keccak.h: absorbing after squeezing has begun is refused */
     }
     lib_shake_absorb(ctx->state, &ctx->position, ctx->rate, data, length);
+    return true;
 }
 
 void shake_squeeze(shake_t *ctx, uint8_t *out, size_t length)

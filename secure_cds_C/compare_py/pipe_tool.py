@@ -4,16 +4,18 @@ pipe_tool.py -- one end of the secure link as a plain byte pipe, for testing
 the C implementation against this Python reference.
 
     python3 pipe_tool.py --role enclave|external --listen PORT --dest HOST:PORT
-                         --secret PHRASE [--idle SECONDS] [--mode classical|pq]
+                         (--secret PHRASE | --key-file F --psk-share-file F)
+                         [--idle SECONDS] [--mode classical|pq]
 
 Bytes read on stdin are fed into the link; bytes delivered by the link are
 written to stdout, exactly as received, with no framing added.  Both roles
 send and receive (the enclave sends the backward channel and receives the
 forward one; the external the reverse), so one run of this tool is the peer
-of a C `cdslink --sender` or `cdslink --receiver` with the *other* role.
+of a C `cdslink` peer running with the *other* role.
 
-Keys come from the passphrase the same way secure_link.py's --secret does
-(derive_psk and derive_identity), so the C side must use the same phrase.
+Keys come from key files (secure_link.py --keygen) or, for testing, from a
+passphrase the same way secure_link.py's --secret derives them; the C side
+must use the same files or the same phrase.
 
 The process ends when stdin has hit end-of-file, everything fed has been
 sent, and two block times have passed; or, if --idle is given, when no
@@ -32,17 +34,25 @@ def main(argv):
     ap.add_argument("--role", choices=L.ROLES, required=True)
     ap.add_argument("--listen", type=int, required=True, metavar="PORT", help="local UDP port to receive on")
     ap.add_argument("--dest", required=True, metavar="HOST:PORT", help="where this side sends")
-    ap.add_argument("--secret", required=True, help="shared passphrase")
+    keys = ap.add_mutually_exclusive_group(required=True)
+    keys.add_argument("--secret", help="testing only: shared passphrase")
+    keys.add_argument("--key-file", help="this end's key file")
+    ap.add_argument("--psk-share-file", help="the PSK's second share (with --key-file)")
     ap.add_argument("--mode", choices=L.EXCHANGES, default="classical")
     ap.add_argument("--idle", type=float, default=0.0, metavar="SECONDS",
                     help="exit after this long without a received packet (0 = never)")
     ap.add_argument("--bind", default="127.0.0.1", help="local interface (default 127.0.0.1)")
     a = ap.parse_args(argv)
 
-    peer_role = "external" if a.role == "enclave" else "enclave"
-    psk = L.derive_psk(a.secret)
-    own_sk, _ = L.derive_identity(a.secret, a.role.encode(), a.mode)
-    _, peer_pk = L.derive_identity(a.secret, peer_role.encode(), a.mode)
+    if a.key_file is not None:
+        if a.psk_share_file is None:
+            ap.error("--key-file needs --psk-share-file")
+        psk, own_sk, peer_pk = L.load_keys(a.role, a.key_file, a.psk_share_file)
+    else:
+        peer_role = "external" if a.role == "enclave" else "enclave"
+        psk = L.derive_psk(a.secret)
+        own_sk, _ = L.derive_identity(a.secret, a.role.encode(), a.mode)
+        _, peer_pk = L.derive_identity(a.secret, peer_role.encode(), a.mode)
 
     out = sys.stdout.buffer
     last_rx = [time.monotonic()]

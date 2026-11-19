@@ -1,14 +1,6 @@
 /*
- * util.h -- small general-purpose helpers.
- *
- * The byte-order helpers that used to live here are now in the primitives'
- * bytes.h (load/store_u16/u32/u64), which the wire format uses directly.
- * What remains is command-line parsing, which depends on nothing else, so
- * this header no longer pulls in sender.h (sleep_one_interval moved there,
- * where the sender type it needs is defined).
- *
- * The one function is `static inline` so this header can be included from any
- * number of source files without a separate .c file.
+ * util.h -- command-line parsing shared by main.c and the tests.  Depends on
+ * nothing else in the link; `static inline` so it needs no .c file.
  */
 
 #ifndef UTIL_H

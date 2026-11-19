@@ -168,6 +168,7 @@ static void mul(fe o, const fe a, const fe b)
     memcpy(o, t, 16 * sizeof t[0]);
     carry(o);
     carry(o);
+    secure_zero(t, sizeof t);   /* products of secret limbs */
 }
 
 /* o = a^2 */
@@ -192,6 +193,7 @@ static void invert(fe o, const fe i)
         }
     }
     memcpy(o, c, sizeof c);
+    secure_zero(c, sizeof c);
 }
 
 /* ------------------------------------------------------------------------ */
