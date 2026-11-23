@@ -1,22 +1,10 @@
 # Secure Two-Way Link
 
-> **The Python reference.** This directory is the Python implementation of the link, and
-> the reference for the C port in
-> [`../secure_cds_C/fixed_rate_sender`](../secure_cds_C/fixed_rate_sender);
-> `secure_cds_C/primitives/tests/gen_vectors.py` and the interop test read it.  It
-> implements the protocol written up in [`PROTOCOL.md`](../secure_cds_C/PROTOCOL.md)
-> (version 9).  The original implementation (protocol version 7) is in this repository's
-> git history.  `pipe_tool.py` runs one end of the link as a raw byte pipe for the interop
-> test.
+> **The Python reference.** This directory is the Python implementation of the link, and the reference for the C port in [`../secure_cds_C/fixed_rate_sender`](../secure_cds_C/fixed_rate_sender); [`secure_cds_C/primitives/tests/gen_vectors.py`](../secure_cds_C/primitives/tests/gen_vectors.py) and the interop test read it.  It implements the protocol written up in [`PROTOCOL.md`](../secure_cds_C/PROTOCOL.md) (version 9).  The original implementation (protocol version 7) is in this repository's git history.  [`pipe_tool.py`](pipe_tool.py) runs one end of the link as a raw byte pipe for the interop test.
 
-The slides, [`Overview.pptx`](Overview.pptx), present the approach, with the measured
-results of the threat suite, the micro-benchmarks and the live throughput sweep.  The
-figures are those of `link_tests.py` here, measured on 2026-11-20 on an Apple M3 Pro; the
-slide notes say how.
+The slides, [`Overview.pptx`](../Overview.pptx) in the repository root, present the approach, with the measured results of the threat suite, the micro-benchmarks and the live throughput sweep.  The figures are those of [`link_tests.py`](link_tests.py) here, measured on 2026-11-20 on an Apple M3 Pro; the slide notes say how.
 
-A secure link across a hostile network between two hosts: the **external**, on the
-outside, and the **enclave**, a protected host (for example, one holding model
-weights).
+A secure link across a hostile network between two hosts: the **external**, on the outside, and the **enclave**, a protected host (for example, one holding model weights).
 
 The link is two independent one-way UDP channels (data diodes):
 
@@ -27,12 +15,7 @@ The link is two independent one-way UDP channels (data diodes):
              backward: 256-byte packets, 500 per second            (defaults)
 ```
 
-Each channel sends fixed-size packets at a constant rate, with decoys (symbol type
-`dummy`) when idle, so traffic analysis reveals neither timing nor volume. Every packet is sealed with AEAD.
-Losses are repaired by forward error correction (FEC), never retransmission; nothing
-is acknowledged. Keys are renewed about once a second, in numbered **eras**, by an
-independent key exchange per direction, which gives forward secrecy and
-post-compromise security.
+Each channel sends fixed-size packets at a constant rate, with decoys (symbol type `dummy`) when idle, so traffic analysis reveals neither timing nor volume. Every packet is sealed with AEAD. Losses are repaired by forward error correction (FEC), never retransmission; nothing is acknowledged. Keys are renewed about once a second, in numbered **eras**, by an independent key exchange per direction, which gives forward secrecy and post-compromise security.
 
 Two modes differ only in the key exchange:
 
@@ -41,8 +24,7 @@ Two modes differ only in the key exchange:
 | `classical` | X25519 |
 | `pq` (quantum-safe) | Hybrid X25519 + ML-KEM-768 |
 
-> **Status.** A complete, tested reference implementation in Python, not a hardened
-> production library. See [Limitations](#limitations).
+> **Status.** A complete, tested reference implementation in Python, not a hardened production library. See [Limitations](#limitations).
 
 ---
 
@@ -82,19 +64,15 @@ Two modes differ only in the key exchange:
 
 | File | Contents |
 |---|---|
-| `secure_link.py` | The protocol, as a Python module. Run directly: a smoke test, or one end of a two-machine demo. |
-| `network_tests.py` | End-to-end tests of a running link, across two hosts or two local processes. |
-| `unit_tests.py` | 100 seeded unit tests of the components. |
-| `link_tests.py` | The threat suite and benchmarks, run in one process. |
-| `pipe_tool.py` | One end of the link as a raw byte pipe (stdin in, stdout out), for the C interop test. |
-| `reqs.sh` | Installs the Python packages: `numpy`, `cryptography`, `pqcrypto`, `kyber-py`. |
-| `Overview.pptx` | The slides: approach, threats, measured results. |
+| [`secure_link.py`](secure_link.py) | The protocol, as a Python module. Run directly: a smoke test, or one end of a two-machine demo. |
+| [`network_tests.py`](network_tests.py) | End-to-end tests of a running link, across two hosts or two local processes. |
+| [`unit_tests.py`](unit_tests.py) | 100 seeded unit tests of the components. |
+| [`link_tests.py`](link_tests.py) | The threat suite and benchmarks, run in one process. |
+| [`pipe_tool.py`](pipe_tool.py) | One end of the link as a raw byte pipe (stdin in, stdout out), for the C interop test. |
+| [`reqs.sh`](reqs.sh) | Installs the Python packages: `numpy`, `cryptography`, `pqcrypto`, `kyber-py`. |
 | `README.md` | This file. |
 
-The C tests read this directory too: `../secure_cds_C/primitives/tests/gen_vectors.py`
-generates their expected values from `secure_link.py`, and
-`../secure_cds_C/fixed_rate_sender/tests/interop.sh` runs `pipe_tool.py` against the C
-peer.
+The C tests read this directory too: [`../secure_cds_C/primitives/tests/gen_vectors.py`](../secure_cds_C/primitives/tests/gen_vectors.py) generates their expected values from [`secure_link.py`](secure_link.py), and [`../secure_cds_C/fixed_rate_sender/tests/interop.sh`](../secure_cds_C/fixed_rate_sender/tests/interop.sh) runs [`pipe_tool.py`](pipe_tool.py) against the C peer.
 
 ### Installation
 
@@ -106,13 +84,9 @@ pip install pqcrypto             # quantum-safe mode: ML-KEM-768, fast
 pip install kyber-py             # quantum-safe mode: ML-KEM-768, pure Python
 ```
 
-Quantum-safe mode needs either ML-KEM library; `pqcrypto` is used when both are
-installed. Classical mode needs no ML-KEM library, for its key files or for the
-passphrase derivation. Quantum-safe identities include ML-KEM-768 keys, so deriving
-them from a passphrase needs `kyber-py`.
+Quantum-safe mode needs either ML-KEM library; `pqcrypto` is used when both are installed. Classical mode needs no ML-KEM library, for its key files or for the passphrase derivation. Quantum-safe identities include ML-KEM-768 keys, so deriving them from a passphrase needs `kyber-py`.
 
-If `pip` refuses a system-wide install, use a virtual environment:
-`python3 -m venv linkenv && source linkenv/bin/activate`.
+If `pip` refuses a system-wide install, use a virtual environment: `python3 -m venv linkenv && source linkenv/bin/activate`.
 
 ### Check that it works
 
@@ -124,9 +98,9 @@ python3 network_tests.py echo --duration 10 --seed 1   # end-to-end, two local p
 
 | Command | Expected |
 |---|---|
-| `secure_link.py` | One line per mode, with `intact=True` for each channel. |
-| `unit_tests.py` | Ends with `OK`. |
-| `network_tests.py` | Ends with `VERDICT: PASS`. |
+| [`secure_link.py`](secure_link.py) | One line per mode, with `intact=True` for each channel. |
+| [`unit_tests.py`](unit_tests.py) | Ends with `OK`. |
+| [`network_tests.py`](network_tests.py) | Ends with `VERDICT: PASS`. |
 
 Without an ML-KEM library, the first two skip their quantum-safe parts and still pass.
 
@@ -138,13 +112,12 @@ Without an ML-KEM library, the first two skip their quantum-safe parts and still
 
 | Tool | The question it answers |
 |---|---|
-| `unit_tests.py` | Is each component correct: FEC, key exchange, packet format, timers? |
-| `link_tests.py` | Does the protocol resist each attack in the [threat model](#threat-model)? What is the per-packet cost? Both ends run in one process. |
-| `network_tests.py` | Does a deployed link deliver data intact, at what rate, and under attack? |
-| `secure_link.py` | Does it run (smoke test)? What does a live link look like (two-machine demo)? |
+| [`unit_tests.py`](unit_tests.py) | Is each component correct: FEC, key exchange, packet format, timers? |
+| [`link_tests.py`](link_tests.py) | Does the protocol resist each attack in the [threat model](#threat-model)? What is the per-packet cost? Both ends run in one process. |
+| [`network_tests.py`](network_tests.py) | Does a deployed link deliver data intact, at what rate, and under attack? |
+| [`secure_link.py`](secure_link.py) | Does it run (smoke test)? What does a live link look like (two-machine demo)? |
 
-All four cover both modes. Options are listed in the
-[Command-line reference](#command-line-reference).
+All four cover both modes. Options are listed in the [Command-line reference](#command-line-reference).
 
 ### Component tests: `unit_tests.py` and `link_tests.py`
 
@@ -156,27 +129,17 @@ python3 link_tests.py bench              # per-packet CPU cost
 python3 link_tests.py sweep              # live throughput sweep
 ```
 
-- **Unit tests** are seeded. A failure report names the seed and test, so it can be
-  reproduced. Quantum-safe tests are skipped without an ML-KEM library.
-- **The threat suite** runs 24 scenarios per mode and reports each as **PASS**,
-  **FAIL** or **GAP** (a known limitation, shown on every run). Expect no FAIL, two
-  GAPs in classical mode (a quantum adversary with the PSK, passive and active) and
-  none in quantum-safe mode; see
-  [Limitations](#limitations). It requires an ML-KEM library.
-- **`bench` and `sweep`** measure one host, with both ends in one process. For a real
-  link, use `network_tests.py scale`.
+- **Unit tests** are seeded. A failure report names the seed and test, so it can be reproduced. Quantum-safe tests are skipped without an ML-KEM library.
+- **The threat suite** runs 24 scenarios per mode and reports each as **PASS**, **FAIL** or **GAP** (a known limitation, shown on every run). Expect no FAIL, two GAPs in classical mode (a quantum adversary with the PSK, passive and active) and none in quantum-safe mode; see [Limitations](#limitations). It requires an ML-KEM library.
+- **`bench` and `sweep`** measure one host, with both ends in one process. For a real link, use `network_tests.py scale`.
 
 ### Testing a real link: `network_tests.py`
 
 Tests a deployed link, across two hosts or two local processes.
 
-The **origin** sends numbered, checksummed **records** (1,000 bytes by default). The
-other end verifies each record and echoes it, and the origin compares. One host can
-therefore report which records were lost, in which direction, and any that returned
-corrupted, duplicated or reordered.
+The **origin** sends numbered, checksummed **records** (1,000 bytes by default). The other end verifies each record and echoes it, and the origin compares. One host can therefore report which records were lost, in which direction, and any that returned corrupted, duplicated or reordered.
 
-The origin is the External by default: records go out on the forward channel to the Weight Enclave and back
-on the backward. `--origin-role enclave` swaps the ends.
+The origin is the External by default: records go out on the forward channel to the Weight Enclave and back on the backward. `--origin-role enclave` swaps the ends.
 
 #### The three tests
 
@@ -186,8 +149,7 @@ on the backward. `--origin-role enclave` swaps the ends.
 | `scale` | Steps up the packet rate of the origin's channel and reports the highest rate sustained. |
 | `attack` | `echo` under injected attacks (`--attacks`, `--attack-rate`). A corrupted record delivered is a failure; loss is a warning unless `--max-loss` is set. |
 
-Every test requires `--duration` and `--seed`. The seed determines the record
-contents and every attack decision, so a run is reproducible.
+Every test requires `--duration` and `--seed`. The seed determines the record contents and every attack decision, so a run is reproducible.
 
 #### Running it
 
@@ -199,8 +161,7 @@ python3 network_tests.py scale  --duration 60 --seed 1 --pps-list 1000,2000,4000
 python3 network_tests.py attack --duration 30 --seed 1 --attacks drop,tamper --attack-rate 0.05
 ```
 
-Two hosts: use identical options apart from `--role`, `--peer` and `--listen`, and
-start the echoing end first (the enclave, by default).
+Two hosts: use identical options apart from `--role`, `--peer` and `--listen`, and start the echoing end first (the enclave, by default).
 
 ```bash
 enclave$  python3 network_tests.py echo --duration 30 --seed 1 --secret "..." --role enclave  --peer EXTERNAL_HOST:5001 --listen 5000
@@ -216,34 +177,24 @@ external$ python3 network_tests.py echo --duration 30 --seed 1 --secret "..." --
 | **FAIL** | A record returned corrupted, duplicated or reordered, or loss exceeded `--max-loss`. |
 | **ERROR** | The test could not run: no link, or mismatched options. |
 
-The report also lists each lost record (time sent, direction), both ends' link
-counters over the same measurement window, and host health: achieved versus
-configured packet rate, receive-queue depth, kernel drops, and round-trip trend.
+The report also lists each lost record (time sent, direction), both ends' link counters over the same measurement window, and host health: achieved versus configured packet rate, receive-queue depth, kernel drops, and round-trip trend.
 
-A host that cannot hold the configured rate looks healthy at first, then drops data.
-If one is flagged, find the sustainable rate with `scale` and set `--external-pps` or
-`--enclave-pps`.
+A host that cannot hold the configured rate looks healthy at first, then drops data. If one is flagged, find the sustainable rate with `scale` and set `--external-pps` or `--enclave-pps`.
 
 #### Quantum-safe mode
 
-Add `--mode pq` on both ends. The key objects grow from 32 bytes to 2,304 (`EK`) and
-2,208 (`CT`) bytes, so the backward channel reserves two key rows per block instead of
-one: its goodput at the defaults is 0.41 Mbit/s instead of 0.48 (the forward channel
-keeps one row either way, 10.6 Mbit/s). The tests size their load accordingly. Compare
-the modes by sustained packet rate, not Mbit/s.
+Add `--mode pq` on both ends. The key objects grow from 32 bytes to 2,304 (`EK`) and 2,208 (`CT`) bytes, so the backward channel reserves two key rows per block instead of one: its goodput at the defaults is 0.41 Mbit/s instead of 0.48 (the forward channel keeps one row either way, 10.6 Mbit/s). The tests size their load accordingly. Compare the modes by sustained packet rate, not Mbit/s.
 
 ### Two-machine demo: `secure_link.py`
 
-Run with a role, `secure_link.py` is one end of a live link. Each end sends a numbered
-line twice a second and prints lines sent (`TX`), lines received (`RX`) and alarms.
-Start order does not matter.
+Run with a role, [`secure_link.py`](secure_link.py) is one end of a live link. Each end sends a numbered line twice a second and prints lines sent (`TX`), lines received (`RX`) and alarms. Start order does not matter.
 
 ```bash
 external$ python3 secure_link.py --external ENCLAVE_HOST:5000  --listen 5001 --secret "..."
 enclave$  python3 secure_link.py --enclave  EXTERNAL_HOST:5001 --listen 5000 --secret "..."
 ```
 
-For verdicts, loss accounting and reproducible runs, use `network_tests.py`.
+For verdicts, loss accounting and reproducible runs, use [`network_tests.py`](network_tests.py).
 
 ---
 
@@ -275,9 +226,7 @@ enclave.flush()                           # deliver anything still buffered
 print("delivered", len(received), "bytes")
 ```
 
-`feed()` queues bytes and blocks while the queue is full. Received bytes arrive in
-order through the callback, in arbitrary chunks. For the other direction, use
-`enclave.feed()` and `on_external_data`.
+`feed()` queues bytes and blocks while the queue is full. Received bytes arrive in order through the callback, in arbitrary chunks. For the other direction, use `enclave.feed()` and `on_external_data`.
 
 ### Building peers yourself
 
@@ -299,57 +248,33 @@ enclave = L.Peer("enclave", psk, send_cfg=bwd, recv_cfg=fwd, on_data=handle_byte
                  counter_file="enclave.counter", high_water_file="enclave.high")
 ```
 
-Both ends need identical channel settings, the same mode, and the same version of
-`secure_link.py`; otherwise each rejects the other's packets. `close()` releases the
-UDP port.
+Both ends need identical channel settings, the same mode, and the same version of [`secure_link.py`](secure_link.py); otherwise each rejects the other's packets. `close()` releases the UDP port.
 
-`counter_file` persists this end's packet counter across restarts and `high_water_file`
-the highest counter accepted from the peer (PROTOCOL.md 5.1). Both are one 8-byte
-value, written to a temporary name and renamed into place. Without them the counter
-starts from the wall clock and no high-water mark is held, so packets of an earlier run
-are not recognised as old: a testing mode, in which replay protection does not survive a
-restart.
+`counter_file` persists this end's packet counter across restarts and `high_water_file` the highest counter accepted from the peer (PROTOCOL.md 5.1). Both are one 8-byte value, written to a temporary name and renamed into place. Without them the counter starts from the wall clock and no high-water mark is held, so packets of an earlier run are not recognised as old: a testing mode, in which replay protection does not survive a restart.
 
 ### Keys to provision
 
-- **Pre-shared key (PSK).** 32 bytes held by both ends and mixed into every derived
-  key, as **two 32-byte shares kept in two places** (`psk_from_shares(a, b)`): a leak of
-  one location gives no PSK. Alone, even whole, it can neither decrypt nor impersonate.
-- **Identity keys.** A long-term X25519 key pair per end, in both modes. Each end holds
-  its own private key and the peer's public key; a run cannot be adopted without them,
-  and every era key is bound to both (the sender's secret and the receiver's), so the
-  holder of one end's keys cannot pose as the other end.
-- **Quantum-safe mode adds** a long-term ML-KEM-768 key pair per end (`kem-secret-key`,
-  `peer-kem-public-key`) and a 32-byte **pair secret** (`pair-secret`), the same in both
-  key files. The pair secret is mixed into `K0` and every era key, and the ML-KEM keys
-  add two encapsulations to each era secret, so even a quantum attacker holding the
-  whole PSK needs one end's key file to break the link.
+- **Pre-shared key (PSK).** 32 bytes held by both ends and mixed into every derived key, as **two 32-byte shares kept in two places** (`psk_from_shares(a, b)`): a leak of one location gives no PSK. Alone, even whole, it can neither decrypt nor impersonate.
+- **Identity keys.** A long-term X25519 key pair per end, in both modes. Each end holds its own private key and the peer's public key; a run cannot be adopted without them, and every era key is bound to both (the sender's secret and the receiver's), so the holder of one end's keys cannot pose as the other end.
+- **Quantum-safe mode adds** a long-term ML-KEM-768 key pair per end (`kem-secret-key`, `peer-kem-public-key`) and a 32-byte **pair secret** (`pair-secret`), the same in both key files. The pair secret is mixed into `K0` and every era key, and the ML-KEM keys add two encapsulations to each era secret, so even a quantum attacker holding the whole PSK needs one end's key file to break the link.
 
 ```sh
 python3 secure_link.py --keygen keys/     # enclave.key, external.key, psk-share-b.key
 ```
 
-Install `enclave.key` on the enclave and `external.key` on the external (mode 0600),
-and `psk-share-b.key` on both, somewhere apart from the key file: another disk, a token,
-a separately provisioned secret store. Then run with `--key-file` and `--psk-share-file`,
-or in code:
+Install `enclave.key` on the enclave and `external.key` on the external (mode 0600), and `psk-share-b.key` on both, somewhere apart from the key file: another disk, a token, a separately provisioned secret store. Then run with `--key-file` and `--psk-share-file`, or in code:
 
 ```python
 psk, sk, peer_pk = L.load_keys("enclave", "keys/enclave.key", "/secure/psk-share-b.key")
 ```
 
-Deriving everything from one passphrase (`--secret`, `derive_psk`, `derive_identity`)
-remains for tests: one phrase then gives the PSK and both identity keys, and can be
-guessed offline from a single recorded packet.
+Deriving everything from one passphrase (`--secret`, `derive_psk`, `derive_identity`) remains for tests: one phrase then gives the PSK and both identity keys, and can be guessed offline from a single recorded packet.
 
-**Era keys** are ephemeral: each era the receiver of a channel publishes a fresh public
-key, the sender encapsulates to it, and both delete the old secrets. That is the source
-of forward secrecy and post-compromise security.
+**Era keys** are ephemeral: each era the receiver of a channel publishes a fresh public key, the sender encapsulates to it, and both delete the old secrets. That is the source of forward secrecy and post-compromise security.
 
 ### Configuration
 
-Each channel is a `ProtocolConfig`. `forward_config()` and `backward_config()` return
-the defaults, and keywords override them: `forward_config(interval=0.001, r=8)`.
+Each channel is a `ProtocolConfig`. `forward_config()` and `backward_config()` return the defaults, and keywords override them: `forward_config(interval=0.001, r=8)`.
 
 | Setting | Meaning | Default (forward / backward) |
 |---|---|---|
@@ -370,12 +295,9 @@ the defaults, and keywords override them: `forward_config(interval=0.001, r=8)`.
 | `clock_tolerance` | How fast the delay baseline may creep, in seconds per second, to allow for two drifting clocks. | 0.0001 |
 | `socket_buffer_s` | Seconds of traffic the socket buffers are sized for. | 1 |
 
-An era must have room for two full carousel passes, `era_blocks × key_rows ≥ 2 × cycle`
-(PROTOCOL.md 3.1); `Peer` checks this at start-up.
+An era must have room for two full carousel passes, `era_blocks × key_rows ≥ 2 × cycle` (PROTOCOL.md 3.1); `Peer` checks this at start-up.
 
-**The backward rate is an exfiltration bound.** It caps what can leak out of the
-enclave through this link, so set the backward `interval` and `packet_size` to the
-leak rate you accept.
+**The backward rate is an exfiltration bound.** It caps what can leak out of the enclave through this link, so set the backward `interval` and `packet_size` to the leak rate you accept.
 
 ### Monitoring and alarms
 
@@ -387,28 +309,15 @@ Set `peer.on_alarm = callback`; it is called as `callback(kind, detail)`:
 | `"stall"` | No packet has opened under an era key for `stall_eras` of the peer's eras, whatever arrived meanwhile (nothing, data under `K0`, junk, a replayed or locked-out run). Keys are not being renewed: the key rows are being dropped, the peer holds no key of ours, a rolled-back counter file has locked the peer out, or the peer has gone silent. |
 | `"delay"` | A packet arrived more than `delay_alarm_s` behind the fastest path seen. Disabled by default. |
 
-`peer.health()` returns `max_used_gen` (the newest peer era opened under an era key),
-`gen_stalled`, `worst_delay_s`, `lost_blocks`, `lost_by_timeout`, `gen_stall_alarms` and
-`delay_alarms`. `peer.rx` and `peer.tx` hold running counters: among them `old_run`
-(packets of another run at or below the high-water mark), `untried` (unknown run ids
-over the trial budget), `runs` (peer runs adopted), `rejoin`, `not_ready` (data of an
-era whose key is not yet held), `bootstrap_pkts` (rows opened under `K0`),
-`k0_data_dropped` (application symbols refused because they arrived under `K0` or in a
-key row), `eras_keyed` and `key_objects`; `tx["stale_peer_eks"]` counts peer keys
-dropped as not heard for `keep_dk − 1` eras, and `rx["errors"]` / `tx["errors"]` a
-thread that stopped on an exception (also reported as an `"error"` alarm); blocks sent
-before a receiver joined are counted in `rx["prejoin_blocks"]`, not as loss.
+`peer.health()` returns `max_used_gen` (the newest peer era opened under an era key), `gen_stalled`, `worst_delay_s`, `lost_blocks`, `lost_by_timeout`, `gen_stall_alarms` and `delay_alarms`. `peer.rx` and `peer.tx` hold running counters: among them `old_run` (packets of another run at or below the high-water mark), `untried` (unknown run ids over the trial budget), `runs` (peer runs adopted), `rejoin`, `not_ready` (data of an era whose key is not yet held), `bootstrap_pkts` (rows opened under `K0`), `k0_data_dropped` (application symbols refused because they arrived under `K0` or in a key row), `eras_keyed` and `key_objects`; `tx["stale_peer_eks"]` counts peer keys dropped as not heard for `keep_dk − 1` eras, and `rx["errors"]` / `tx["errors"]` a thread that stopped on an exception (also reported as an `"error"` alarm); blocks sent before a receiver joined are counted in `rx["prejoin_blocks"]`, not as loss.
 
-A peer run with `start()` services its own timers. If you call `process()` yourself,
-also call `peer.tick()` periodically. `peer.pending_chunks()` reports how many
-`feed()` chunks are still queued.
+A peer run with `start()` services its own timers. If you call `process()` yourself, also call `peer.tick()` periodically. `peer.pending_chunks()` reports how many `feed()` chunks are still queued.
 
 ---
 
 ## Command-line reference
 
-Each tool also prints its options with `--help`, except `link_tests.py`, which takes
-positional arguments only.
+Each tool also prints its options with `--help`, except [`link_tests.py`](link_tests.py), which takes positional arguments only.
 
 ### `network_tests.py`
 
@@ -416,8 +325,7 @@ positional arguments only.
 python3 network_tests.py {echo|scale|attack} --duration SECONDS --seed N [options]
 ```
 
-The **origin** is the end that sends the records and checks the echoes: the external,
-unless `--origin-role enclave`.
+The **origin** is the end that sends the records and checks the echoes: the external, unless `--origin-role enclave`.
 
 #### Every test
 
@@ -496,13 +404,11 @@ unless `--origin-role enclave`.
 | `--fault none\|corrupt\|duplicate\|reorder\|drop` | Makes the echoing end damage records deliberately, to confirm the test reports it. Needs `--echo full`. Default `none`. |
 | `--fault-every N` | Apply `--fault` to every Nth echoed record. Default 50. |
 
-Exit code: 0 for PASS or WARN, 1 for FAIL (and for WARN with `--strict`), 2 for
-ERROR.
+Exit code: 0 for PASS or WARN, 1 for FAIL (and for WARN with `--strict`), 2 for ERROR.
 
 ### `secure_link.py`
 
-With no arguments, runs the smoke test. With a role, runs one end of the two-machine
-demo.
+With no arguments, runs the smoke test. With a role, runs one end of the two-machine demo.
 
 | Option | Meaning |
 |---|---|
@@ -551,45 +457,20 @@ python3 link_tests.py [WHAT] [MODE ...]
 
 ### How it works
 
-**FEC.** The byte stream is cut into fixed-size symbols, one per packet. Each block is
-`k` source symbols plus `r` repair symbols from a systematic Reed–Solomon erasure code
-over GF(2⁸). Any `k` of the `k + r` packets recover the block.
+**FEC.** The byte stream is cut into fixed-size symbols, one per packet. Each block is `k` source symbols plus `r` repair symbols from a systematic Reed–Solomon erasure code over GF(2⁸). Any `k` of the `k + r` packets recover the block.
 
-**Constant-rate traffic.** A pacer emits one packet per `interval`, substituting
-encrypted decoys when idle. Size and rate never vary, so an observer learns neither
-timing nor volume.
+**Constant-rate traffic.** A pacer emits one packet per `interval`, substituting encrypted decoys when idle. Size and rate never vary, so an observer learns neither timing nor volume.
 
-**The protocol.** The wire format, the keys and the key schedule are those of
-[PROTOCOL.md](../secure_cds_C/PROTOCOL.md), sections 1 to 5, the one place they are written out; the C
-port follows the same note byte for byte. What this module adds on top, by name:
+**The protocol.** The wire format, the keys and the key schedule are those of [PROTOCOL.md](../secure_cds_C/PROTOCOL.md), sections 1 to 5, the one place they are written out; the C port follows the same note byte for byte. What this module adds on top, by name:
 
-- **Packets and the counter** (PROTOCOL.md 1, 5.1): a 32-byte header with version 9,
-  the run's `run_id` and an 8-byte counter, then one sealed symbol. The counter never
-  repeats across restarts (`counter_file`), and orders everything: `block = counter // m`,
-  `era = block // era_blocks`, key rows first in every block. Replay protection is a
-  comparison with the receiver's high-water mark (`high_water_file`).
-- **Keys** (PROTOCOL.md 2): `K0` per sender run seals the key rows; the era key `K_g`, from
-  one exchange per era and direction (`Exchange`, X25519 plus ML-KEM-768 in quantum-safe
-  mode), seals the data rows and repairs. A packet that fails authentication is an
-  erasure. No application data travels under `K0`: such eras carry decoys, and a receiver
-  refuses data from any block with a data row or repair under `K0` (`k0_data_dropped`).
-  The derivations are `psk_from_shares`, `pq_static_secret`, `derive_root`,
-  `packet_key` and `era_secret`.
-- **Key rows and the carousel** (PROTOCOL.md 3, 4.1): fixed rows of every block cycle
-  through `EK(g)`, `CT(g)` and `CT(g+1)`. Decapsulation keys are kept for `keep_dk` own
-  eras; a peer key not heard for `keep_dk − 1` eras is dropped (`stale_peer_eks`). At a
-  rate other than the preset, `forward_config` and `backward_config` size the eras with
-  `era_blocks_at_rate`, so they keep the preset's length in seconds (PROTOCOL.md 3.1).
-- **A new run of the peer** (PROTOCOL.md 5.3): dropped without key work at or below the
-  high-water mark, otherwise tried at most once per `m` packets per kind of row
-  (`untried`, `old_run`, `runs`).
+- **Packets and the counter** (PROTOCOL.md 1, 5.1): a 32-byte header with version 9, the run's `run_id` and an 8-byte counter, then one sealed symbol. The counter never repeats across restarts (`counter_file`), and orders everything: `block = counter // m`, `era = block // era_blocks`, key rows first in every block. Replay protection is a comparison with the receiver's high-water mark (`high_water_file`).
+- **Keys** (PROTOCOL.md 2): `K0` per sender run seals the key rows; the era key `K_g`, from one exchange per era and direction (`Exchange`, X25519 plus ML-KEM-768 in quantum-safe mode), seals the data rows and repairs. A packet that fails authentication is an erasure. No application data travels under `K0`: such eras carry decoys, and a receiver refuses data from any block with a data row or repair under `K0` (`k0_data_dropped`). The derivations are `psk_from_shares`, `pq_static_secret`, `derive_root`, `packet_key` and `era_secret`.
+- **Key rows and the carousel** (PROTOCOL.md 3, 4.1): fixed rows of every block cycle through `EK(g)`, `CT(g)` and `CT(g+1)`. Decapsulation keys are kept for `keep_dk` own eras; a peer key not heard for `keep_dk − 1` eras is dropped (`stale_peer_eks`). At a rate other than the preset, `forward_config` and `backward_config` size the eras with `era_blocks_at_rate`, so they keep the preset's length in seconds (PROTOCOL.md 3.1).
+- **A new run of the peer** (PROTOCOL.md 5.3): dropped without key work at or below the high-water mark, otherwise tried at most once per `m` packets per kind of row (`untried`, `old_run`, `runs`).
 
 ### Threat model
 
-The adversary controls the network and may observe, inject, modify, drop, reorder,
-delay and replay packets in both directions, and may obtain one of the PSK's two shares.
-Quantum-safe mode also assumes harvest-now-decrypt-later: recorded traffic, a future
-quantum computer, and a leaked PSK. Which secret protects against what:
+The adversary controls the network and may observe, inject, modify, drop, reorder, delay and replay packets in both directions, and may obtain one of the PSK's two shares. Quantum-safe mode also assumes harvest-now-decrypt-later: recorded traffic, a future quantum computer, and a leaked PSK. Which secret protects against what:
 
 | Job | Provided by | If the PSK leaks (both shares) |
 |---|---|---|
@@ -618,22 +499,14 @@ The PSK never encrypts data and only needs to stay secret while the link runs.
 | Silencing or delaying a channel | A truncated block is declared lost after a timeout; late packets are still delivered, with an optional delay alarm. |
 | Quantum computer (quantum-safe mode) | Every era secret includes an ML-KEM-768 encapsulation to an ephemeral key and one to each end's static ML-KEM key, and `K0` and every era key include the pair secret. An active quantum attacker who also holds the whole PSK still needs one end's key file: without it, it can neither forge key rows nor substitute an `EK`. |
 
-`link_tests.py threats` exercises every row. One gap remains, in classical mode: the
-first entry under [Limitations](#limitations).
+`link_tests.py threats` exercises every row. One gap remains, in classical mode: the first entry under [Limitations](#limitations).
 
 ### Performance
 
-Rates depend on the host; measure with `python3 link_tests.py bench` (per-packet
-CPU cost and the per-era exchange, both ends in one process), `python3 link_tests.py
-sweep` (a live loopback throughput sweep) and `network_tests.py scale` (a real link).
+Rates depend on the host; measure with `python3 link_tests.py bench` (per-packet CPU cost and the per-era exchange, both ends in one process), `python3 link_tests.py sweep` (a live loopback throughput sweep) and `network_tests.py scale` (a real link).
 
-- **Per-packet cost is the same in both modes.** They differ in the size of the key
-  objects: 32 bytes against 2,304 (`EK`) and 2,208 (`CT`) in quantum-safe mode, which
-  is why the backward channel reserves two key rows per block instead of one. Each
-  quantum-safe era costs each end about four more ML-KEM operations than the ephemeral
-  exchange alone.
-- **Goodput.** The key rows are reserved in every block, so throughput is below the
-  wire rate by `key_rows / k` for good. At the default rates (PROTOCOL.md 5.5):
+- **Per-packet cost is the same in both modes.** They differ in the size of the key objects: 32 bytes against 2,304 (`EK`) and 2,208 (`CT`) in quantum-safe mode, which is why the backward channel reserves two key rows per block instead of one. Each quantum-safe era costs each end about four more ML-KEM operations than the ephemeral exchange alone.
+- **Goodput.** The key rows are reserved in every block, so throughput is below the wire rate by `key_rows / k` for good. At the default rates (PROTOCOL.md 5.5):
 
   | Channel | Mode | `key_rows` | Goodput |
   |---|---|---|---|
@@ -641,11 +514,8 @@ sweep` (a live loopback throughput sweep) and `network_tests.py scale` (a real l
   | backward | classical | 1 of 8 | 0.48 Mbit/s |
   | backward | quantum-safe | 2 of 8 | 0.41 Mbit/s |
 
-  The backward channel is the exfiltration bound, so less goodput there is no loss to
-  security. `ProtocolConfig.describe()` prints the bound for any configuration.
-- **Timing degrades before throughput.** Packets start leaving late well below the
-  per-packet processing ceiling, because each peer's threads share Python's GIL. The C
-  port, with a dedicated transmit core, holds timing much closer to that ceiling.
+  The backward channel is the exfiltration bound, so less goodput there is no loss to security. `ProtocolConfig.describe()` prints the bound for any configuration.
+- **Timing degrades before throughput.** Packets start leaving late well below the per-packet processing ceiling, because each peer's threads share Python's GIL. The C port, with a dedicated transmit core, holds timing much closer to that ceiling.
 
 ### Limitations
 
@@ -653,68 +523,31 @@ sweep` (a live loopback throughput sweep) and `network_tests.py scale` (a real l
 
 Reported as GAP by the threat suite.
 
-1. **Classical mode against a quantum computer.** Recorded classical-mode traffic can
-   be decrypted by an attacker who later has a quantum computer and the PSK. Use
-   quantum-safe mode where that is in scope.
+1. **Classical mode against a quantum computer.** Recorded classical-mode traffic can be decrypted by an attacker who later has a quantum computer and the PSK. Use quantum-safe mode where that is in scope.
 
-The scenario "Stolen identity key + pre-shared key" passes: the holder of one end's
-identity key and the PSK can start a run the other end adopts (a denial of service),
-but cannot key an era or deliver data, because every era key is bound to both ends'
-identities and nothing travels under `K0`.
+The scenario "Stolen identity key + pre-shared key" passes: the holder of one end's identity key and the PSK can start a run the other end adopts (a denial of service), but cannot key an era or deliver data, because every era key is bound to both ends' identities and nothing travels under `K0`.
 
 #### Documented and accepted
 
-2. **Bootstrap window.** The first era of a run, and any era prepared without a peer
-   key, is under `K0`: PSK and identity keys only, no forward secrecy, and classical
-   protection only, even in quantum-safe mode. At a restart that is about two seconds.
-   No data travels in it: `feed()` buffers until the first era key is in place and the
-   data rows carry decoys meanwhile. The receiver raises a stall alarm after
-   `stall_eras` eras without a key, checked on every received datagram (whatever becomes
-   of it) and when idle, so neither silence nor a stream of rejected packets (a rolled-back
-   counter file, junk at line rate) hides it.
-3. **Classical mode has no pair secret.** In classical mode an attacker with the whole
-   PSK and a quantum computer recovers the X25519 static secret and so `K0`. Quantum-safe
-   mode closes this with the pair secret and the ML-KEM identities; both PSK shares and
-   one end's key file are then needed (PROTOCOL.md 5.6 and 8).
-4. **Targeted loss of key rows while the receiver lacks the era key.** A receiver that
-   holds the era key repairs lost key rows by FEC; one that does not cannot (repairs are
-   under that key) and depends on the carousel's repeats. An on-path attacker who drops
-   exactly the key rows can hold such a receiver out, at a cost of one or two packets per
-   block; a denial of service, not a disclosure, reported by the stall alarm. The
-   "Key rows at public positions" scenario shows both cases.
+2. **Bootstrap window.** The first era of a run, and any era prepared without a peer key, is under `K0`: PSK and identity keys only, no forward secrecy, and classical protection only, even in quantum-safe mode. At a restart that is about two seconds. No data travels in it: `feed()` buffers until the first era key is in place and the data rows carry decoys meanwhile. The receiver raises a stall alarm after `stall_eras` eras without a key, checked on every received datagram (whatever becomes of it) and when idle, so neither silence nor a stream of rejected packets (a rolled-back counter file, junk at line rate) hides it.
+3. **Classical mode has no pair secret.** In classical mode an attacker with the whole PSK and a quantum computer recovers the X25519 static secret and so `K0`. Quantum-safe mode closes this with the pair secret and the ML-KEM identities; both PSK shares and one end's key file are then needed (PROTOCOL.md 5.6 and 8).
+4. **Targeted loss of key rows while the receiver lacks the era key.** A receiver that holds the era key repairs lost key rows by FEC; one that does not cannot (repairs are under that key) and depends on the carousel's repeats. An on-path attacker who drops exactly the key rows can hold such a receiver out, at a cost of one or two packets per block; a denial of service, not a disclosure, reported by the stall alarm. The "Key rows at public positions" scenario shows both cases.
 
 #### Not yet addressed
 
-5. **No attestation binding.** Nothing proves an identity key lives in genuine enclave
-   hardware. Establish that at provisioning.
+5. **No attestation binding.** Nothing proves an identity key lives in genuine enclave hardware. Establish that at provisioning.
 6. **No key rotation.** Replacing the PSK or an identity key requires a restart.
-7. **Metadata is visible.** Endpoints, packet rate and size, the run id and the packet
-   counter can be observed. Tunnel the link to hide them.
-8. **Loss beyond the FEC budget is permanent.** A block that loses more than `r`
-   packets is gone; nothing is retransmitted. For bursty loss, raise `r`. Interleaving
-   would also help but is not implemented.
-9. **A lost block leaves a hole.** Delivery is in order, so a lost block's bytes are
-   missing from the stream and a `"loss"` alarm is raised. The application must
-   resynchronise; the record framing in `network_tests.py` is one way.
-10. **Pairwise only.** One external and one enclave. More ends need a link each, with
-    its own keys.
-11. **MTU and buffers.** Keep `packet_size` at or below about 1,200 bytes to avoid
-    fragmentation. The kernel may grant smaller socket buffers than requested (Linux:
-    `net.core.rmem_max`); `peer.socket_buffers` shows what was granted. Filtering by
-    source address in front of the receiver sheds floods.
-12. **The counter file can be rolled back.** A restored older counter file makes the
-    sender reuse counters; the keys are fresh (the run id is), so no nonce is reused,
-    but the receiver rejects the reused counters until they pass its high-water mark: a
-    lock-out, reported by the stall alarm, cleared by resetting the receiver's
-    high-water file. A hardware monotonic counter would remove the case.
+7. **Metadata is visible.** Endpoints, packet rate and size, the run id and the packet counter can be observed. Tunnel the link to hide them.
+8. **Loss beyond the FEC budget is permanent.** A block that loses more than `r` packets is gone; nothing is retransmitted. For bursty loss, raise `r`. Interleaving would also help but is not implemented.
+9. **A lost block leaves a hole.** Delivery is in order, so a lost block's bytes are missing from the stream and a `"loss"` alarm is raised. The application must resynchronise; the record framing in [`network_tests.py`](network_tests.py) is one way.
+10. **Pairwise only.** One external and one enclave. More ends need a link each, with its own keys.
+11. **MTU and buffers.** Keep `packet_size` at or below about 1,200 bytes to avoid fragmentation. The kernel may grant smaller socket buffers than requested (Linux: `net.core.rmem_max`); `peer.socket_buffers` shows what was granted. Filtering by source address in front of the receiver sheds floods.
+12. **The counter file can be rolled back.** A restored older counter file makes the sender reuse counters; the keys are fresh (the run id is), so no nonce is reused, but the receiver rejects the reused counters until they pass its high-water mark: a lock-out, reported by the stall alarm, cleared by resetting the receiver's high-water file. A hardware monotonic counter would remove the case.
 
 #### Implementation caveats
 
-13. **Not hardened.** Pure Python: keys cannot be reliably zeroized, and the hot path
-    is not constant-time. A production version belongs in a native runtime that
-    provides both; the C port in [`fixed_rate_sender`](../secure_cds_C/fixed_rate_sender) is one.
-14. **One host understates the rate.** Both ends share its processors. Two hosts
-    sustain higher rates.
+13. **Not hardened.** Pure Python: keys cannot be reliably zeroized, and the hot path is not constant-time. A production version belongs in a native runtime that provides both; the C port in [`fixed_rate_sender`](../secure_cds_C/fixed_rate_sender) is one.
+14. **One host understates the rate.** Both ends share its processors. Two hosts sustain higher rates.
 
 ---
 

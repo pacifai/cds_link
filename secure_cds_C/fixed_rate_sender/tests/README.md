@@ -1,9 +1,6 @@
 # Tests for the secure link
 
-Nine unit-test programs, one end-to-end program of twelve tests, an interop script and a
-throughput and latency sweep.  All of them can also be run from the repository root
-(`make test`, `make unit`, `make link`, `make interop`, `make scale`, `make asan`,
-`make tsan`; see `make help` there).
+Nine unit-test programs, one end-to-end program of twelve tests, an interop script and a throughput and latency sweep.  All of them can also be run from the repository root (`make test`, `make unit`, `make link`, `make interop`, `make scale`, `make asan`, `make tsan`; see `make help` there).
 
 ## Layout
 
@@ -20,20 +17,11 @@ tests/
 └── interop.sh      the C peer against the Python reference in ../../../secure_cds_py
 ```
 
-`make` puts its programs here too (`test_*` without `.c`, `*_asan`, `*_tsan`, `cdslink`,
-and `cdslink_dbg`, the build with statistics that the sweep reads); git ignores them and
-`make clean` removes them.  The unit tests also use the harness and vectors of
-`../../primitives/tests` (`test_main.h`, `vectors/*.h`).
+`make` puts its programs here too (`test_*` without `.c`, `*_asan`, `*_tsan`, `cdslink`, and `cdslink_dbg`, the build with statistics that the sweep reads); git ignores them and `make clean` removes them.  The unit tests also use the harness and vectors of [`../../primitives/tests`](../../primitives/tests) (`test_main.h`, `vectors/*.h`).
 
 ## Unit tests (`make unit`)
 
-One program per module.  Each is a table of `static void test_...(void)`
-functions run by the shared harness in [`../../primitives/tests/test_main.h`](../../primitives/tests/test_main.h)
-(`test_stream` uses only [`check.h`](check.h)); a failed `CHECK` records the
-failure and carries on, so one run reports every problem.  Where the Python
-reference produces a value, the test compares against vectors the reference
-generated (`../../primitives/tests/vectors/*.h`, from `make vectors` in
-`primitives`).
+One program per module.  Each is a table of `static void test_...(void)` functions run by the shared harness in [`../../primitives/tests/test_main.h`](../../primitives/tests/test_main.h) (`test_stream` uses only [`check.h`](check.h)); a failed `CHECK` records the failure and carries on, so one run reports every problem.  Where the Python reference produces a value, the test compares against vectors the reference generated (`../../primitives/tests/vectors/*.h`, from `make vectors` in `primitives`).
 
 | Program | Module | What it checks |
 |---|---|---|
@@ -47,33 +35,19 @@ generated (`../../primitives/tests/vectors/*.h`, from `make vectors` in
 | `test_era` | [`era.c`](../src/era.c) | the engine's schedule (PROTOCOL.md 4.1) from two engines standing for the two ends, in both modes, with key objects crossing as carousel fragments: the carousel sizes; a run with no peer key stays under `K0`; the two ends agree on every era key; the newest peer `EK` wins, a new peer run's `EK` is taken whatever its number, and an `EK` not heard for `KEEP_DK - 1` eras is dropped so the era stays under `K0`; a `CT` for a key not held (including one retired at an era boundary) is dropped; an era key is bound to the peer's run; a skipped era falls back to `K0`; wipe and bounds |
 | `test_persist` | [`persist.c`](../src/persist.c) | the counter files: a missing file reads as 0, a value is read back, a rewrite replaces it; exactly eight big-endian bytes as the Python's `write_u64_file`; a file of the wrong size is an error; an unwritable path is reported; no temporary file (`<path>.tmp.<pid>`) is left behind |
 
-`make NAME` (for example `make block`) builds and runs one program.  `make asan`
-runs every unit program under AddressSanitizer and UndefinedBehaviorSanitizer;
-`make tsan` runs the two lock-free mailboxes (`stream`, `ring`) under
-ThreadSanitizer.
+`make NAME` (for example `make block`) builds and runs one program.  `make asan` runs every unit program under AddressSanitizer and UndefinedBehaviorSanitizer; `make tsan` runs the two lock-free mailboxes (`stream`, `ring`) under ThreadSanitizer.
 
 ## End-to-end tests (`make link`)
 
-`test_link` runs the real program, `cdslink`, built here from its sources, as
-child processes over UDP on loopback.
+`test_link` runs the real program, `cdslink`, built here from its sources, as child processes over UDP on loopback.
 
-The first three tests run one peer alone and receive the channel it sends in
-the test, which holds the other role's keys and so authenticates, decrypts and
-reassembles exactly as the receiving peer would.  A peer that never hears from
-its counterpart stays under `K0`, so the test can open everything with the
-run's `K0`; since a peer sends no data under `K0`, these three run it with the
-test-only flag `--insecure-k0-data`, which the two-peer tests never use:
+The first three tests run one peer alone and receive the channel it sends in the test, which holds the other role's keys and so authenticates, decrypts and reassembles exactly as the receiving peer would.  A peer that never hears from its counterpart stays under `K0`, so the test can open everything with the run's `K0`; since a peer sends no data under `K0`, these three run it with the test-only flag `--insecure-k0-data`, which the two-peer tests never use:
 
 - **steady rate** (`test_steady_rate`): the whole stream arrives intact, the counter advances at the requested rate, no gap is a burst, and the first `key_rows` rows of every block carry key frames;
 - **data and decoy timing match** (`test_data_and_dummy_timing_match`): data packets and decoys leave at the same offset from their tick (a Welch t-test on the kernel receive timestamps), so timing does not reveal which packets carry data;
 - **a stall drops missed ticks** (`test_stall_drops_missed_ticks`): a peer frozen with `SIGSTOP` skips the ticks it missed rather than sending them late in a burst.
 
-The remaining nine run two peers, one in each role, and compare the receiving
-peer's standard output with the bytes fed to the sending one.  A relay in the
-test process can sit between them, play the network adversary, and watch which
-packets still open under `K0`.  A sending peer that has not drained its stream
-within `E2E_SENDER_MAX_S` (90 s) is stopped and the fact recorded, since a
-sender holds its data until the first era key is agreed:
+The remaining nine run two peers, one in each role, and compare the receiving peer's standard output with the bytes fed to the sending one.  A relay in the test process can sit between them, play the network adversary, and watch which packets still open under `K0`.  A sending peer that has not drained its stream within `E2E_SENDER_MAX_S` (90 s) is stopped and the fact recorded, since a sender holds its data until the first era key is agreed:
 
 - **both channels** (`test_end_to_end_both_channels`): forward and backward, in both modes, deliver the stream intact, and over a run of more than three eras the relay sees the data rows leave `K0` from era 2 on: the exchange ran over the reverse channel;
 - **wrong passphrase** (`test_wrong_passphrase_delivers_nothing`): a receiving peer with a different passphrase authenticates nothing and writes nothing; since no era key can be agreed, the sending peer never puts its data on the wire (it holds the stream under `K0`) and has to be stopped by the test after its deadline; and the receiving peer, flooded with packets it can never authenticate, raises the stall alarm (checked on every datagram, by packet count), which the test reads from its standard error.  The both-channels test checks that a healthy link raises none;
@@ -85,17 +59,9 @@ sender holds its data until the first era key is agreed:
 - **an unknown run costs no more than a bad tag** (`test_unknown_run_costs_no_more_than_a_bad_tag`): per genuine packet the relay injects copies with a never-seen run id, and in a second run copies with a bad tag; the receiving peer's CPU time (from `wait4`) per injected packet, each above a run with nothing injected, is no higher for the made-up run ids: the trial budget of PROTOCOL.md 5.3;
 - **persisted counters survive restarts** (`test_persisted_counters_survive_restarts`): with `--counter-file` and `--high-water-file`, both ends restart and run A's recorded packets are replayed into run B; the restarted receiver still rejects them, because its high-water mark survived, and B's counters start above the reserve A had written.
 
-Three properties of the protocol have tests of their own that must pass: a
-replayed earlier run is never adopted (`test_old_run_is_not_replayed`), an
-unknown run id costs the receiver no more than a bad tag
-(`test_unknown_run_costs_no_more_than_a_bad_tag`), and the key exchange runs
-in the data path (the key-rows check in `test_steady_rate`, and the move of
-the data rows onto era keys in `test_end_to_end_both_channels`).
+Three properties of the protocol have tests of their own that must pass: a replayed earlier run is never adopted (`test_old_run_is_not_replayed`), an unknown run id costs the receiver no more than a bad tag (`test_unknown_run_costs_no_more_than_a_bad_tag`), and the key exchange runs in the data path (the key-rows check in `test_steady_rate`, and the move of the data rows onto era keys in `test_end_to_end_both_channels`).
 
-**Permissions.** The transmit thread refuses to run without real-time
-priority and locked memory.  On macOS an ordinary user usually has both,
-though the grant is occasionally denied under load; on Linux they usually need
-root or raised limits:
+**Permissions.** The transmit thread refuses to run without real-time priority and locked memory.  On macOS an ordinary user usually has both, though the grant is occasionally denied under load; on Linux they usually need root or raised limits:
 
 ```sh
 sudo make link
@@ -103,36 +69,15 @@ sudo make link
 ulimit -r 50; ulimit -l unlimited; make link
 ```
 
-`make DEBUG=1 link` builds the program with its statistics report (see the
-[link README](../README.md)), which then appears on standard error at the end
-of each run.
+`make DEBUG=1 link` builds the program with its statistics report (see the [link README](../README.md)), which then appears on standard error at the end of each run.
 
 ## Interop with the Python reference (`make interop`)
 
-[`interop.sh`](interop.sh) pairs one C peer with one Python peer
-([`../../../secure_cds_py/pipe_tool.py`](../../../secure_cds_py/pipe_tool.py), one end of
-the link as a raw byte pipe), pipes a file through the link, and compares what
-comes out: in both directions (C to Python and Python to C), on both channels,
-in both modes.  Both peers send all the time, so every run also exercises the
-key exchange over the reverse channel; the forward runs last several eras.
-Each sending peer gets `DEADLINE` seconds (120 by default) to drain, after
-which the run is failed rather than hanging.  It
-needs a Python with `numpy`, `cryptography` and `kyber-py`; set `PY` to that
-interpreter (it defaults to the venv the vectors were generated with,
-`~/.venvs/cds-vectors`).  The Python role is the opposite of the C role so
-their channels agree.
+[`interop.sh`](interop.sh) pairs one C peer with one Python peer ([`../../../secure_cds_py/pipe_tool.py`](../../../secure_cds_py/pipe_tool.py), one end of the link as a raw byte pipe), pipes a file through the link, and compares what comes out: in both directions (C to Python and Python to C), on both channels, in both modes.  Both peers send all the time, so every run also exercises the key exchange over the reverse channel; the forward runs last several eras. Each sending peer gets `DEADLINE` seconds (120 by default) to drain, after which the run is failed rather than hanging.  It needs a Python with `numpy`, `cryptography` and `kyber-py`; set `PY` to that interpreter (it defaults to the venv the vectors were generated with, `~/.venvs/cds-vectors`).  The Python role is the opposite of the C role so their channels agree.
 
 ## Throughput and latency sweep (`make scale`)
 
-[`test_scale.c`](test_scale.c) is the C counterpart of `secure_cds_py/link_tests.py sweep`, with
-latency added.  It is a measurement, not part of `make test`, and takes about two minutes.
-For each mode and each forward packet rate (default 1,000 to 16,000; the backward channel
-stays at its preset of 500 a second) it starts two real peers, a `DEBUG` build
-(`cdslink_dbg`) so that each prints its own counters at exit, with a relay on each channel
-that forwards and timestamps every packet.  Once a probe record has crossed each channel,
-both senders are offered 1,000-byte records at 90 % of their channel's goodput bound for 5
-seconds, written in batches every millisecond.  The offer is open loop: each record carries
-the time it was due, so falling behind shows up as latency.
+[`test_scale.c`](test_scale.c) is the C counterpart of `secure_cds_py/link_tests.py sweep`, with latency added.  It is a measurement, not part of `make test`, and takes about two minutes. For each mode and each forward packet rate (default 1,000 to 16,000; the backward channel stays at its preset of 500 a second) it starts two real peers, a `DEBUG` build (`cdslink_dbg`) so that each prints its own counters at exit, with a relay on each channel that forwards and timestamps every packet.  Once a probe record has crossed each channel, both senders are offered 1,000-byte records at 90 % of their channel's goodput bound for 5 seconds, written in batches every millisecond.  The offer is open loop: each record carries the time it was due, so falling behind shows up as latency.
 
 | Column | Meaning |
 |---|---|
@@ -144,28 +89,16 @@ the time it was due, so falling behind shows up as latency.
 | late snaps | eras begun before the engine's snapshot was ready, both ends |
 | latency p50 … max | from a record being due to its arrival at the far end, in ms and in block times (`m` intervals) |
 
-A rate is **sustained** when the wire rate is within 5 % of the target, under 5 % of
-packets are late, no block is lost and no record is missing in either direction, and both
-channels are keyed.  Otherwise the verdict names what failed, and a peer that will not
-start is reported with its reason.
+A rate is **sustained** when the wire rate is within 5 % of the target, under 5 % of packets are late, no block is lost and no record is missing in either direction, and both channels are keyed.  Otherwise the verdict names what failed, and a peer that will not start is reported with its reason.
 
 ```sh
 make scale
 make scale SCALE_ARGS="--modes pq --pps-list 1000,2000 --seconds 10 --load 0.5 --batch-ms 0"
 ```
 
-**On macOS the peer does not start above 2,000 packets a second.**  The transmit thread
-asks the scheduler for a tenth of its interval as computation time, and macOS rejects a
-real-time reservation under 50 µs (`src/platform/sender_mac.c`), so the sweep reports
-"external refused to start" from 2,400 pps up.
+**On macOS the peer does not start above 2,000 packets a second.**  The transmit thread asks the scheduler for a tenth of its interval as computation time, and macOS rejects a real-time reservation under 50 µs (`src/platform/sender_mac.c`), so the sweep reports "external refused to start" from 2,400 pps up.
 
-**Eras keep their length in seconds at every rate** (PROTOCOL.md 3.1, "Eras at other
-rates"), so the sweep starts the enclave with `--peer-pps` set to the forward rate.  Before
-that rule, eras were counted in blocks only: above about 4,000 forward packets a second the
-external's eras grew shorter than the enclave's, it dropped the enclave's `EK` as stale
-between two of them, and up to three quarters of its eras went out under `K0` with their
-data held back.  If the keyed-eras column falls well below 90 %, the sweep says so; the
-usual cause now is two ends given different rates for one channel.
+**Eras keep their length in seconds at every rate** (PROTOCOL.md 3.1, "Eras at other rates"), so the sweep starts the enclave with `--peer-pps` set to the forward rate.  Before that rule, eras were counted in blocks only: above about 4,000 forward packets a second the external's eras grew shorter than the enclave's, it dropped the enclave's `EK` as stale between two of them, and up to three quarters of its eras went out under `K0` with their data held back.  If the keyed-eras column falls well below 90 %, the sweep says so; the usual cause now is two ends given different rates for one channel.
 
 ## Running
 

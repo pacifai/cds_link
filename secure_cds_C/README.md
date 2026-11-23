@@ -1,7 +1,6 @@
 # Secure Cross-Domain Solution - C implementation
 
-This is a C-based implementation of the Python-based [Cross Domain Solution](https://github.com/pacifai/cds_link/tree/main/secure_cds_py)
-linking a Weights Enclave to an External environment in an [SL5](https://sl5.org/) data center.  The ultimate goal of this port is an FPGA implementation, and it thus attempts to keep in mind the following implementation guidelines, where feasible:
+This is a C-based implementation of the Python-based [Cross Domain Solution](https://github.com/pacifai/cds_link/tree/main/secure_cds_py) linking a Weights Enclave to an External environment in an [SL5](https://sl5.org/) data center.  The ultimate goal of this port is an FPGA implementation, and it thus attempts to keep in mind the following implementation guidelines, where feasible:
 - Avoid dynamic memory allocation / deallocation at runtime.  Similarly avoid recursion, function pointers, and system calls.
 - Prefer fixed-sized loops.
 - Prefer fixed-point arithmetic.
@@ -32,7 +31,7 @@ secure_cds_C/
 - [PROTOCOL.md](PROTOCOL.md): a persisted packet counter that orders everything, one independent key exchange per direction, key frames in fixed rows of every block, eras that keep their length in seconds at any rate, and the C peer's separation of transmit, receive and key work.
 - [primitives](primitives): the low-level algorithms (hashing, AEAD, X25519, ML-KEM-768, Reed-Solomon, the key derivations), each read against its specification and tested against the Python reference, independent vectors and the vendored libraries.
 - [fixed_rate_sender](fixed_rate_sender): one end of the link as one program, `cdslink`: the fixed-rate, encrypted, erasure-coded transmit thread, the receive thread, and the engine that runs the per-direction key exchange, with lock-free mailboxes between them.
-- [`../secure_cds_py`](../secure_cds_py): the Python reference for the protocol, the original Python implementation brought up to the current protocol.  It is what the C tests check against: `primitives/tests/gen_vectors.py` reads it, and `fixed_rate_sender/tests/interop.sh` runs the C peer against its `pipe_tool.py`.
+- [`../secure_cds_py`](../secure_cds_py): the Python reference for the protocol, the original Python implementation brought up to the current protocol.  It is what the C tests check against: [`primitives/tests/gen_vectors.py`](primitives/tests/gen_vectors.py) reads it, and [`fixed_rate_sender/tests/interop.sh`](fixed_rate_sender/tests/interop.sh) runs the C peer against its `pipe_tool.py`.
 - [formal](formal): machine-checked proofs of what PROTOCOL.md claims, with the model's assumptions and its findings.
 
 Each directory's README lists its own files.
