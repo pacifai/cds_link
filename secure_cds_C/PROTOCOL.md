@@ -240,31 +240,57 @@ that holds the era key also has the key rows rebuilt by FEC (5.2).
 ## 4. The two ends
 
 Each end sends one channel and receives the other.  Its clock is its own
-packet counter; its era number `g` is that of the channel it sends.  All
-scheduled work happens at the first block of an era, and nothing else is
-scheduled.
+packet counter; its era number `g` is that of the channel it sends.  All key
+work is scheduled once per own era, by the steps below; between eras an end
+only reacts to the key objects it receives (4.2).
 
-### 4.1 At the first block of each own era `g`
+### 4.1 Once per own era `g`
 
-1. **For the channel it receives:** generate a fresh key pair `(EK(g), dk_g)`
-   and keep `dk` for the last `KEEP_DK = 3` own eras; older ones are wiped.
-2. **For the channel it sends:** if a peer `EK(j)` is held, encapsulate to
-   the newest one: `(CT, ss)`; set `K_{g+1} = HKDF(ss, root, ...)` and
-   `CT(g+1) = j(8 BE) || CT`.  If none is held, era `g+1` will be under `K0`.
-3. Data rows and repairs of era `g` are sealed under `K_g`, prepared one
-   era ago, or `K0` if it was not; under `K0` the data rows carry decoys
-   only (section 2).  `K_{g-1}` is wiped.  A peer `EK` that has not been
-   heard again (the carousel repeats it) for `KEEP_DK - 1` own eras is
-   dropped before step 2, because the peer has likely wiped its `dk`: the
-   era then stays under `K0` and its data waits, rather than being sealed
-   under a key the peer cannot open (an outage of the reverse channel).
-4. The carousel set for era `g` is fixed (3.3).
+The Python runs these steps at the first block of era `g`.  The C engine runs
+them `PREPARE_AHEAD_BLOCKS = 2` blocks before that block and publishes the
+result as the era's snapshot, which the transmit thread takes at the first
+block (6.2, 6.3); preparing late, rather than a whole era ahead, keeps the
+peer `EK` it encapsulates to as fresh as the Python's.  In order:
 
-The cost per end per era, about a second, never on the paced thread
-(section 6): classically one X25519 key pair and six X25519 operations;
-in quantum-safe mode also one ML-KEM key generation, three encapsulations
-and three decapsulations (one each per direction for the ephemeral key,
-the rest for the static identity keys).
+1. **A key pair for the channel it receives.**  Generate `(EK(g), dk_g)`.
+   `dk_j` is kept for own eras `j` to `j + KEEP_DK - 1` (`KEEP_DK = 3`) and
+   wiped when the transmit thread enters era `j + KEEP_DK`.  The C has one
+   more slot, for the era prepared ahead, so it briefly holds four.
+2. **This era's data key.**  Data rows and repairs of era `g` are sealed
+   under `K_g` if step 4 prepared it one era ago, else under `K0`, and then
+   the data rows carry decoys only (section 2).  `CT(g)`, made with it,
+   goes on the carousel.  The transmit thread wipes `K_{g-1}` as it enters
+   era `g`.
+3. **Drop a stale peer `EK`.**  The held peer `EK` is dropped if the own era
+   in which it arrived is more than `KEEP_DK - 1` eras ago: it arrived in
+   era `h` and `g > h + KEEP_DK - 1`.  The peer has then likely wiped its
+   `dk`, as after an outage of the reverse channel, so the era stays under
+   `K0` and its data waits, rather than being sealed under a key the peer
+   cannot open.  Only a newly completed `EK` object counts as arriving: the
+   reassembler ignores the carousel's repeats of an object it has already
+   completed, so they do not keep an `EK` current.  Because both ends' eras
+   last about the same time (3.1) and each end publishes a new `EK` every
+   era, the rule drops an `EK` only when the reverse channel stops
+   delivering them.  A held `EK` is also dropped when the receiver adopts a
+   new run of the peer (5.3), and replaced by any `EK` of a newer run.
+4. **The next era's key, for the channel it sends.**  If a peer `EK(j)` is
+   still held, encapsulate to it: `(CT, ss)`, `K_{g+1} = HKDF(ss, root,
+   ...)`, `CT(g+1) = j(8 BE) || CT`.  If none is held, era `g+1` will be
+   under `K0`.
+5. **The carousel** for era `g` is fixed: `EK(g)`, `CT(g)`, `CT(g+1)`, each
+   only if it exists (3.3).
+
+If the C engine's snapshot is not ready when the transmit thread reaches
+era `g`, the thread seals the era under the `K_g` the previous snapshot
+already carried as its next key, keeps repeating the previous carousel,
+and counts the era `snapshot_late` (6.3).
+
+The cost per end per era, never on the paced thread (section 6):
+classically two X25519 key pairs (step 1's and the fresh one of step 4)
+and six X25519 shared secrets (three to encapsulate, three to decapsulate
+the peer's `CT`); in quantum-safe mode also one ML-KEM key generation,
+three encapsulations and three decapsulations (per direction, one for the
+ephemeral key and two for the static identity keys).
 
 **Era lengths and `KEEP_DK`.**  A `CT` names a `dk_j` its receiver still
 holds only if it arrives within `KEEP_DK - 1` of the receiver's own eras
@@ -284,9 +310,7 @@ inequality holds in both modes for forward rates from 400 to 50,000 packets
 a second and backward rates from 250 to 4,000 (`Params.keep_dk_forward_rates`,
 `keep_dk_backward_rates`).  Lowering a rate is what can break it: at 200
 backward or 250 forward packets a second the quantum-safe carousel is too
-slow (`keep_dk_slow_fails`), and such a channel needs longer eras.  The C
-engine also prepares an era only `PREPARE_AHEAD_BLOCKS` before its
-boundary (6.3), so the `EK` it encapsulates to is as fresh as the Python's.
+slow (`keep_dk_slow_fails`), and such a channel needs longer eras.
 
 ### 4.2 On every received packet
 
@@ -310,9 +334,11 @@ boundary (6.3), so the `EK` it encapsulates to is as fresh as the Python's.
    delivered gains nothing.  A delivered or opened key row is fed to the
    reassembler:
    - `EK(j)` complete, `j` above the newest held, or from a new run of the
-     peer (whose numbers may be lower), or a repeat of the one held (which
-     marks it as still current): hold it for the sending side (the one
-     object that crosses between the two directions, 6.2).
+     peer (whose numbers may be lower): hold it for the sending side (the
+     one object that crosses between the two directions, 6.2), noting the
+     own era it arrived in (4.1 step 3).  The same `j` completing again
+     would renew that era, but the reassembler ignores the carousel's
+     repeats of an object it has completed, so in practice it does not.
    - `CT(g', j)` complete: if `dk_j` is held, `ss = decaps`, `K_{g'}` is
      stored in a table of four eras (`g'` mod 4); otherwise dropped.
 6. Each packet that opens under an era key also wipes the table's keys of
@@ -649,7 +675,7 @@ Neither side ever waits.  Every slot is its maximum size.
   outside the trusted process chooses ephemeral keys.
 - The engine prepares era `g+1` a few blocks (`PREPARE_AHEAD_BLOCKS`)
   before era `g` ends: late enough that the encapsulation is made to a fresh
-  peer `EK` (4.1, "Era lengths and `KEEP_DK`"), early enough that the
+  peer `EK` (4.1), early enough that the
   snapshot is published before transmit needs it.  If it is not, transmit
   uses the key the previous snapshot already prepared for this era (`K_{g+1}`
   is in snapshot `g` as `next_key`) and keeps repeating the previous
