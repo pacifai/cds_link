@@ -1,7 +1,7 @@
 # The link protocol
 
 This note is the protocol both implementations follow: the Python reference
-in [compare_py](compare_py) and the C port in
+in [secure_cds_py](../secure_cds_py) and the C port in
 [fixed_rate_sender](fixed_rate_sender).  The tests in section 7 check the two
 against each other, byte for byte.
 

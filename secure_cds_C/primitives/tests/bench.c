@@ -1,6 +1,6 @@
 /*
  * bench.c -- microseconds per operation for the parts of a packet's path,
- * in the units of the micro-benchmark tables of secure_cds/Overview.pptx
+ * in the units of the micro-benchmark tables of secure_cds_py/Overview.pptx
  * (processor time per 1,024-byte packet).
  *
  * Forward-channel sizes: 976-byte symbols (1024 - 32 header - 16 tag),

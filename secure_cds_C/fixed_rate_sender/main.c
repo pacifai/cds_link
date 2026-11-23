@@ -23,7 +23,7 @@
  * --pps: it sets the era length of the channel this end receives (eras keep
  * the preset's length in seconds at any rate, PROTOCOL.md 3.1) and times the
  * silence alarm.  It defaults to the channel's preset rate.
- * Key files are made by `python3 compare_py/secure_link.py --keygen DIR`.
+ * Key files are made by `python3 ../secure_cds_py/secure_link.py --keygen DIR`.
  * --secret PHRASE in place of the two files derives every key from one
  * phrase, as the Python reference's --secret: a testing convenience (the
  * phrase can be guessed offline, and is briefly visible in `ps` before it

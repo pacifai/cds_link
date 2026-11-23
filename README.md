@@ -9,7 +9,7 @@ authenticated and encrypted under keys that change about once a second, with los
 repaired by erasure coding and never by acknowledgements.  The backward channel's rate is
 the exfiltration bound.
 
-Start with the slides in `secure_cds/Overview.pptx`, then `secure_cds_C/PROTOCOL.md` for
+Start with the slides in `secure_cds_py/Overview.pptx`, then `secure_cds_C/PROTOCOL.md` for
 the protocol and `secure_cds_C/README.md` for building and testing.
 
 ## Layout
@@ -17,15 +17,14 @@ the protocol and `secure_cds_C/README.md` for building and testing.
 ```
 cds_link/
 ├── README.md                 this file
-├── secure_cds/               the design and the original Python implementation
-│   ├── Overview.pptx         the slides: approach, threats, measured results
-│   └── src/                  the original Python link (protocol version 7) and its test suites
-├── secure_cds_C/             the current protocol (version 9) and its two implementations
+├── cds_link.xcworkspace      the Xcode workspace: the three directories below
+├── secure_cds_py/            the Python implementation, the reference the C is checked against byte for byte
+│   └── Overview.pptx         the slides: approach, threats, measured results
+├── secure_cds_C/             the current protocol (version 9) and the C implementation
 │   ├── PROTOCOL.md           the protocol both implementations follow
 │   ├── Makefile              every build and test target (`make help`)
 │   ├── primitives/           the C cryptography and erasure code, with vendored libraries to check against
 │   ├── fixed_rate_sender/    the C peer, `cdslink`, and its unit, end-to-end, interop and scaling tests
-│   ├── compare_py/           the Python reference the C is checked against byte for byte
 │   └── formal/               Lean 4 proofs of the protocol's properties
 └── timing_channel/           a testbed that measures how much a network covert channel can carry
 ```
@@ -34,8 +33,8 @@ Each directory's README lists its own files.
 
 | Directory | What it holds |
 |---|---|
-| [secure_cds](secure_cds) | The design: the Overview slides, and the original Python implementation of the link with its test and benchmark suites. |
-| [secure_cds_C](secure_cds_C) | The current protocol ([PROTOCOL.md](secure_cds_C/PROTOCOL.md)) and its two implementations: the C port, written for an eventual FPGA, and the Python reference it is checked against.  Also the machine-checked proofs of the protocol's properties ([formal](secure_cds_C/formal)). |
+| [secure_cds_py](secure_cds_py) | The Overview slides, and the Python implementation of the link with its test and benchmark suites: the reference the C port is checked against. |
+| [secure_cds_C](secure_cds_C) | The current protocol ([PROTOCOL.md](secure_cds_C/PROTOCOL.md)) and the C port, written for an eventual FPGA.  Also the machine-checked proofs of the protocol's properties ([formal](secure_cds_C/formal)). |
 | [timing_channel](timing_channel) | A sender/receiver pair that measures how many bits a network covert channel (packet timing, sizes, header fields) can carry, to size the exfiltration bound the link enforces. |
 
 Much of this code is Claude generated from the author's designs, and has been checked by

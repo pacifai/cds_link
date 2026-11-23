@@ -2,11 +2,11 @@
 
 The concrete counterpart of CdsLink/Delivery.lean `current_rule_unsound`, with the real
 Reed-Solomon code and the forward preset (k = 16, m = 22, one key row, 976-byte symbols).
-It uses the reference RSCode and symbol layout from compare_py/secure_link.py and does no
+It uses the reference RSCode and symbol layout from secure_cds_py/secure_link.py and does no
 cryptography: the attacker's only power is the one K0 gives, to seal any symbol it likes
 at a key row (and to read the genuine one), plus dropping one packet.
 
-    ~/.venvs/cds-vectors/bin/python3 -I formal/scripts/k0_keyrow_malleability.py compare_py
+    ~/.venvs/cds-vectors/bin/python3 -I formal/scripts/k0_keyrow_malleability.py ../secure_cds_py
 """
 import sys
 

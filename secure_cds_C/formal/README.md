@@ -96,7 +96,7 @@ was changed.  PROTOCOL.md was corrected where it disagreed with what is proved.
    `scripts/k0_keyrow_malleability.py` shows it with the real code and preset:
 
    ```
-   ~/.venvs/cds-vectors/bin/python3 -I formal/scripts/k0_keyrow_malleability.py compare_py
+   ~/.venvs/cds-vectors/bin/python3 -I formal/scripts/k0_keyrow_malleability.py ../secure_cds_py
    sender's row 5:   b'row  5: PAY 100 TO ALICE'
    delivered row 5:  b'row  5: PAY 900 TO MALLO' (type 0 )
    ```

@@ -30,7 +30,7 @@ CC      = cc
 AR      = ar
 CFLAGS  = -std=c11 -O2 -Wall -Wextra -Iinclude
 PYTHON  = python3
-PY_REF  = ../compare_py              # the Python reference (see ../compare_py/README.md)
+PY_REF  = ../../secure_cds_py         # the Python reference (see ../../secure_cds_py/README.md)
 BACKEND = src
 LONG    = 0
 

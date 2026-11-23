@@ -17,7 +17,7 @@ tests/
 │                   the unit tests, one program per module
 ├── test_link.c     the end-to-end tests: real cdslink peers over loopback
 ├── test_scale.c    the throughput and latency sweep (a measurement)
-└── interop.sh      the C peer against the Python reference in ../../compare_py
+└── interop.sh      the C peer against the Python reference in ../../../secure_cds_py
 ```
 
 `make` puts its programs here too (`test_*` without `.c`, `*_asan`, `*_tsan`, `cdslink`,
@@ -110,7 +110,7 @@ of each run.
 ## Interop with the Python reference (`make interop`)
 
 [`interop.sh`](interop.sh) pairs one C peer with one Python peer
-([`../../compare_py/pipe_tool.py`](../../compare_py/pipe_tool.py), one end of
+([`../../../secure_cds_py/pipe_tool.py`](../../../secure_cds_py/pipe_tool.py), one end of
 the link as a raw byte pipe), pipes a file through the link, and compares what
 comes out: in both directions (C to Python and Python to C), on both channels,
 in both modes.  Both peers send all the time, so every run also exercises the
@@ -124,7 +124,7 @@ their channels agree.
 
 ## Throughput and latency sweep (`make scale`)
 
-[`test_scale.c`](test_scale.c) is the C counterpart of `compare_py/link_tests.py sweep`, with
+[`test_scale.c`](test_scale.c) is the C counterpart of `secure_cds_py/link_tests.py sweep`, with
 latency added.  It is a measurement, not part of `make test`, and takes about two minutes.
 For each mode and each forward packet rate (default 1,000 to 16,000; the backward channel
 stays at its preset of 500 a second) it starts two real peers, a `DEBUG` build

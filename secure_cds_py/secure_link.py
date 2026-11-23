@@ -9,8 +9,8 @@ Each direction is an independent one-way data diode: fixed-size packets at a
 constant rate (decoy packets when idle), every packet authenticated-encrypted,
 losses repaired by Reed-Solomon erasure coding -- never by acknowledgements.
 
-The protocol is written up in secure_cds_C/PROTOCOL.md.  This copy
-(secure_cds_C/compare_py) is the reference the C port in
+The protocol is written up in secure_cds_C/PROTOCOL.md.  This module
+(secure_cds_py) is the reference the C port in
 secure_cds_C/fixed_rate_sender is checked against.
 
 Keys

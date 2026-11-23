@@ -14,14 +14,14 @@
 #   make asan        the sanitizer builds of both suites (AddressSanitizer + UndefinedBehaviorSanitizer):
 #                    the primitives' Reed-Solomon, AEAD and ML-KEM tests, every fixed_rate_sender unit test
 #   make tsan        the lock-free mailboxes (stream, ring) under ThreadSanitizer
-#   make interop     the C programs against the Python reference in compare_py
+#   make interop     the C programs against the Python reference in ../secure_cds_py
 #                    (needs a Python with numpy, cryptography and kyber-py; see
 #                    fixed_rate_sender/tests/interop.sh and the PY variable)
 #   make scale       the live throughput and latency sweep: two C peers over loopback, the
 #                    forward rate stepped up (a measurement, not part of `make test`;
 #                    SCALE_ARGS="--modes pq --pps-list 1000,2000" passes options)
 #   make bench       microseconds per primitive operation
-#   make vectors     regenerate primitives/tests/vectors/*.h from compare_py
+#   make vectors     regenerate primitives/tests/vectors/*.h from ../secure_cds_py
 #                    (PYTHON=... selects the interpreter)
 #   make clean       remove everything the Makefiles built
 #

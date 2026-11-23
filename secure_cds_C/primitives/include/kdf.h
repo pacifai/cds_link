@@ -13,7 +13,7 @@
  * exchange and the kem_ terms its ML-KEM shared secrets (quantum-safe mode only).  K0 seals the
  * key rows and any data sent before a peer key is known; K_g seals the data
  * rows and repairs of era g.  PROTOCOL.md section 2;
- * the Python is compare_py/secure_link.py (derive_root, packet_key,
+ * the Python is secure_cds_py/secure_link.py (derive_root, packet_key,
  * era_secret).
  *
  * See src/kdf.c.

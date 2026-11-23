@@ -4,7 +4,7 @@ This folder is one end of the link as one program, `cdslink`.  Each end sends
 one channel and receives the other: the **external** sends the forward channel
 and receives the backward one, the **enclave** the reverse.  It implements the
 protocol in [`../PROTOCOL.md`](../PROTOCOL.md), shared byte for byte with the
-Python reference in [`../compare_py`](../compare_py).
+Python reference in [`../../secure_cds_py`](../../secure_cds_py).
 
 ```
 stdin ─▶ feeder ─▶ stream ─▶ transmit thread ─▶ UDP      (the channel this role sends)
@@ -67,7 +67,7 @@ reference; that note is the one place they are written out.  In short:
 ## Keys to provision
 
 In production each end loads its secrets from two
-files, in the format `python3 ../compare_py/secure_link.py --keygen DIR`
+files, in the format `python3 ../../secure_cds_py/secure_link.py --keygen DIR`
 writes: a key file (`role`, `secret-key`, `peer-public-key`, `psk-share-a`,
 and for `pq` mode `kem-secret-key`, `peer-kem-public-key` and `pair-secret`)
 and, kept somewhere else (another disk, a token, a separately provisioned

@@ -1,5 +1,5 @@
 #!/bin/sh
-# interop.sh -- the C peer against the Python reference (../../compare_py),
+# interop.sh -- the C peer against the Python reference (../../../secure_cds_py),
 # in both directions, in both modes.  Each run pairs one C peer with one
 # Python peer (pipe_tool.py, one end of the link as a raw byte pipe), pipes
 # a file through the link in one direction, and compares what comes out.
@@ -18,7 +18,7 @@ set -e
 
 CDSLINK=${1:-./cdslink}
 PY=${PY:-$HOME/.venvs/cds-vectors/bin/python3}
-COMPARE_PY=../../compare_py
+PY_REF=../../../secure_cds_py
 SECRET="interop test passphrase"
 DEADLINE=${DEADLINE:-120}   # seconds a sending peer may take before the run is failed (a sender holds its
                             # data until the first era key is agreed, PROTOCOL.md 4.1: normally ~2 s)
@@ -26,7 +26,7 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; kill $(jobs -p) 2>/dev/null || true' EXIT
 
 if [ ! -x "$CDSLINK" ]; then echo "no cdslink at $CDSLINK (run: make cdslink)"; exit 2; fi
-if [ ! -f "$COMPARE_PY/pipe_tool.py" ]; then echo "no $COMPARE_PY/pipe_tool.py"; exit 2; fi
+if [ ! -f "$PY_REF/pipe_tool.py" ]; then echo "no $PY_REF/pipe_tool.py"; exit 2; fi
 
 # Test inputs: the forward run lasts about three eras at 2,000 pps, the backward one at 500 pps.
 head -c 3000000 /dev/urandom > "$TMP/fwd.bin"
@@ -53,7 +53,7 @@ run() {
     if [ "$crole" = external ]; then pps=2000; else pps=500; fi
     if [ "$dir" = c2py ]; then
         # Python listens and prints what it receives, exiting once the link has been quiet; C sends the file.
-        "$PY" -E -s -B "$COMPARE_PY/pipe_tool.py" --role "$pyrole" --listen "$pb" --dest 127.0.0.1:"$pa" \
+        "$PY" -E -s -B "$PY_REF/pipe_tool.py" --role "$pyrole" --listen "$pb" --dest 127.0.0.1:"$pa" \
             --secret "$SECRET" --mode "$mode" --idle 3 < /dev/null > "$out" 2>"$TMP/py.err" &
         sleep 1
         with_deadline "$in" "$CDSLINK" --role "$crole" --secret "$SECRET" --mode "$mode" --listen "$pa" --dest 127.0.0.1:"$pb" \
@@ -65,7 +65,7 @@ run() {
             < /dev/null > "$out" 2>"$TMP/c.err" &
         cpid=$!
         sleep 0.5
-        with_deadline "$in" "$PY" -E -s -B "$COMPARE_PY/pipe_tool.py" --role "$pyrole" --listen "$pb" --dest 127.0.0.1:"$pa" \
+        with_deadline "$in" "$PY" -E -s -B "$PY_REF/pipe_tool.py" --role "$pyrole" --listen "$pb" --dest 127.0.0.1:"$pa" \
             --secret "$SECRET" --mode "$mode" > /dev/null 2>"$TMP/py.err" || echo "     (the Python sender did not finish within $DEADLINE s)"
         sleep 1; kill -INT $cpid 2>/dev/null || true; wait $cpid 2>/dev/null || true
     fi
@@ -79,7 +79,7 @@ run() {
     fi
 }
 
-echo "C <-> Python interop ($COMPARE_PY, secret='$SECRET')"
+echo "C <-> Python interop ($PY_REF, secret='$SECRET')"
 for mode in classical pq; do
     run "$mode: C external (forward)  -> Python enclave"   external enclave  c2py $mode "$TMP/fwd.bin"
     run "$mode: Python external (fwd) -> C enclave"        enclave  external py2c $mode "$TMP/fwd.bin"

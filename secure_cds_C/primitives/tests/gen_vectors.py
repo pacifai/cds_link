@@ -3,7 +3,7 @@
 gen_vectors.py -- writes the test vectors that tie this C library to the
 Python reference, by calling the reference itself.
 
-    python3 -I gen_vectors.py PATH/TO/compare_py vectors/
+    python3 -I gen_vectors.py PATH/TO/secure_cds_py vectors/
 
 imports secure_link.py from the first directory and
 writes one C header per module into the second.  The headers are committed, so

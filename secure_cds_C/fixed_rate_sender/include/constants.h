@@ -8,7 +8,7 @@
  * _Static_assert, so an invalid edit fails to compile.
  *
  * The wire format is that of PROTOCOL.md (wire version 9), shared byte for
- * byte with the Python reference in ../compare_py (secure_link.py, "Wire format").
+ * byte with the Python reference in ../../secure_cds_py (secure_link.py, "Wire format").
  *
  * How each constant is declared:
  *   enum           an integer needed at compile time (array sizes, assertions).
