@@ -93,3 +93,8 @@ open CdsLink
 #print axioms Carousel.complete_of_clean_pass
 #print axioms Carousel.second_pass_fills
 #print axioms Carousel.complete_mono
+
+#print axioms Window.next_gives_up_only_incomplete
+#print axioms Window.insert_never_evicts_complete
+#print axioms Window.drain_first_head_delivered
+#print axioms Window.old_insert_can_drop_complete

@@ -116,10 +116,18 @@ rx_insert_t rx_window_insert(rx_window_t *window, const channel_t *channel, uint
     /*
      * Keep the window to REORDER_WINDOW blocks ahead of next_block: a block
      * that far ahead means the awaited ones will not be reordered this late,
-     * so drop them (as losses, unless still prejoin) and advance.
+     * so drop them (as losses, unless still prejoin) and advance.  A block that
+     * already has k symbols is not dropped but handed back for delivery: the
+     * caller drains, which delivers it, and inserts again.
      */
     while (block_id - window->next_block > REORDER_WINDOW) {
         rx_slot_t *old = &window->slots[window->next_block % WINDOW_BLOCKS];
+        if (old->used && old->block_id == window->next_block && old->count >= channel->k) {
+            if (block_id > window->high_block) {
+                window->high_block = block_id;   /* so the drain gives up on what lies between */
+            }
+            return RX_DRAIN_FIRST;
+        }
         if (window->next_block > window->first_block) {
             (*lost_blocks)++;
         }

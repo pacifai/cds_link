@@ -1,6 +1,6 @@
 # Secure Two-Way Link
 
-> **The Python reference.** This directory is the Python implementation of the link, and the reference for the C port in [`../secure_cds_C/fixed_rate_sender`](../secure_cds_C/fixed_rate_sender); [`secure_cds_C/primitives/tests/gen_vectors.py`](../secure_cds_C/primitives/tests/gen_vectors.py) and the interop test read it.  It implements the protocol written up in [`PROTOCOL.md`](../secure_cds_C/PROTOCOL.md) (version 9).  The original implementation (protocol version 7) is in this repository's git history.  [`pipe_tool.py`](pipe_tool.py) runs one end of the link as a raw byte pipe for the interop test.
+> **The Python reference.** This directory is the Python implementation of the link, and the reference for the C port in [`../secure_cds_C/fixed_rate_sender`](../secure_cds_C/fixed_rate_sender); [`secure_cds_C/primitives/tests/gen_vectors.py`](../secure_cds_C/primitives/tests/gen_vectors.py) and the interop test read it.  It implements the protocol written up in [`PROTOCOL.md`](../PROTOCOL.md) (version 9).  The original implementation (protocol version 7) is in this repository's git history.  [`pipe_tool.py`](pipe_tool.py) runs one end of the link as a raw byte pipe for the interop test.
 
 The slides, [`Overview.pptx`](../Overview.pptx) in the repository root, present the approach, with the measured results of the threat suite, the micro-benchmarks and the live throughput sweep.  The figures are those of [`link_tests.py`](link_tests.py) here, measured on 2026-11-20 on an Apple M3 Pro; the slide notes say how.
 
@@ -461,12 +461,12 @@ python3 link_tests.py [WHAT] [MODE ...]
 
 **Constant-rate traffic.** A pacer emits one packet per `interval`, substituting encrypted decoys when idle. Size and rate never vary, so an observer learns neither timing nor volume.
 
-**The protocol.** The wire format, the keys and the key schedule are those of [PROTOCOL.md](../secure_cds_C/PROTOCOL.md), sections 1 to 5, the one place they are written out; the C port follows the same note byte for byte. What this module adds on top, by name:
+**The protocol.** The wire format, the keys and the key schedule are those of [PROTOCOL.md](../PROTOCOL.md), sections 1 to 5, the one place they are written out; the C port follows the same note byte for byte. What this module adds on top, by name:
 
 - **Packets and the counter** (PROTOCOL.md 1, 5.1): a 32-byte header with version 9, the run's `run_id` and an 8-byte counter, then one sealed symbol. The counter never repeats across restarts (`counter_file`), and orders everything: `block = counter // m`, `era = block // era_blocks`, key rows first in every block. Replay protection is a comparison with the receiver's high-water mark (`high_water_file`).
 - **Keys** (PROTOCOL.md 2): `K0` per sender run seals the key rows; the era key `K_g`, from one exchange per era and direction (`Exchange`, X25519 plus ML-KEM-768 in quantum-safe mode), seals the data rows and repairs. A packet that fails authentication is an erasure. No application data travels under `K0`: such eras carry decoys, and a receiver refuses data from any block with a data row or repair under `K0` (`k0_data_dropped`). The derivations are `psk_from_shares`, `pq_static_secret`, `derive_root`, `packet_key` and `era_secret`.
 - **Key rows and the carousel** (PROTOCOL.md 3, 4.1): fixed rows of every block cycle through `EK(g)`, `CT(g)` and `CT(g+1)`. Decapsulation keys are kept for `keep_dk` own eras; a peer key not heard for `keep_dk − 1` eras is dropped (`stale_peer_eks`). At a rate other than the preset, `forward_config` and `backward_config` size the eras with `era_blocks_at_rate`, so they keep the preset's length in seconds (PROTOCOL.md 3.1).
-- **A new run of the peer** (PROTOCOL.md 5.3): dropped without key work at or below the high-water mark, otherwise tried at most once per `m` packets per kind of row (`untried`, `old_run`, `runs`).
+- **A new run of the peer** (PROTOCOL.md 5.3): dropped without key work at or below the high-water mark, otherwise tried at most once per `m` packets per kind of row (`untried`, `old_run`, `runs`); an end's own run id, reflected back, is dropped first (`own_run`).
 
 ### Threat model
 
@@ -493,7 +493,7 @@ The PSK never encrypts data and only needs to stay secret while the link runs.
 | Harvest now, decrypt later | Forward secrecy: `K_g` needs the receiver's decapsulation key, deleted after `keep_dk` eras, and the sender's fresh encapsulation secret, deleted at once. |
 | State compromise | Post-compromise security: the era after the compromise ends uses a fresh key pair and fresh encapsulation randomness. |
 | PSK theft | The PSK is two shares in two places: one leaked location gives nothing. With the whole PSK, a packet key still needs the era secret and adopting a run still needs an identity key. |
-| Stolen keys of one end, used against the other | The holder can compute `K0` and start a run the victim adopts (a denial of service: the window resets), but every era key also needs the *other* end's identity secret (`es`/`se` in the era secret), and no data travels under `K0`, so nothing is read or injected. Classical only. |
+| Stolen keys of one end, used against the other | The holder can compute `K0` and start a run the victim adopts (a denial of service: the window resets), but every era key also needs the *other* end's identity secret (`es`/`se` in the era secret), and no data travels under `K0`, so nothing is read. It can, however, forge a key row to alter data in a block rebuilt from repairs, or, on an idle link, inject data of its choosing (accepted; PROTOCOL.md 5.6). Classical only. |
 | Data before the first era key | None is sent: the data rows carry decoys until the first era key is in place, and a receiver never delivers data from a block with a row that opened under `K0`, even if the era key arrives before the block is delivered. |
 | Targeting key packets | The key rows are at public positions but always present and encrypted, so they reveal nothing; while the receiver holds the era key, FEC repairs them like any row. If it does not, the carousel's repeats recover the key, and a stall alarm reports a receiver kept without one. |
 | Silencing or delaying a channel | A truncated block is declared lost after a timeout; late packets are still delivered, with an optional delay alarm. |

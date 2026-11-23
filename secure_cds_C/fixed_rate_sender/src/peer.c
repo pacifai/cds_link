@@ -404,6 +404,7 @@ int peer_start(peer_t *peer, const peer_config_t *config)
     rc.key_rows    = peer->recv_key_rows;
     memcpy(rc.psk, peer->id.psk, 32);
     memcpy(rc.static_ss, peer->id.static_ss, 32);
+    memcpy(rc.own_run_id, peer->keys.run_id, RUN_ID_BYTES);
     if (!read_high_water(peer, &rc.have_high, &rc.high)) {
         peer_stop(peer);
         return -1;

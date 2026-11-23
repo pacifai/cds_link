@@ -32,6 +32,7 @@ typedef struct {
     unsigned         key_rows;       /* rows of every block of it that carry key frames          */
     uint8_t          psk[32];        /* the pre-shared key                                       */
     uint8_t          static_ss[32];  /* X25519 with the peer identity                           */
+    uint8_t          own_run_id[RUN_ID_BYTES]; /* this end's own run: its packets reflected back are dropped */
     bool             have_high;      /* whether `high` holds a persisted high-water mark         */
     uint64_t         high;           /* the highest peer counter spent before this start         */
     uint32_t         peer_interval_us; /* the peer's packet interval, for timing a silent peer in
@@ -59,6 +60,7 @@ typedef struct {
     uint64_t key_objects;        /* key objects completed and handed to the engine              */
     uint64_t old_run;            /* packets of another run at or below the high-water mark      */
     uint64_t untried;            /* packets of another run over the trial budget                */
+    uint64_t own_run;            /* packets carrying this end's own run id: reflected, dropped  */
     uint64_t runs;               /* peer runs adopted                                           */
     uint64_t rejoin;             /* counter jumps that restarted the window                     */
     uint64_t wrong_size;         /* not the channel's packet size                               */

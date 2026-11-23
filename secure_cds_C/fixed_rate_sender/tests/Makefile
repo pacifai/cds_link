@@ -9,6 +9,10 @@
 #   make scale        the live throughput and latency sweep: two peers (a DEBUG build, cdslink_dbg)
 #                     over loopback, the forward rate stepped up; a measurement, not part of `make test`.
 #                     SCALE_ARGS passes options, e.g. SCALE_ARGS="--modes pq --pps-list 2000,4000 --seconds 10"
+#   make threats      the threat suite, the counterpart of secure_cds_py/link_tests.py threats: one scenario
+#                     per adversary capability, both modes; 22 run both ends in this process from the
+#                     program's sources, 2 run two real peers (cdslink_dbg) over loopback.  Not part of
+#                     `make test`.  THREATS_ARGS passes options, e.g. THREATS_ARGS="pq --offline"
 #   make clean        remove what make built
 #   make DEBUG=1 link the link tests with programs that print their statistics
 #
@@ -52,6 +56,9 @@ MODS_era      = era exchange keyframe session
 MODS_persist  = persist
 MODS_link     = wire session exchange block stream keyframe era persist
 MODS_scale    =
+# test_threats.c #includes peer.c, sender.c and receiver.c itself (to reach their per-packet functions).
+MODS_threats  = era exchange keyframe session block stream wire persist \
+                platform/common platform/sender_linux platform/sender_mac
 
 UNIT_BINS = $(UNIT_TESTS:%=test_%)
 ASAN_BINS = $(UNIT_TESTS:%=test_%_asan)
@@ -81,6 +88,11 @@ interop: cdslink
 
 scale: test_scale cdslink_dbg
 	./test_scale ./cdslink_dbg $(SCALE_ARGS)
+
+threats: test_threats cdslink_dbg
+	./test_threats ./cdslink_dbg $(THREATS_ARGS)
+
+test_threats: $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiver.c
 
 asan: $(ASAN_BINS)
 	@status=0; for t in $(ASAN_BINS); do echo "== $$t"; ./$$t || status=1; echo; done; exit $$status
@@ -115,6 +127,6 @@ cdslink_dbg: $(LINK_SOURCES) $(HEADERS) $(LIBCRYPTO)
 	$(CC) $(CFLAGS) -DDEBUG $(LDFLAGS) $(LINK_SOURCES) $(LIBCRYPTO) -o $@
 
 clean:
-	rm -rf $(UNIT_BINS) $(ASAN_BINS) $(TSAN_BINS) test_link test_scale cdslink cdslink_dbg *.dSYM
+	rm -rf $(UNIT_BINS) $(ASAN_BINS) $(TSAN_BINS) test_link test_scale test_threats cdslink cdslink_dbg *.dSYM
 
-.PHONY: all test unit link interop scale asan tsan clean force $(UNIT_TESTS)
+.PHONY: all test unit link interop scale threats asan tsan clean force $(UNIT_TESTS)

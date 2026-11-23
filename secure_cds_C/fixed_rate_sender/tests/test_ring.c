@@ -114,9 +114,11 @@ static void test_snapshot_box_three_buffers_and_wipe(void)
         used[pub] = true;
         for (int i = 0; i < SNAPSHOT_BUFFERS; i++) {
             if (i != pub) {
-                CHECK_MSG(box.buffers[i].era == 0 && box.buffers[i].key[0] == 0,
+                snap_t inside;
+                snapshot_box_copy_out(&box, i, &inside);
+                CHECK_MSG(inside.era == 0 && inside.key[0] == 0,
                           "after era %llu, unpublished buffer %d still holds era %llu",
-                          (unsigned long long)e, i, (unsigned long long)box.buffers[i].era);
+                          (unsigned long long)e, i, (unsigned long long)inside.era);
             }
         }
     }
@@ -132,8 +134,10 @@ static void test_snapshot_box_three_buffers_and_wipe(void)
     int pub8 = atomic_load(&box.published);
     CHECK_MSG(pub7 != held && pub8 != held && pub8 != pub7, "buffers %d, %d, %d: want three different ones",
               held, pub7, pub8);
-    CHECK_MSG(box.buffers[held].era == 6, "the buffer being read was wiped or overwritten (era %llu, want 6)",
-              (unsigned long long)box.buffers[held].era);
+    snap_t still;
+    snapshot_box_copy_out(&box, held, &still);
+    CHECK_MSG(still.era == 6, "the buffer being read was wiped or overwritten (era %llu, want 6)",
+              (unsigned long long)still.era);
     used[pub7] = used[pub8] = true;
     atomic_store(&box.reading, -1);
     CHECK_MSG(used[0] && used[1] && used[2], "only %d of the 3 buffers were ever used", used[0] + used[1] + used[2]);

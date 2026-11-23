@@ -1,5 +1,5 @@
 /*
- * rs.c -- Cauchy Reed-Solomon erasure code (any k of n rebuild).
+ * rs.c -- Cauchy Reed-Solomon erasure code (any k of m rebuild).
  *
  * See rs.h for what the code does.  This file is how.
  *

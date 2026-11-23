@@ -5,6 +5,12 @@
       location = "group:README.md">
    </FileRef>
    <FileRef
+      location = "group:Overview.pptx">
+   </FileRef>
+   <FileRef
+      location = "group:PROTOCOL.md">
+   </FileRef>
+   <FileRef
       location = "group:secure_cds_C/secure_cds_C.xcodeproj">
    </FileRef>
    <FileRef

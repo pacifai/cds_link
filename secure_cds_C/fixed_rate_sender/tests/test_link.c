@@ -450,7 +450,7 @@ static void record_packet(received_t *r, const uint8_t *bytes, int64_t arrival_u
 
     uint64_t    lost = 0;
     rx_insert_t placed = rx_window_insert(&r->window, CH, h.counter / CH->m, index, symbol, &lost);
-    if (placed == RX_INSERTED) {
+    while (placed == RX_INSERTED || placed == RX_DRAIN_FIRST) {
         const uint8_t *out[K_MAX];
         rx_drain_t d;
         while ((d = rx_window_next(&r->window, CH, &r->rs, out)) != RX_NOTHING) {
@@ -458,6 +458,10 @@ static void record_packet(received_t *r, const uint8_t *bytes, int64_t arrival_u
                 collect(r, out);
             }
         }
+        if (placed == RX_INSERTED) {
+            break;
+        }
+        placed = rx_window_insert(&r->window, CH, h.counter / CH->m, index, symbol, &lost);   /* after the drain */
     }
 }
 

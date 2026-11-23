@@ -457,6 +457,51 @@ static void test_window_bound_evicts_oldest(void)
     CHECK_EQ((long long)window.next_block, REORDER_WINDOW + 2);
 }
 
+/**
+ * A block far ahead never pushes out a block that is already complete
+ * (assessment R1): block 1 is short of k, block 2 is complete behind it, and a
+ * packet of block 1 + REORDER_WINDOW + 5 arrives.  Block 1 is a loss, but the
+ * insert hands block 2 back for delivery (RX_DRAIN_FIRST) instead of
+ * discarding it; the drain delivers it, gives up on 3 .. 5, and the insert
+ * then succeeds.  The Python reference (_drain) behaves the same.
+ */
+static void test_window_bound_keeps_complete_block(void)
+{
+    rs_t rs;
+    CHECK(rs_init(&rs, CH->k, CH->m));
+    static tx_block_t blk[2];
+    build_blocks(blk, 2, 1, &rs, 75);                     /* blocks 1 and 2 */
+
+    rx_window_t window;
+    rx_window_reset(&window, 0);
+    uint64_t lost = 0;
+    const uint8_t *out[K_MAX];
+    for (unsigned i = 0; i < CH->k - 1; i++) {            /* block 1: k-1 symbols, not recoverable */
+        CHECK_EQ(rx_window_insert(&window, CH, 1, i, blk[0].symbols[i], &lost), RX_INSERTED);
+    }
+    for (unsigned i = 0; i < CH->m; i++) {                /* block 2: complete, waiting behind block 1 */
+        CHECK_EQ(rx_window_insert(&window, CH, 2, i, blk[1].symbols[i], &lost), RX_INSERTED);
+    }
+    CHECK_EQ(rx_window_next(&window, CH, &rs, out), RX_NOTHING);   /* still waiting for block 1 */
+
+    uint64_t far = 1 + REORDER_WINDOW + 5;
+    CHECK_EQ(rx_window_insert(&window, CH, far, 0, blk[1].symbols[0], &lost), RX_DRAIN_FIRST);
+    CHECK_EQ(lost, 1);                                    /* block 1 */
+    CHECK_EQ((long long)window.next_block, 2);
+
+    CHECK_EQ(rx_window_next(&window, CH, &rs, out), RX_DELIVERED);  /* block 2, not discarded */
+    CHECK(memcmp(out[0], blk[1].symbols[0], CH->payload_bytes) == 0);
+    unsigned given_up = 0;
+    rx_drain_t d;
+    while ((d = rx_window_next(&window, CH, &rs, out)) != RX_NOTHING) {
+        CHECK_EQ(d, RX_LOST);
+        given_up++;
+    }
+    CHECK_EQ(given_up, far - REORDER_WINDOW - 3);         /* blocks 3 .. far - REORDER_WINDOW - 1 */
+    CHECK_EQ(rx_window_insert(&window, CH, far, 0, blk[1].symbols[0], &lost), RX_INSERTED);
+    CHECK_EQ(lost, 1);                                    /* nothing more pushed out by the insert */
+}
+
 /* Feeds every symbol of `block` as block `id` and drains after each, tallying the results. */
 typedef struct { unsigned delivered, recovered, lost, prejoin; uint64_t first_delivered; } tally_t;
 
@@ -588,6 +633,7 @@ static const test_case_t tests[] = {
     TEST(test_partial_stream_build),
     TEST(test_interleaved_blocks_deliver_in_order),
     TEST(test_window_bound_evicts_oldest),
+    TEST(test_window_bound_keeps_complete_block),
     TEST(test_prejoin_blocks_are_not_losses),
     TEST(test_repeats_do_not_count),
     TEST(test_delivered_slot_is_wiped),

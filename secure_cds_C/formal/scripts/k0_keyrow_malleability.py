@@ -6,6 +6,10 @@ It uses the reference RSCode and symbol layout from secure_cds_py/secure_link.py
 cryptography: the attacker's only power is the one K0 gives, to seal any symbol it likes
 at a key row (and to read the genuine one), plus dropping one packet.
 
+Here the attacker shifts data it cannot read.  On an idle link the dropped data row is a
+decoy, whose contents are public, so the same shift can make the rebuilt row any
+application data the attacker chooses: injection, not only alteration (PROTOCOL.md 5.6).
+
     ~/.venvs/cds-vectors/bin/python3 -I formal/scripts/k0_keyrow_malleability.py ../secure_cds_py
 """
 import sys

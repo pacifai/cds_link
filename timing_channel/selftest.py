@@ -92,6 +92,15 @@ def test_scoring():
     # erasures (-1) count as all-bits-wrong for a field
     se = common.score_dimension(dimf, [0] * 10, [-1] * 10)
     check("erased field column -> BER 1.0", abs(se["err"] - 1.0) < 1e-9)
+    # ... but an erasure carries nothing: a fully erased field has no capacity, and capacity
+    # falls as loss rises (an erasure is not a bit flip, so 1 - H2 must not credit it)
+    check("erased field column -> cap 0", se["cap_bits"] == 0.0)
+    caps = []
+    for lost in (0, 3, 5, 7, 9, 10):
+        recv_l = [-1 if i < lost else 0 for i in range(10)]
+        caps.append(common.score_dimension(dimf, [0] * 10, recv_l)["cap_bits"])
+    check("field capacity falls with loss: 16 bits x fraction received",
+          all(abs(c - 16 * (10 - l) / 10) < 1e-9 for c, l in zip(caps, (0, 3, 5, 7, 9, 10))))
 
 
 if __name__ == "__main__":

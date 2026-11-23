@@ -5,10 +5,10 @@
  * GF(256) table.
  *
  * The erasure code is a punctured extended Reed-Solomon code over GF(256)
- * (polynomial 0x11D, generator 2), evaluated at the points 0 ... n-1, with
+ * (polynomial 0x11D, generator 2), evaluated at the points 0 ... m-1, with
  * the repairs scaled by a constant (so strictly a generalized RS code).  It
  * is computed in Cauchy form, G = [I_k | C^T], H = [C | I_r], with
- * C[i][j] = 1 / ((k + i) XOR j).  It is MDS, d = n - k + 1.  It is not the
+ * C[i][j] = 1 / ((k + i) XOR j).  It is MDS, d = m - k + 1.  It is not the
  * cyclic RS(255, k), so the textbook vectors do not apply.
  *
  * External source of the hard-coded matrix entries: the LOG_TABLE / EXP_TABLE

@@ -1,7 +1,7 @@
 /*
  * rs.h -- the Reed-Solomon erasure code (punctured, extended, repairs scaled
- * by a constant): k sources in, n = k + r symbols out; any k rebuild the
- * sources.  MDS, d = n - k + 1.
+ * by a constant): k sources in, m = k + r symbols out; any k rebuild the
+ * sources.  MDS, d = m - k + 1.
  *
  * This is an erasure code, not an error-correcting one: the receiver knows
  * which symbols are missing (a packet that did not arrive, or failed its
@@ -40,7 +40,7 @@ enum {
      * RS_K_MAX, RS_R_MAX   Largest k (sources) and r (repairs) accepted.
      *   Range:   k + r at most 256, the number of field elements; the Cauchy
      *            matrix needs k + i and j to be distinct elements.
-     *   Present: 32 and 16.  The protocol's two channels use (n, k) = (22, 16)
+     *   Present: 32 and 16.  The protocol's two channels use (m, k) = (22, 16)
      *            and (12, 8), i.e. k = 16, 8 and r = 6, 4, so these leave room
      *            to double either.  They fix the size of rs_t and of the
      *            decoder's scratch matrix, which a hardware version would

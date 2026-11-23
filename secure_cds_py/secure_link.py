@@ -9,7 +9,7 @@ Each direction is an independent one-way data diode: fixed-size packets at a
 constant rate (decoy packets when idle), every packet authenticated-encrypted,
 losses repaired by Reed-Solomon erasure coding -- never by acknowledgements.
 
-The protocol is written up in secure_cds_C/PROTOCOL.md.  This module
+The protocol is written up in PROTOCOL.md at the repository root.  This module
 (secure_cds_py) is the reference the C port in
 secure_cds_C/fixed_rate_sender is checked against.
 
@@ -656,7 +656,7 @@ class Peer:
         self.tx = {"sent": 0, "slips": 0, "max_late_s": 0.0, "key_bytes": 0, "key_symbols": 0, "app_bytes": 0,
                    "eras": 0, "eras_keyed": 0, "stale_peer_eks": 0, "errors": 0}
         self.rx = {"accepted": 0, "rejected": 0, "not_ready": 0, "late": 0, "old_run": 0,
-                   "untried": 0, "runs": 0, "rejoin": 0,
+                   "untried": 0, "own_run": 0, "runs": 0, "rejoin": 0,
                    "recovered_blocks": 0, "lost_blocks": 0, "lost_by_timeout": 0, "delivered_bytes": 0,
                    "key_objects": 0, "eras_keyed": 0, "max_used_gen": -1, "bootstrap_pkts": 0,
                    "gen_stall_alarms": 0, "delay_alarms": 0, "worst_delay_s": 0.0, "prejoin_blocks": 0,
@@ -901,6 +901,10 @@ class Peer:
 
         if run_id != self._peer_run:
             # A new run of the peer, or a replay of an old one, or junk.  Order first, then budget.
+            # This end's own run is never the peer's: both ends derive the same K0 from a run id,
+            # so one of its own packets reflected back would authenticate and be adopted.
+            if run_id == self.run_id:
+                self.rx["own_run"] += 1; return
             if self._high is not None and counter <= self._high:
                 self.rx["old_run"] += 1; return
             # Key rows are always under K0; so are the data rows of a run's first era.  Each kind has
@@ -945,12 +949,14 @@ class Peer:
                 self.rx["rejoin"] += 1
 
         # ---- authenticated: commit ----
+        # Its era number is the peer's: keys age by it, not by new arrivals, whatever key opened the
+        # packet -- including K0 when the link has fallen back (PROTOCOL.md 4.2 step 6).
+        for g in [g for g in self._rx_keys if g < era - cfg.keep_eras + 1]:
+            del self._rx_keys[g]
         if index >= self.rkey_rows:
             if key_is_era:
                 self.rx["max_used_gen"] = max(self.rx["max_used_gen"], era)
                 self._key_time = now                       # a packet under an era key: the stall clock restarts
-                for g in [g for g in self._rx_keys if g < era - cfg.keep_eras + 1]:
-                    del self._rx_keys[g]                   # keys age by the peer's counter, not by new arrivals
             else:
                 self.rx["bootstrap_pkts"] += 1
         phi = now - counter * cfg.interval
@@ -1107,6 +1113,13 @@ class Peer:
         now = time.perf_counter()
         if self._sess is not None:
             self._drain(self._sess, now, idle=True)
+            # Nothing for stall_eras eras: the peer's counter cannot age the era keys, so forget them.
+            # The carousel brings the current era's CT again when traffic resumes (PROTOCOL.md 5.2).
+            era_s = self.rcfg.era_blocks * self.rcfg.m * self.rcfg.interval
+            last = self._sess.last_arrival
+            if self._rx_keys and last is not None and now - last > self.rcfg.stall_eras * era_s:
+                with self.lock:
+                    self._rx_keys.clear()
         self._check_stall(now)
         return self.health()
 

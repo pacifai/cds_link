@@ -49,7 +49,9 @@ unsigned kf_fragment(uint8_t kind, uint64_t num, const uint8_t *data, size_t len
             slice = fps;
         }
         kf_pack_header(bodies[i], kind, num, (uint8_t)i, (uint8_t)total);
-        memcpy(bodies[i] + KF_HEADER_BYTES, data + offset, slice);
+        if (slice > 0) {
+            memcpy(bodies[i] + KF_HEADER_BYTES, data + offset, slice);   /* `data` may be NULL when empty */
+        }
         lens[i] = (uint16_t)(KF_HEADER_BYTES + slice);
     }
     return total;

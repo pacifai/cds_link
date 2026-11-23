@@ -16,6 +16,8 @@
  * the stall clock in packets, and the silence clock in poll timeouts.
  */
 
+#define _DEFAULT_SOURCE   /* struct timeval and the socket declarations under -std=c11 on Linux */
+
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
@@ -99,15 +101,33 @@ static const uint8_t *era_key(const receiver_t *receiver, uint64_t era)
 
 /**
  * Wipes era keys older than KEEP_ERAS eras behind `era`, the era of an
- * authenticated packet of the current run: the peer's counter is the clock,
- * so keys age out whether or not new ones arrive (PROTOCOL.md 5.6, forward
- * secrecy: a key lives for about KEEP_ERAS eras, not until the next outage ends).
+ * authenticated packet of the current run, whatever key opened it: the
+ * peer's counter is the clock, so keys age out whether or not new ones arrive
+ * (PROTOCOL.md 5.6, forward secrecy: a key lives for about KEEP_ERAS eras,
+ * not until the next outage ends).  When nothing arrives at all, the silence
+ * alarm wipes them (forget_era_keys).
  */
 static void retire_era_keys(receiver_t *receiver, uint64_t era)
 {
     for (unsigned i = 0; i < KEEP_ERAS; i++) {
         era_key_slot_t *slot = &receiver->era_keys[i];
         if (slot->valid && slot->era + KEEP_ERAS <= era) {
+            secure_zero(slot, sizeof *slot);
+            receiver->stats.era_keys_retired++;
+        }
+    }
+}
+
+/**
+ * Wipes every era key: nothing has arrived for STALL_ERAS eras, so the peer's
+ * counter cannot age them.  The carousel brings the current era's CT again
+ * when traffic resumes (PROTOCOL.md 5.2).
+ */
+static void forget_era_keys(receiver_t *receiver)
+{
+    for (unsigned i = 0; i < KEEP_ERAS; i++) {
+        era_key_slot_t *slot = &receiver->era_keys[i];
+        if (slot->valid) {
             secure_zero(slot, sizeof *slot);
             receiver->stats.era_keys_retired++;
         }
@@ -321,6 +341,7 @@ static void check_silence(receiver_t *receiver)
         char what[160];
         snprintf(what, sizeof what, "nothing received for over %d eras of the peer's channel", STALL_ERAS);
         stall_alarm(receiver, what);
+        forget_era_keys(receiver);                /* the peer's counter cannot age them while it is silent */
     }
 }
 
@@ -351,7 +372,13 @@ static void process_packet(receiver_t *receiver, const uint8_t *bytes, size_t si
     bool     under_era_key = false;
 
     if (!receiver->have_run || memcmp(header.run_id, receiver->keys.run_id, RUN_ID_BYTES) != 0) {
-        /* A new run of the peer, a replay of an old one, or junk (PROTOCOL.md 5.3). */
+        /* A new run of the peer, a replay of an old one, or junk (PROTOCOL.md 5.3).  This end's
+         * own run is never the peer's: both ends derive the same K0 from a run id, so one of its
+         * own packets reflected back would authenticate and be adopted. */
+        if (memcmp(header.run_id, receiver->config.own_run_id, RUN_ID_BYTES) == 0) {
+            receiver->stats.own_run++;
+            return;
+        }
         if (atomic_load(&receiver->have_high) && header.counter <= atomic_load(&receiver->high)) {
             receiver->stats.old_run++;
             return;
@@ -400,8 +427,10 @@ static void process_packet(receiver_t *receiver, const uint8_t *bytes, size_t si
         }
     }
 
-    /* Authenticated. */
+    /* Authenticated, so its era number is the peer's: keys age by it whatever key opened the
+     * packet, including K0 when the link has fallen back (PROTOCOL.md 4.2 step 6). */
     receiver->stats.packets++;
+    retire_era_keys(receiver, era);
     if (!key_row) {
         if (under_era_key) {
             if (index < channel->k) {
@@ -412,7 +441,6 @@ static void process_packet(receiver_t *receiver, const uint8_t *bytes, size_t si
                 receiver->have_keyed_era = true;
             }
             receiver->stall_seen = receiver->seen;    /* a packet under an era key: the stall clock restarts */
-            retire_era_keys(receiver, era);
         } else {
             if (index < channel->k) {
                 receiver->stats.bootstrap_packets++;
@@ -425,11 +453,17 @@ static void process_packet(receiver_t *receiver, const uint8_t *bytes, size_t si
     }
     rx_insert_t placed = rx_window_insert(&receiver->window, channel, block_id, index, receiver->symbol,
                                           &receiver->stats.lost_blocks);
+    while (placed == RX_DRAIN_FIRST) {               /* a complete block is in the way: deliver it first */
+        drain(receiver);
+        placed = rx_window_insert(&receiver->window, channel, block_id, index, receiver->symbol,
+                                  &receiver->stats.lost_blocks);
+    }
     secure_zero(receiver->symbol, sizeof receiver->symbol);
     switch (placed) {
     case RX_INSERTED:                             break;
     case RX_LATE:     receiver->stats.late++;     return;
     case RX_REPEATED: receiver->stats.repeated++; return;
+    case RX_DRAIN_FIRST:                          return;   /* not reached: the loop above */
     }
     if (!key_row && !under_era_key) {
         rx_window_mark_k0(&receiver->window, block_id, index);   /* this block carries no data (4.2) */

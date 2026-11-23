@@ -316,9 +316,9 @@ static void report_stats(void)
             (unsigned long long)rx->era_keys_retired, (unsigned long long)rx->stall_alarms,
             (unsigned long long)rx->silence_alarms);
     fprintf(stderr, "  dropped: %llu late, %llu repeated, %llu not ready, %llu old run, %llu untried, "
-                    "%llu data symbols under K0 or in a key row\n",
+                    "%llu own run, %llu data symbols under K0 or in a key row\n",
             (unsigned long long)rx->late, (unsigned long long)rx->repeated, (unsigned long long)rx->not_ready,
-            (unsigned long long)rx->old_run, (unsigned long long)rx->untried,
+            (unsigned long long)rx->old_run, (unsigned long long)rx->untried, (unsigned long long)rx->own_run,
             (unsigned long long)rx->k0_data_dropped);
     fprintf(stderr, "  rejected: %llu wrong size, %llu bad version, %llu bad reserved, %llu did not authenticate\n",
             (unsigned long long)rx->wrong_size, (unsigned long long)rx->bad_version,

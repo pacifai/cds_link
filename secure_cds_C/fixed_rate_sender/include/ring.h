@@ -71,16 +71,53 @@ static inline bool ring_take(ring_t *r, void *item)
  * one), publishes it, and then wipes every buffer that is neither, so keys
  * of eras already taken do not linger (PROTOCOL.md 4.1 step 3).  A reader
  * that sees a buffer change under it, or the published index move, retries.
+ *
+ * This is a seqlock, so a reader may copy a buffer while the writer changes
+ * it, and then discards the copy.  To keep that well defined in C11 (and
+ * clean under ThreadSanitizer), each buffer is stored as 64-bit atomic words
+ * and copied in and out with relaxed atomic loads and stores; the sequence
+ * words and fences give the ordering.
  */
 enum { SNAPSHOT_BUFFERS = 3 };
 
-#define SNAPSHOT_BOX(type)                                       \
-    struct {                                                     \
-        type             buffers[SNAPSHOT_BUFFERS];              \
-        _Atomic uint32_t seq[SNAPSHOT_BUFFERS];                  \
-        _Atomic int      published;   /* -1 until the first write */ \
-        _Atomic int      reading;     /* the reader's buffer, or -1 */ \
+#define SNAPSHOT_WORDS_(type) ((sizeof(type) + 7) / 8)
+
+#define SNAPSHOT_BOX(type)                                                       \
+    struct {                                                                     \
+        _Atomic uint64_t words[SNAPSHOT_BUFFERS][SNAPSHOT_WORDS_(type)];         \
+        _Atomic uint32_t seq[SNAPSHOT_BUFFERS];                                  \
+        _Atomic int      published;   /* -1 until the first write */            \
+        _Atomic int      reading;     /* the reader's buffer, or -1 */          \
     }
+
+/* Copies `bytes` bytes of `src` into the atomic words `dst`, zero-padding the last word. */
+static inline void snapshot_store_words_(_Atomic uint64_t *dst, const void *src, size_t bytes)
+{
+    const uint8_t *s = src;
+    for (size_t i = 0; i * 8 < bytes; i++) {
+        uint64_t w = 0;
+        memcpy(&w, s + i * 8, bytes - i * 8 < 8 ? bytes - i * 8 : 8);
+        atomic_store_explicit(&dst[i], w, memory_order_relaxed);
+    }
+}
+
+/* Copies `bytes` bytes out of the atomic words `src` into `dst`. */
+static inline void snapshot_load_words_(void *dst, _Atomic uint64_t *src, size_t bytes)
+{
+    uint8_t *d = dst;
+    for (size_t i = 0; i * 8 < bytes; i++) {
+        uint64_t w = atomic_load_explicit(&src[i], memory_order_relaxed);
+        memcpy(d + i * 8, &w, bytes - i * 8 < 8 ? bytes - i * 8 : 8);
+    }
+}
+
+/* Wipes `count` atomic words. */
+static inline void snapshot_zero_words_(_Atomic uint64_t *dst, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        atomic_store_explicit(&dst[i], 0, memory_order_relaxed);
+    }
+}
 
 #define snapshot_box_init(box)                                   \
     do {                                                         \
@@ -90,6 +127,11 @@ enum { SNAPSHOT_BUFFERS = 3 };
         atomic_init(&(box)->published, -1);                      \
         atomic_init(&(box)->reading, -1);                        \
     } while (0)
+
+/* Copies buffer i_ of the box into *out, with no synchronization: the reader's
+ * helper, and the tests' way to look inside a box no other thread is using. */
+#define snapshot_box_copy_out(box, i_, out) \
+    snapshot_load_words_((out), (box)->words[i_], sizeof *(out))
 
 /* Writer helper: runs `action` on buffer i_ inside an odd sequence number, so a reader copying it notices. */
 #define snapshot_box_change_(box, i_, action)                                           \
@@ -110,13 +152,14 @@ enum { SNAPSHOT_BUFFERS = 3 };
         while (i_ == pub_ || i_ == rd_) {                                               \
             i_++;                                                                       \
         }                                                                               \
-        snapshot_box_change_(box, i_, (box)->buffers[i_] = *(value));                   \
+        snapshot_box_change_(box, i_, snapshot_store_words_((box)->words[i_], (value), sizeof *(value))); \
         atomic_store(&(box)->published, i_);                                            \
         rd_ = atomic_load(&(box)->reading);                                             \
         for (int w_ = 0; w_ < SNAPSHOT_BUFFERS; w_++) {                                 \
             if (w_ != i_ && w_ != rd_) {                                                \
                 snapshot_box_change_(box, w_,                                           \
-                                     secure_zero(&(box)->buffers[w_], sizeof (box)->buffers[w_])); \
+                                     snapshot_zero_words_((box)->words[w_],             \
+                                                          sizeof (box)->words[w_] / sizeof (box)->words[w_][0])); \
             }                                                                           \
         }                                                                               \
     } while (0)
@@ -138,7 +181,7 @@ enum { SNAPSHOT_BUFFERS = 3 };
             atomic_store(&(box)->reading, pub_);                                        \
             uint32_t s1_ = atomic_load(&(box)->seq[pub_]);                              \
             atomic_thread_fence(memory_order_acquire);                                  \
-            *(out) = (box)->buffers[pub_];                                              \
+            snapshot_box_copy_out(box, pub_, out);                                      \
             atomic_thread_fence(memory_order_acquire);                                  \
             uint32_t s2_ = atomic_load(&(box)->seq[pub_]);                              \
             (ok) = (s1_ == s2_) && (s1_ % 2 == 0) && atomic_load(&(box)->published) == pub_; \

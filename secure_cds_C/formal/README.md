@@ -14,10 +14,10 @@ Machine-checked proofs, in Lean 4, of the properties PROTOCOL.md claims:
 ```
 cd formal
 ~/.elan/bin/lake build                          # Lean 4.36.0, pinned in lean-toolchain; about 10 s
-~/.elan/bin/lake env lean scripts/axioms.lean   # prints the axioms behind each of the 76 main theorems
+~/.elan/bin/lake env lean scripts/axioms.lean   # prints the axioms behind each of the 80 main theorems
 ```
 
-The modelling found one flaw, in section 4.2 step 5: a holder of `K0` can rewrite application data in a block rebuilt by FEC.  It is accepted, since the protocol does not defend against a holder of the PSK and an identity secret, and PROTOCOL.md 5.6 says so.  See [Findings](#findings).
+The modelling found one open flaw, in section 4.2 step 5: a holder of `K0` can rewrite application data in a block rebuilt by FEC, or, on an idle link, inject data of its choosing.  It is accepted, since the protocol does not defend against a holder of the PSK and an identity secret, and PROTOCOL.md 5.6 says so.  See [Findings](#findings).
 
 ## Layout
 
@@ -26,7 +26,7 @@ formal/
 ├── README.md               this file
 ├── CdsLink.lean            the library's root: imports every file below
 ├── CdsLink/                Params, Position, Counter, Replay, KeySchedule, Carousel,
-│                           Symbolic, Delivery (one row each in the table below)
+│                           Symbolic, Delivery, Window (one section each below)
 ├── scripts/
 │   ├── axioms.lean         prints the axioms behind every main theorem
 │   └── k0_keyrow_malleability.py   finding 1, shown with the real Reed-Solomon code
@@ -123,6 +123,14 @@ PROTOCOL.md 2, 4.2, 5.6.
 - **The current delivery rule is unsound against a holder of `K0`** (`current_rule_unsound`), and a corrected rule is sound for any correct erasure decoder (`fixed_rule_sound`).
 - The corrected rule still delivers nothing in a `K0` era (`fixed_rule_K0_era`).
 
+### [`Window.lean`](CdsLink/Window.lean)
+
+PROTOCOL.md 4.2 step 5.  The receive window of `block.c`: the head block, the highest block seen, and how many symbols each block holds.  `Replay` proves no block is delivered twice; this proves no complete block is lost.
+
+- **The drain gives up only on incomplete blocks** (`next_gives_up_only_incomplete`).
+- **A packet far ahead pushes out only incomplete blocks** (`insert_never_evicts_complete`), and when a complete block is in the way the insert asks for a drain, whose next step delivers it (`drain_first_head_delivered`).
+- **The previous insert lost complete blocks** (`old_insert_can_drop_complete`): finding 7.
+
 ## Assumptions
 
 These are the model's hypotheses.  They are not proved here.
@@ -146,7 +154,7 @@ These are the model's hypotheses.  They are not proved here.
 
 Decisions of 2026-11-20: compromise of the PSK together with one identity secret is out of scope, and a lock-out is acceptable as long as an alarm reports it.  So these two are documented in PROTOCOL.md rather than changed in code.
 
-1. **A holder of `K0` can alter application data in an FEC-rebuilt block.  Accepted; documented in PROTOCOL.md 5.6.**  The delivery rule (4.2 step 5) checks that no *data row or repair* opened under `K0`.  Key rows always open under `K0`, though, and the decoder uses them: `rs_decode` and `RSCode.decode` take the `k` lowest-indexed present symbols.  An on-path attacker holding `K0` drops one data row and replaces a key row.  The block passes the rule, and the rebuilt data shifts by an amount it chooses (`current_rule_unsound`).  It cannot read the data. [`scripts/k0_keyrow_malleability.py`](scripts/k0_keyrow_malleability.py) shows it with the real code and preset:
+1. **A holder of `K0` can alter application data in an FEC-rebuilt block, and inject chosen data on an idle link.  Accepted; documented in PROTOCOL.md 5.6.**  The delivery rule (4.2 step 5) checks that no *data row or repair* opened under `K0`.  Key rows always open under `K0`, though, and the decoder uses them: `rs_decode` and `RSCode.decode` take the `k` lowest-indexed present symbols.  An on-path attacker holding `K0` drops one data row and replaces a key row.  The block passes the rule, and the rebuilt data shifts by an amount it chooses (`current_rule_unsound`).  It cannot read the data, but when the dropped row is a decoy, whose contents are public (an idle link), the shift can make the rebuilt row any application data it likes, which the receiver delivers: injection, not only alteration (pointed out by the external assessment of 2026-11-23). [`scripts/k0_keyrow_malleability.py`](scripts/k0_keyrow_malleability.py) shows it with the real code and preset:
 
    ```
    ~/.venvs/cds-vectors/bin/python3 -I formal/scripts/k0_keyrow_malleability.py ../secure_cds_py
@@ -162,7 +170,7 @@ Not covered by `lockout_alarms`: a holder of `K0` can keep the alarm quiet by ha
 
 ### Fixed
 
-PROTOCOL.md was corrected where it disagreed with what is proved, and one flaw was fixed in both implementations.
+PROTOCOL.md was corrected where it disagreed with what is proved, one flaw was fixed in both implementations, and one in the C.
 
 3. **Wording of era-key retirement.  Fixed in PROTOCOL.md 4.2 step 6.**  Keys `KEEP_ERAS` *or more* behind are wiped, as `retire_era_keys` does and `eraKey_retired` proves.
 
@@ -171,3 +179,7 @@ PROTOCOL.md was corrected where it disagreed with what is proved, and one flaw w
 5. **The quantum-safe backward carousel is 0.43 s, not "a quarter of a second".  Fixed in PROTOCOL.md 4.1 and fixed_rate_sender/README.md (2026-11-21).**  With the static ML-KEM identities the backward key objects are 12 fragments each, so one cycle is 36 fragments over 2 key rows: 18 blocks of 24 ms (`carousel_lengths`).  The `KEEP_DK` inequality still holds with room (`keep_dk_margin`, `carousels_short`: every carousel is under half an era), so only the words are wrong.
 
 6. **Eras counted in blocks broke the key schedule at other rates.  Fixed in both implementations (2026-11-23), PROTOCOL.md 3.1.**  `keep_dk_margin` held only at the presets: a faster forward channel shortened the external's eras below the enclave's, and the stale-`EK` rule then dropped the enclave's key between its eras (measured by `make scale`).  Eras now keep the preset's length in seconds at every rate, and the inequality is checked across a grid of rates (`keep_dk_forward_rates`, `keep_dk_backward_rates`).  It still fails for channels much slower than the presets (`keep_dk_slow_fails`); those need longer eras than the rule gives.
+
+7. **The C receive window could discard a complete block.  Fixed in the C (2026-11-23), found by the external assessment.**  A packet more than `REORDER_WINDOW` blocks ahead made `rx_window_insert` push out every block it passed, including one already holding `k` symbols and waiting behind an incomplete block, so data the erasure code had fully recovered was counted lost.  The Python reference (`_drain`) never did this.  The insert now stops at a complete block and returns `RX_DRAIN_FIRST`; the receiver drains and inserts again (`Window.insert_never_evicts_complete`, `drain_first_head_delivered`; the old behaviour is `old_insert_can_drop_complete`, and `test_window_bound_keeps_complete_block` in `fixed_rate_sender/tests/test_block.c`).  `Replay` had proved only that no block is delivered twice, which is why the models did not catch it.
+
+8. **Two more from the same assessment, fixed in both implementations (2026-11-23).**  Era keys were retired only by packets that opened under an era key, so during a fall-back to `K0`, or silence, the last four were kept indefinitely, against the forward-secrecy claim of PROTOCOL.md 5.6; every authenticated packet now ages them, and the silence alarm wipes them (4.2 step 6; `eraKey_retired` is unchanged, since it is about the retirement itself).  And both ends derive the same `K0` from a run id, so with equal packet sizes on the two channels an end's own packet reflected back would be adopted as a new peer run, locking the real peer out; a receiver now drops its own `run_id` first (4.2 step 2).  The presets' different sizes had hidden this.  Neither is modelled: `Symbolic` covers one direction's terms.

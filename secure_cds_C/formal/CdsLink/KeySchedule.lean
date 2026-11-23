@@ -169,7 +169,8 @@ theorem eraKey_store (t : EraKeys) (g : Nat) : eraKey (store t g) g = true := by
   simp [eraKey, store]
 
 /-- **Forward secrecy by the peer's counter**: after an authenticated packet of era `e`
-under an era key, no key of an era `g` with `g + 4 ≤ e` remains. -/
+(under an era key or `K0`: the receiver retires on every authenticated packet of the
+current run), no key of an era `g` with `g + 4 ≤ e` remains. -/
 theorem eraKey_retired (t : EraKeys) (e i g : Nat) (h : retireKeys t e i = some g) :
     e < g + keepEras := by
   simp only [retireKeys] at h

@@ -1,6 +1,6 @@
 # Secure link (fixed-rate, encrypted, erasure-coded)
 
-This folder is one end of the link as one program, `cdslink`.  Each end sends one channel and receives the other: the **external** sends the forward channel and receives the backward one, the **enclave** the reverse.  It implements the protocol in [`../PROTOCOL.md`](../PROTOCOL.md), shared byte for byte with the Python reference in [`../../secure_cds_py`](../../secure_cds_py).
+This folder is one end of the link as one program, `cdslink`.  Each end sends one channel and receives the other: the **external** sends the forward channel and receives the backward one, the **enclave** the reverse.  It implements the protocol in [`../../PROTOCOL.md`](../../PROTOCOL.md), shared byte for byte with the Python reference in [`../../secure_cds_py`](../../secure_cds_py).
 
 ```
 stdin ─▶ feeder ─▶ stream ─▶ transmit thread ─▶ UDP      (the channel this role sends)
@@ -22,7 +22,7 @@ The three parts never share a lock.  The engine publishes one *era snapshot* per
 
 ## The protocol, in brief
 
-The wire format, the keys and the key schedule are those of [`../PROTOCOL.md`](../PROTOCOL.md), byte for byte the same as the Python reference; that note is the one place they are written out.  In short:
+The wire format, the keys and the key schedule are those of [`../../PROTOCOL.md`](../../PROTOCOL.md), byte for byte the same as the Python reference; that note is the one place they are written out.  In short:
 
 - **Packets** (PROTOCOL.md 1): a 32-byte header (version 9, `run_id`, the 8-byte counter), then one sealed symbol and its tag.  The counter is the nonce, and everything about a packet's place is a function of it: block, index, era, and whether the row is a key row, a data row or a repair.  A wrong size, version or reserved byte is rejected before any key work.
 - **Keys** (PROTOCOL.md 2): `K0` per sender run, from the PSK and the identity keys, seals the key rows; an era key `K_g`, from a fresh exchange per era and direction, seals the data rows and repairs.  An era without an era key is under `K0` and carries decoys only, and a receiver delivers no data from a block in which any data row or repair opened under `K0`.
@@ -63,7 +63,7 @@ fixed_rate_sender/
 | [`src/block.c`](src/block.c) | erasure-coded blocks: incremental repairs on the way out, the reorder window on the way in |
 | [`src/wire.c`](src/wire.c) | the wire format: header, seal/open, symbols |
 | [`src/session.c`](src/session.c) | the long-term secrets from the key files (or a passphrase, for tests), the keys of one run (`run_id`, `root`, `K0`), role to channel, key rows per channel and mode |
-| [`include/ring.h`](include/ring.h) | the mailboxes: the SPSC ring and the triple-buffered snapshot box |
+| [`include/ring.h`](include/ring.h) | the mailboxes: the SPSC ring and the triple-buffered snapshot box (a seqlock over atomic words) |
 | [`src/platform/`](src/platform), [`include/platform.h`](include/platform.h) | what differs between Linux and macOS (clock, sleep, real-time priority, locked memory, core pinning, don't-fragment), plus the shared entropy call |
 | [`include/constants.h`](include/constants.h) | every number the link depends on, with its range and reason |
 | [`include/util.h`](include/util.h) | command-line parsing shared by [`main.c`](main.c) and the tests |
@@ -121,8 +121,8 @@ PROTOCOL.md 5.1 and 5.3 give the rules, including what a rolled-back counter fil
 The production build prints only errors, warnings and the one-time start-up report (role, mode, ports, the core and priority the transmit thread got). Everything that depends on the traffic is compiled in only with `DEBUG=1`, because output that depends on what was sent is a side channel.  The statistics are always *counted* (`sender_stats_t`, `receiver_stats_t`, `peer_stats_t`); only the printing is gated.  At exit a debug build prints on standard error:
 
 - **sent**: packets and their size; data, dummy, key and repair symbols; application bytes; eras passed and how many began before the engine's snapshot was ready (`snapshot_late`); missed ticks, late packets, the worst lateness, send errors, ticks not sent because the counter file was not ahead (`unreserved_ticks`).
-- **received**: packets accepted; data, dummy and key symbols; application bytes delivered; how many data packets were opened under `K0` and how many under era keys; blocks delivered, recovered from repairs and lost; peer runs adopted, counter jumps that restarted the window (`rejoin`), key objects completed, era keys received from the engine and retired as too old, stall alarms and how many of them were for silence.
-- **dropped**: late, repeated, not ready (data of an era whose key is not held), old run (another run id at or below the high-water mark), untried (another run id over the trial budget), data symbols refused because their block had a row under `K0` or they were in a key row; **rejected**: wrong size, bad version, bad reserved bytes, did not authenticate.
+- **received**: packets accepted; data, dummy and key symbols; application bytes delivered; how many data packets were opened under `K0` and how many under era keys; blocks delivered, recovered from repairs and lost; peer runs adopted, counter jumps that restarted the window (`rejoin`), key objects completed, era keys received from the engine and retired (as too old, or after silence), stall alarms and how many of them were for silence.
+- **dropped**: late, repeated, not ready (data of an era whose key is not held), old run (another run id at or below the high-water mark), untried (another run id over the trial budget), own run (this end's own run id, reflected back), data symbols refused because their block had a row under `K0` or they were in a key row; **rejected**: wrong size, bad version, bad reserved bytes, did not authenticate.
 - **engine**: eras prepared (and retried after an ML-KEM sampling failure or a failure of the randomness source), key objects taken from the receive thread, era keys delivered to it and dropped for lack of room, counter reservations, high-water writes, file errors; peer `EK`s seen and dropped as stale, `CT`s seen, for a key no longer held, or rejected, own eras whose data key came from an exchange.
 
 ## Design notes

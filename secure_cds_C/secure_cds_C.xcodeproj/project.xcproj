@@ -18,9 +18,7 @@
         "sender/compile-sources",
         "receiver/compile-sources",
       ],
-    },
-    { "path": "PROTOCOL.md" },
-    {
+    }, {
       "kind": "folder",
       "path": "primitives",
       "membership-exceptions": [

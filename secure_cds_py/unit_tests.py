@@ -1254,6 +1254,28 @@ class TestPeerReceiving(SeededTest):
         self.assertEqual(enclave.rx["lost_blocks"], 0)
         self.assertEqual(bytes(got_e), msg)
 
+    def test_reflected_own_packet_is_dropped(self):
+        """Both ends derive the same K0 from a run id, so with equal packet sizes on the two
+        channels an end's own packet reflected back to it would authenticate as a 'new run of the
+        peer' and lock the real peer out (assessment R2).  It is dropped first, as own_run: no
+        adoption, no change to the high-water mark, and the real peer keeps delivering."""
+        enclave, external, got_e, _, _ = offline_link("classical", SEED, packet_size=512)
+        self.assertEqual(external.scfg.packet_size, enclave.scfg.packet_size)
+        pump(enclave, external, 50)
+        # The attack needs the reflected counters above the enclave's high-water mark for the
+        # external (otherwise they are dropped as old_run): put the enclave's own counter far ahead.
+        enclave._counter = max(enclave._counter, enclave._high) + 1000 * era_packets(enclave.scfg)
+        runs, high = enclave.rx["runs"], enclave._high
+        for _ in range(20):
+            enclave.process(enclave._next_packet())          # the enclave's own packets, reflected
+        self.assertEqual(enclave.rx["own_run"], 20)
+        self.assertEqual((enclave.rx["runs"], enclave._high), (runs, high))
+        msg = self.rand_bytes(5_000); external.feed(msg)
+        self.assertTrue(pump_until(enclave, external, lambda: len(got_e) >= len(msg), 2000))
+        enclave.flush()
+        self.assertEqual(bytes(got_e), msg)
+        enclave.close(); external.close()
+
     def test_block_forged_under_k0_delivers_nothing_even_if_the_era_key_arrives_first(self):
         """The per-symbol rule of PROTOCOL.md 4.2: a holder of K0 forges a whole block of data rows
         under K0 for an era whose key the receiver does not hold yet, then the era key arrives (the
@@ -1556,6 +1578,32 @@ class TestPeerReceiving(SeededTest):
 
 
 class TestPeerLossAndAlarms(SeededTest):
+
+    def test_era_keys_age_while_the_link_runs_under_k0(self):
+        """Era keys age by the peer's counter on every authenticated packet, not only on packets
+        under an era key (assessment R3).  With the reverse channel cut, the forward sender drops
+        the stale EK and falls back to K0; the enclave then sees only K0 packets, yet its forward
+        era keys are still wiped once they are keep_eras eras old."""
+        enclave, external, *_ = keyed_link("classical", SEED)
+        self.assertTrue(enclave._rx_keys)
+        cfg = external.scfg
+        bootstrap = enclave.rx["bootstrap_pkts"]
+        eras = cfg.keep_dk + cfg.keep_eras + 2
+        pump(enclave, external, eras * era_packets(cfg) // 4, bwd_hook=lambda p: None)
+        self.assertGreater(enclave.rx["bootstrap_pkts"], bootstrap, "the forward channel fell back to K0")
+        self.assertEqual(enclave._rx_keys, {})
+
+    def test_era_keys_forgotten_after_silence(self):
+        """When nothing arrives at all, the peer's counter cannot age the era keys: tick() forgets
+        them after stall_eras eras of silence."""
+        enclave, external, *_ = keyed_link("classical", SEED)
+        self.assertTrue(enclave._rx_keys)
+        enclave.tick()
+        self.assertTrue(enclave._rx_keys, "not yet silent")
+        cfg = enclave.rcfg
+        enclave._sess.last_arrival -= (cfg.stall_eras + 1) * cfg.era_blocks * cfg.m * cfg.interval
+        enclave.tick()
+        self.assertEqual(enclave._rx_keys, {})
 
     def test_block_beyond_repair_budget_is_declared_lost_by_count(self):
         """Dropping more than r packets of one block loses that block (and only that block)

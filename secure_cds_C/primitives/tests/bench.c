@@ -9,6 +9,8 @@
  * libraries).
  */
 
+#define _DEFAULT_SOURCE   /* clock_gettime and CLOCK_MONOTONIC under -std=c11 on Linux */
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

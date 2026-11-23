@@ -20,6 +20,10 @@
 #   make scale       the live throughput and latency sweep: two C peers over loopback, the
 #                    forward rate stepped up (a measurement, not part of `make test`;
 #                    SCALE_ARGS="--modes pq --pps-list 1000,2000" passes options)
+#   make threats     the threat suite, the counterpart of ../secure_cds_py/link_tests.py threats: one
+#                    scenario per adversary capability, both modes, reported PASS, GAP (a documented
+#                    weakness) or FAIL (not part of `make test`; needs real-time priority like `make link`;
+#                    THREATS_ARGS="pq --offline" passes options)
 #   make bench       microseconds per primitive operation
 #   make vectors     regenerate primitives/tests/vectors/*.h from ../secure_cds_py
 #                    (PYTHON=... selects the interpreter)
@@ -80,6 +84,9 @@ interop:
 scale:
 	$(MAKE) -C $(LINK_TESTS) scale SCALE_ARGS="$(SCALE_ARGS)"
 
+threats:
+	$(MAKE) -C $(LINK_TESTS) threats THREATS_ARGS="$(THREATS_ARGS)"
+
 bench:
 	$(MAKE) -C $(PRIM) bench
 
@@ -90,4 +97,4 @@ clean:
 	$(MAKE) -C $(PRIM) clean
 	$(MAKE) -C $(LINK) clean
 
-.PHONY: all help test unit link longtest crosscheck libtest asan tsan interop scale bench vectors clean
+.PHONY: all help test unit link longtest crosscheck libtest asan tsan interop scale threats bench vectors clean

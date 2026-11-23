@@ -84,6 +84,12 @@ $(LIBCRYPTO): $(LIB_OBJECTS)
 $(BUILD)/%.o: src/%.c $(HEADERS) | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# The erasure code's constant-time GF(256) multiply (gf_mul_add_row) is a byte loop that is fast
+# only once the compiler vectorizes it, which gcc does at -O3 but not -O2 (about 25 times slower).
+# The output is the same; the loop stays branch-free.
+$(BUILD)/gf256.o $(BUILD)/rs.o: CFLAGS += -O3
+$(BUILD)/gf256.o $(BUILD)/rs.o: Makefile
+
 $(BUILD)/third_party/shims.o: third_party/shims.c third_party/libprims.h $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(ADAPTER_CFLAGS) -c $< -o $@

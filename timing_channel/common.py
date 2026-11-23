@@ -216,13 +216,25 @@ def score_dimension(dim: dict, sent_col: list, recv_col: list) -> dict:
                 "err_label": "SER", "cap_bits": cap}
     else:  # 'bits'
         width = param
-        bit_errs = 0
+        bit_errs = 0              # every bit not delivered correctly, an erased carrier's included
+        received, received_errs = 0, 0
         for i in range(n):
-            recv = int(recv_col[i]) if recv_col[i] >= 0 else (~int(sent_col[i]))
-            x = (int(sent_col[i]) ^ recv) & ((1 << width) - 1)
-            bit_errs += bin(x).count("1")
+            if recv_col[i] >= 0:
+                x = (int(sent_col[i]) ^ int(recv_col[i])) & ((1 << width) - 1)
+                received += 1
+                received_errs += bin(x).count("1")
+                bit_errs += bin(x).count("1")
+            else:
+                bit_errs += width
         ber = bit_errs / (n * width) if n else 1.0
-        cap = capacity_bits(width, ber)
+        # An erased carrier is an erasure, not a bit flip: it carries nothing.  Scoring it as
+        # all bits wrong and applying the symmetric 1 - H2(p) would credit a channel that loses
+        # everything with full capacity.  So: binary symmetric channel over the received carriers,
+        # scaled by the fraction received.
+        if received:
+            cap = (received / n) * capacity_bits(width, received_errs / (received * width))
+        else:
+            cap = 0.0
         return {"name": dim["name"], "raw_bits": float(width), "err": ber,
                 "err_label": "BER", "cap_bits": cap}
 

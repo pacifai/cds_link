@@ -104,7 +104,7 @@ typedef struct {
     uint32_t  later_packets;                      /* packets of later blocks since next_block last advanced */
 } rx_window_t;
 
-typedef enum { RX_INSERTED, RX_LATE, RX_REPEATED } rx_insert_t;
+typedef enum { RX_INSERTED, RX_LATE, RX_REPEATED, RX_DRAIN_FIRST } rx_insert_t;
 typedef enum { RX_NOTHING, RX_DELIVERED, RX_RECOVERED, RX_LOST, RX_PREJOIN } rx_drain_t;
 
 /**
@@ -116,8 +116,11 @@ typedef enum { RX_NOTHING, RX_DELIVERED, RX_RECOVERED, RX_LOST, RX_PREJOIN } rx_
 void rx_window_reset(rx_window_t *window, uint64_t first_block);
 
 /**
- * Places one opened symbol.  Blocks further ahead than the window allows
- * push the oldest out as lost.
+ * Places one opened symbol.  A symbol of a block further ahead than the
+ * window allows pushes the oldest blocks out as lost, but never a block that
+ * already has k symbols: that one must be delivered first.  The call then
+ * returns RX_DRAIN_FIRST without placing the symbol; the caller drains with
+ * rx_window_next() and calls again.
  *
  * @param window       the window
  * @param channel      the channel's sizes
@@ -125,7 +128,8 @@ void rx_window_reset(rx_window_t *window, uint64_t first_block);
  * @param index        counter % m
  * @param symbol       `payload_bytes` of plaintext, copied
  * @param lost_blocks  incremented for each block pushed out incomplete
- * @return RX_INSERTED, RX_LATE (block already passed) or RX_REPEATED (index already present)
+ * @return RX_INSERTED, RX_LATE (block already passed), RX_REPEATED (index already present)
+ *         or RX_DRAIN_FIRST (a complete block is in the way: drain, then insert again)
  */
 rx_insert_t rx_window_insert(rx_window_t *window, const channel_t *channel, uint64_t block_id, unsigned index,
                              const uint8_t *symbol, uint64_t *lost_blocks);

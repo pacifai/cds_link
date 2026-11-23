@@ -209,11 +209,11 @@ static const channel_t CHANNEL_BACKWARD = {
     BWD_K, BWD_R, BWD_M, 1, 2, 40, 2000
 };
 
-_Static_assert(PACKET_BYTES_MAX_CHANNEL <= PACKET_BYTES_MAX, "the largest packet must fit one Ethernet frame");
+_Static_assert((int)PACKET_BYTES_MAX_CHANNEL <= PACKET_BYTES_MAX, "the largest packet must fit one Ethernet frame");
 _Static_assert(BWD_PACKET_BYTES >= PACKET_BYTES_MIN_CHANNEL, "a packet must have room for at least one data byte");
 _Static_assert(BWD_PACKET_BYTES <= PACKET_BYTES_MAX_CHANNEL && BWD_M <= M_MAX && BWD_K <= K_MAX,
                "the maxima must cover both presets");
-_Static_assert(K_MAX <= RS_K_MAX && M_MAX <= RS_M_MAX, "the channels must fit the erasure code's limits");
+_Static_assert((int)K_MAX <= RS_K_MAX && (int)M_MAX <= RS_M_MAX, "the channels must fit the erasure code's limits");
 _Static_assert(PAYLOAD_BYTES_MAX == 976 && (BWD_PACKET_BYTES - OVERHEAD_BYTES) == 208,
                "payload sizes must match the Python reference (976 forward, 208 backward)");
 _Static_assert(PAYLOAD_BYTES_MAX % 16 == 0 && (BWD_PACKET_BYTES - OVERHEAD_BYTES) % 16 == 0,
@@ -404,7 +404,7 @@ _Static_assert(12 * 194 <= REASM_BYTES && 3 * 962 <= REASM_BYTES && 12 <= REASM_
                "a reassembly slot must hold the largest genuine object on either channel");
 _Static_assert((EK_PQ_BYTES + 193) / 194 == 12 && (CT_OBJ_PQ_BYTES + 193) / 194 == 12 && CAROUSEL_FRAGS_MAX == 36,
                "the backward quantum-safe carousel is 12 + 12 + 12 fragments");
-_Static_assert(FRAG_BODY_BYTES_MAX == APP_PER_SYMBOL_MAX, "a key-frame body fills a symbol exactly like data");
+_Static_assert((int)FRAG_BODY_BYTES_MAX == APP_PER_SYMBOL_MAX, "a key-frame body fills a symbol exactly like data");
 _Static_assert((long)RECEIVE_POLL_US * 10 <= (long)BWD_M * 40 * 2000 && (long)RECEIVE_POLL_US * 10 <= (long)FWD_M * 90 * 500,
                "the receive poll must be a small fraction of an era, so the silence alarm is timed in eras");
 #endif /* CONSTANTS_H */

@@ -135,8 +135,9 @@ theorem cycle_blocks_table :
     cycleBlocks forward .classical = 3 ∧ cycleBlocks forward .pq = 9 ∧
     cycleBlocks backward .classical = 3 ∧ cycleBlocks backward .pq = 18 := by decide
 
-/-- Whole passes per era: 30 / 10 forward, 13 / 2 backward (the note's "2.2" is
-80 key-row slots over a 36-fragment cycle). -/
+/-- Whole passes per era, rounded down: 30 / 10 forward, 13 / 2 backward.  The note's
+"2.2" for backward quantum-safe is the same count unrounded: 80 key-row slots over a
+36-fragment cycle, checked here as `80 * 10 / 36 = 22` tenths. -/
 theorem repeats_table :
     repeatsPerEra forward .classical = 30 ∧ repeatsPerEra forward .pq = 10 ∧
     repeatsPerEra backward .classical = 13 ∧ repeatsPerEra backward .pq = 2 ∧
