@@ -141,6 +141,17 @@ bool cpu_is_usable(long cpu)
 
 const char *const no_separate_core_reason = "macOS cannot pin a thread to a core";
 
+/*
+ * Real-time priority on macOS is not a permission: realtime_setup() reserves a
+ * tenth of the interval, and the kernel rejects a reservation under 50 us, so
+ * any rate over 2,000 packets a second is refused.
+ */
+const char *const unprotected_timing_advice =
+    "  On macOS, rejected scheduling parameters mean --pps is over 2,000: the sender reserves a\n"
+    "  tenth of each interval and macOS refuses a reservation under 50 us.  Use --pps 2000 or\n"
+    "  less.  A declined reservation is usually transient: retry.  For locked memory, raise\n"
+    "  \"ulimit -l\".\n";
+
 int lock_memory(const void *region, size_t size, pthread_t thread)
 {
     /*

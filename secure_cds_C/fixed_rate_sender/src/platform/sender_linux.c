@@ -116,6 +116,10 @@ bool cpu_is_usable(long cpu)
 
 const char *const no_separate_core_reason = "this process may use only one core (see: taskset -p $$)";
 
+const char *const unprotected_timing_advice =
+    "  Run as root, or grant CAP_SYS_NICE and CAP_IPC_LOCK, or raise the limits\n"
+    "  \"ulimit -r\" (real-time priority) and \"ulimit -l\" (locked memory).\n";
+
 int lock_memory(const void *region, size_t size, pthread_t thread)
 {
     /*

@@ -46,6 +46,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -60,6 +61,7 @@
 #include "era.h"
 #include "kdf.h"
 #include "persist.h"
+#include "platform.h"
 #include "session.h"
 #include "wire.h"
 #include "block.h"
@@ -1770,41 +1772,106 @@ static void test_persisted_counters_survive_restarts(void)
 /* Runner                                                                   */
 /* ------------------------------------------------------------------------ */
 
-typedef struct { test_case_t test; const char *about; } link_test_t;
+/*
+ * needs_realtime: the test fails by chance when the sender has no real-time
+ * priority or locked memory, so it is skipped then.  Without them the sender
+ * is held up now and then and skips ticks (src/sender.c, skip_tick), each one
+ * a lost packet: the timing tests see the gaps, and wherever more than r
+ * skips fall in one block that block is lost, so every test that wants the
+ * stream delivered exactly is exposed (on a loaded Linux host, up to 56 skips
+ * in an era cost whole blocks with no relay attack at all).  The two left run
+ * because they want nothing delivered.
+ */
+typedef struct { test_case_t test; const char *about; int needs_realtime; } link_test_t;
 
 static const link_test_t tests[] = {
     { TEST(test_steady_rate),
-      "The whole byte stream arrives intact, at the requested rate, with no bursts, with a key\n"
-      "frame in the first row of every block." },
+      "The whole byte stream arrives intact, at the requested rate, with no bursts;\n"
+      "every block's first row carries a key frame.", 1 },
     { TEST(test_data_and_dummy_timing_match),
       "Data packets and decoys leave at the same time after their tick, so timing\n"
-      "does not reveal which carry data (classified after decryption)." },
+      "does not reveal which carry data (classified after decryption).", 1 },
     { TEST(test_stall_drops_missed_ticks),
-      "A peer that is held up drops the ticks it missed instead of catching up." },
+      "A peer that is held up drops the ticks it missed instead of catching up.", 1 },
     { TEST(test_end_to_end_both_channels),
-      "Two real peers deliver the byte stream intact on both channels in both modes, and over\n"
-      "three eras the data rows leave K0 for fresh era keys (the exchange ran over the reverse channel)." },
+      "Two real peers deliver the stream intact both ways in both modes; over three\n"
+      "eras the data rows move from K0 to era keys agreed over the reverse channel.", 1 },
     { TEST(test_wrong_passphrase_delivers_nothing),
-      "A receiving peer holding a different passphrase authenticates nothing and writes nothing." },
+      "A receiving peer with a different passphrase authenticates and writes nothing.", 0 },
     { TEST(test_silence_raises_stall_alarm),
-      "A peer whose counterpart falls silent raises the stall alarm from its receive loop's\n"
-      "poll timeouts, without a packet to prompt it." },
+      "A peer whose counterpart falls silent raises the stall alarm from its receive\n"
+      "loop's poll timeouts, with no packet to prompt it.", 0 },
     { TEST(test_adversary_within_budget),
-      "With a relay dropping, tampering, duplicating, reordering, replaying and forging packets\n"
-      "and injecting junk and made-up run ids, the stream still arrives intact and nothing injected is delivered." },
+      "Through a relay that drops, tampers with, duplicates, reorders, replays and\n"
+      "forges packets and injects junk and made-up run ids, the stream arrives intact\n"
+      "and nothing injected is delivered.", 1 },
     { TEST(test_loss_beyond_budget_is_one_hole),
-      "Losing r + 1 packets of one block costs exactly that block: one hole, no corruption." },
+      "Losing r + 1 packets of a block loses just that block: one hole, no corruption.", 1 },
     { TEST(test_loss_at_budget_is_repaired),
-      "Losing exactly r packets of one block is repaired in full." },
+      "Losing exactly r packets of one block is repaired in full.", 1 },
     { TEST(test_old_run_is_not_replayed),
-      "After the sending peer restarts, every packet of its earlier run replayed into the new one\n"
-      "is dropped below the high-water mark: A's bytes once, B's bytes once, nothing else." },
+      "Every packet of an earlier run replayed after the sender restarts is dropped\n"
+      "below the high-water mark: A's bytes once, B's bytes once, nothing else.", 1 },
     { TEST(test_unknown_run_costs_no_more_than_a_bad_tag),
-      "A flood of made-up run ids costs the receiving peer no more CPU than a flood of bad tags." },
+      "A flood of made-up run ids costs the receiver no more CPU than one of bad tags.", 1 },
     { TEST(test_persisted_counters_survive_restarts),
-      "With --counter-file and --high-water-file, both ends restart and the earlier run's packets\n"
-      "are still rejected; the new run starts above the reserve the old one left." },
+      "With --counter-file and --high-water-file, both ends restart and still reject\n"
+      "the earlier run's packets; the new run starts above the old run's reserve.", 1 },
 };
+
+typedef struct {
+    long              interval_ns;
+    realtime_status_t rt;
+    int               memory_error;
+} realtime_probe_t;
+
+/** On a scratch thread: asks for what the peer's sender thread asks for, then gives the locked memory back. */
+static void *realtime_probe_thread(void *arg)
+{
+    realtime_probe_t *probe = arg;
+    probe->rt = realtime_setup(-1, probe->interval_ns);
+    probe->memory_error = lock_memory(probe, sizeof *probe, pthread_self());
+    if (probe->memory_error == 0) {
+#if defined(__linux__)
+        munlockall();                      /* lock_memory() locked the whole process */
+#else
+        munlock(probe, sizeof *probe);     /* the thread's stack goes when it exits */
+#endif
+    }
+    return NULL;   /* the scheduling policy ends with the thread */
+}
+
+/**
+ * Checks, as the peer's sender will, for real-time priority at each rate the
+ * tests that need it use, and for locked memory.  The peers run as this user,
+ * with the same limits, so they get the same answer.
+ *
+ * @return 1 if both are available; 0 with the reason written to `why`
+ */
+static int realtime_available(char *why, size_t size)
+{
+    static const long rates[] = { RATE_PPS, E2E_FWD_PPS, E2E_BWD_PPS };
+    for (size_t i = 0; i < sizeof rates / sizeof rates[0]; i++) {
+        realtime_probe_t probe = { .interval_ns = NANOSECONDS_PER_SECOND / rates[i] };
+        pthread_t thread;
+        int error = pthread_create(&thread, NULL, realtime_probe_thread, &probe);
+        if (error != 0) {
+            snprintf(why, size, "could not start a thread to check for real-time priority: %s", strerror(error));
+            return 0;
+        }
+        pthread_join(thread, NULL);
+        if (!probe.rt.realtime) {
+            snprintf(why, size, "no real-time priority at %ld pps: %s", rates[i],
+                     probe.rt.realtime_detail != NULL ? probe.rt.realtime_detail : strerror(probe.rt.realtime_error));
+            return 0;
+        }
+        if (probe.memory_error != 0) {
+            snprintf(why, size, "memory cannot be locked: %s", strerror(probe.memory_error));
+            return 0;
+        }
+    }
+    return 1;
+}
 
 int main(int argc, char **argv)
 {
@@ -1817,12 +1884,31 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
 
     size_t n_tests = sizeof tests / sizeof tests[0];
+    size_t n_needing = 0;
+    for (size_t i = 0; i < n_tests; i++) {
+        n_needing += tests[i].needs_realtime != 0;
+    }
+    char why[200];
+    int  realtime = realtime_available(why, sizeof why);
+    if (!realtime) {
+        printf("NOTICE: %s.\n"
+               "  Skipping the %zu tests that need real-time priority and locked memory: without\n"
+               "  them the sender skips ticks, and those tests would fail by chance.\n%s\n",
+               why, n_needing, unprotected_timing_advice);
+    }
+
     const char *failed[sizeof tests / sizeof tests[0]];
-    size_t n_failed = 0;
+    const char *skipped[sizeof tests / sizeof tests[0]];
+    size_t n_failed = 0, n_skipped = 0;
     for (size_t i = 0; i < n_tests; i++) {
         checks_failed = 0;
         printf("=== %s ===\n%s\n", tests[i].test.name, tests[i].about);
         fflush(stdout);
+        if (tests[i].needs_realtime && !realtime) {
+            printf("\n[SKIP] %s (needs real-time priority)\n\n", tests[i].test.name);
+            skipped[n_skipped++] = tests[i].test.name;
+            continue;
+        }
         tests[i].test.fn();
         printf("\n[%s] %s\n\n", checks_failed == 0 ? "PASS" : "FAIL", tests[i].test.name);
         fflush(stdout);
@@ -1830,9 +1916,16 @@ int main(int argc, char **argv)
             failed[n_failed++] = tests[i].test.name;
         }
     }
-    printf("%zu/%zu tests passed\n", n_tests - n_failed, n_tests);
+    printf("%zu/%zu tests passed", n_tests - n_failed - n_skipped, n_tests);
+    if (n_skipped > 0) {
+        printf(", %zu skipped (no real-time priority)", n_skipped);
+    }
+    printf("\n");
     for (size_t i = 0; i < n_failed; i++) {
         printf("  failed: %s\n", failed[i]);
+    }
+    for (size_t i = 0; i < n_skipped; i++) {
+        printf("  skipped: %s\n", skipped[i]);
     }
     return n_failed == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -24,8 +24,9 @@
  *     is read once per era from a lock-free box) and never runs any key
  *     agreement or key derivation
  *   - (Linux only) runs only on its own CPU core, separate from the main thread.
- * The first two items above are required: the program refuses to start without them,
- * because a sender that can be delayed by other work shows those delays on
+ * The first two items above are requested, and a prominent warning is printed
+ * if either cannot be had: the program still runs (so it can be tried without
+ * root), but a sender that can be delayed by other work shows those delays on
  * the wire.  The core is requested, and a warning is printed if it cannot be
  * had (e.g. macOS cannot pin a thread to a core).
  *
@@ -515,27 +516,25 @@ int sender_start(sender_t *sender, const sender_config_t *config)
         fprintf(stderr, "  real-time priority\n");
     } else {
         if (rt->realtime_detail != NULL) {
-            fprintf(stderr, "  ERROR: no real-time priority: %s (%s)\n", rt->realtime_detail,
+            fprintf(stderr, "  WARNING: no real-time priority: %s (%s)\n", rt->realtime_detail,
                     rt->realtime_error == EAGAIN ? "the scheduler declined the reservation; usually transient, retry"
                                                  : "the scheduling parameters were rejected");
         } else {
-            fprintf(stderr, "  ERROR: no real-time priority: %s\n", strerror(rt->realtime_error));
+            fprintf(stderr, "  WARNING: no real-time priority: %s\n", strerror(rt->realtime_error));
         }
     }
     if (memory_error == 0) {
         fprintf(stderr, "  memory locked\n");
     } else {
-        fprintf(stderr, "  ERROR: memory not locked: %s\n", strerror(memory_error));
+        fprintf(stderr, "  WARNING: memory not locked: %s\n", strerror(memory_error));
     }
 
-    /* Refuse to run without the two that keep other work from delaying packets. */
+    /* Run without the two that keep other work from delaying packets, but say plainly what that costs. */
     if (!rt->realtime || memory_error != 0) {
         fprintf(stderr,
-                "refusing to run: a sender that other work can delay shows those delays on the wire.\n"
-                "  On Linux, run as root, or grant CAP_SYS_NICE and CAP_IPC_LOCK, or raise\n"
-                "  the limits \"ulimit -r\" (real-time priority) and \"ulimit -l\" (locked memory).\n");
-        sender_stop(sender);
-        return -1;
+                "WARNING: running anyway, but the packet timing is not protected: other work on this\n"
+                "  machine can delay packets, and those delays show on the wire.  Do not rely on the\n"
+                "  link's timing until this is fixed.\n%s", unprotected_timing_advice);
     }
     return 0;
 }

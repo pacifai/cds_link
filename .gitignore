@@ -15,6 +15,7 @@ test_runner
 /secure_cds_C/fixed_rate_sender/cdslink_dbg
 /secure_cds_C/fixed_rate_sender/tests/cdslink
 /secure_cds_C/fixed_rate_sender/tests/cdslink_dbg
+/secure_cds_C/fixed_rate_sender/tests/bench_link
 /secure_cds_C/fixed_rate_sender/tests/test_*
 !/secure_cds_C/fixed_rate_sender/tests/test_*.c
 

@@ -104,6 +104,9 @@ bool cpu_is_usable(long cpu);
 /* The reason provided when choose_cpu() returns -1. */
 extern const char *const no_separate_core_reason;
 
+/* How to get real-time priority and locked memory on this platform, printed when either is denied. */
+extern const char *const unprotected_timing_advice;
+
 /**
  * Locks in memory everything the sender thread touches.  Called from main
  * after the thread has started.

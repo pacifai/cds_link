@@ -1,6 +1,6 @@
 # Tests for the secure link
 
-Nine unit-test programs, one end-to-end program of twelve tests, an interop script, a throughput and latency sweep and a threat suite.  All of them can also be run from the repository root (`make test`, `make unit`, `make link`, `make interop`, `make scale`, `make threats`, `make asan`, `make tsan`; see `make help` there).
+Nine unit-test programs, one end-to-end program of twelve tests, an interop script, a throughput and latency sweep, a per-packet benchmark and a threat suite.  All of them can also be run from the repository root (`make test`, `make unit`, `make link`, `make interop`, `make scale`, `make bench-link`, `make threats`, `make asan`, `make tsan`; see `make help` there).
 
 ## Layout
 
@@ -15,6 +15,8 @@ tests/
 ├── test_link.c     the end-to-end tests: real cdslink peers over loopback
 ├── test_scale.c    the throughput and latency sweep (a measurement)
 ├── test_threats.c  the threat suite: one scenario per adversary capability
+├── bench_link.c    processor time per packet and per era's key exchange (a measurement)
+├── link_sim.h      both ends of the link in one process, for the two above
 └── interop.sh      the C peer against the Python reference in ../../../secure_cds_py
 ```
 
@@ -62,7 +64,7 @@ The remaining nine run two peers, one in each role, and compare the receiving pe
 
 Three properties of the protocol have tests of their own that must pass: a replayed earlier run is never adopted (`test_old_run_is_not_replayed`), an unknown run id costs the receiver no more than a bad tag (`test_unknown_run_costs_no_more_than_a_bad_tag`), and the key exchange runs in the data path (the key-rows check in `test_steady_rate`, and the move of the data rows onto era keys in `test_end_to_end_both_channels`).
 
-**Permissions.** The transmit thread refuses to run without real-time priority and locked memory.  On macOS an ordinary user usually has both, though the grant is occasionally denied under load; on Linux they usually need root or raised limits:
+**Permissions.** The transmit thread asks for real-time priority and locked memory.  Without them it still runs, with a warning, but other work can then delay it and it skips ticks, each one a lost packet; more than r in one block lose that block.  `test_link` checks for both at startup, as the peer will; if either is denied it prints a notice and skips (`[SKIP]`, not a failure) the ten tests that would then fail by chance: the three timing tests and every test that wants the stream delivered exactly.  Only `test_wrong_passphrase_delivers_nothing` and `test_silence_raises_stall_alarm`, which want nothing delivered, still run.  On macOS an ordinary user usually has both, though the grant is occasionally denied under load; on Linux they usually need root or raised limits:
 
 ```sh
 sudo make link
@@ -97,7 +99,7 @@ make scale
 make scale SCALE_ARGS="--modes pq --pps-list 1000,2000 --seconds 10 --load 0.5 --batch-ms 0"
 ```
 
-**On macOS the peer does not start above 2,000 packets a second.**  The transmit thread asks the scheduler for a tenth of its interval as computation time, and macOS rejects a real-time reservation under 50 µs (`src/platform/sender_mac.c`), so the sweep reports "external refused to start" from 2,400 pps up.
+**On macOS the transmit thread has no real-time priority above 2,000 packets a second.**  It asks the scheduler for a tenth of its interval as computation time, and macOS rejects a real-time reservation under 50 µs (`src/platform/sender_mac.c`).  From 2,400 pps up the peer prints a warning and runs at ordinary priority, so its timing is unprotected: on an idle machine a 10-second sweep still sustained 2,400 pps with no late packets, but at 4,000 pps it lost a block, and other load on the host would show on the wire.
 
 **Eras keep their length in seconds at every rate** (PROTOCOL.md 3.1, "Eras at other rates"), so the sweep starts the enclave with `--peer-pps` set to the forward rate.  Before that rule, eras were counted in blocks only: above about 4,000 forward packets a second the external's eras grew shorter than the enclave's, it dropped the enclave's `EK` as stale between two of them, and up to three quarters of its eras went out under `K0` with their data held back.  If the keyed-eras column falls well below 90 %, the sweep says so; the usual cause now is two ends given different rates for one channel.
 
@@ -105,7 +107,7 @@ make scale SCALE_ARGS="--modes pq --pps-list 1000,2000 --seconds 10 --load 0.5 -
 
 [`test_threats.c`](test_threats.c) is the C counterpart of `secure_cds_py/link_tests.py threats`: the same 24 scenarios per mode, one per capability of the adversary in the [threat model](../../../secure_cds_py/README.md#threat-model), run in both modes.  Each is reported **PASS** (the protocol held), **GAP** (a documented weakness, shown on every run) or **FAIL** (unexpected), with the evidence on the same line; the exit status is non-zero only for a FAIL.  Expect no FAIL, two GAPs in classical mode (a quantum adversary with the PSK, passive and active) and none in quantum-safe mode, as in the Python.  It takes about 30 seconds and is not part of `make test`.
 
-**Offline scenarios (22 per mode).**  Both ends of the link run in the test process, built from the program's own sources: `test_threats.c` `#include`s `peer.c`, `sender.c` and `receiver.c`, so it can call their per-packet functions (`prepare`, `process_packet`, `publish_era`, `drain_keys`) with no sockets and no threads.  A simulator plays the network.  It takes each packet the transmit side prepares, passes it through an adversary and on to the other end's receive path, and steps each end's engine every simulated millisecond.  Forward and backward packets go 4:1, the ratio of the presets' rates.  Channels, eras and every other constant are the presets of `constants.h`.  Inside `receiver.c`, delivered bytes go to a buffer per end and every AEAD open is counted, so a scenario can show that a packet was dropped before any cryptography.  These scenarios are deterministic apart from the key material:
+**Offline scenarios (22 per mode).**  Both ends of the link run in the test process, built from the program's own sources: [`link_sim.h`](link_sim.h), shared with the per-packet benchmark, `#include`s `peer.c`, `sender.c` and `receiver.c`, so it can call their per-packet functions (`prepare`, `process_packet`, `publish_era`, `drain_keys`) with no sockets and no threads.  A simulator plays the network.  It takes each packet the transmit side prepares, passes it through an adversary and on to the other end's receive path, and steps each end's engine every simulated millisecond.  Forward and backward packets go 4:1, the ratio of the presets' rates.  Channels, eras and every other constant are the presets of `constants.h`.  Inside `receiver.c`, delivered bytes go to a buffer per end and every AEAD open is counted, so a scenario can show that a packet was dropped before any cryptography.  These scenarios are deterministic apart from the key material:
 
 | Scenario | What a pass shows |
 |---|---|
@@ -137,6 +139,17 @@ Two scenarios test what the C does where it differs from the Python.  The C rece
 make threats
 make threats THREATS_ARGS="pq --offline"     # one mode, without the live scenarios
 THREATS_VERBOSE=1 make threats               # also the receivers' alarms and the peers' reports
+```
+
+## Per-packet benchmark (`make bench-link`)
+
+[`bench_link.c`](bench_link.c) is the C counterpart of `secure_cds_py/link_tests.py bench`, and prints Tables 1 (classical) and 3 (quantum-safe) of `Overview.pptx` in the slides' rows.  It uses the threat suite's in-process link ([`link_sim.h`](link_sim.h)): once both directions are under era keys, it times, per packet and per direction, the transmit thread's work for one tick (`count_sent_symbol` and `prepare`: coding and sealing the next packet, without the `send()` call), the receive path (`drain_keys` and `process_packet`) with nothing lost, and the receive path with 10 % of packets dropped at random, so that Reed–Solomon decoding rebuilds them.  The other direction keeps running between timed packets and the engines step every simulated millisecond, outside the timed regions.  Each figure is the median of 7 rounds of 1,200 (forward) or 800 (backward) packets.  The max packet rate is one million divided by the slower of sending and receiving with loss, as in the Python; the raw rate is that times the packet size.
+
+Two differences from the Python's table are worth knowing.  The C does the era's key exchange on the main thread, so unlike in the Python it is not part of the per-packet figures; it is timed on its own (one key generation, encapsulation and decapsulation, both ends together).  And the in-house X25519 is slow, about 0.5 ms an operation against OpenSSL's tens of microseconds, so the classical key exchange takes milliseconds in C where the Python takes about 360 µs.  The notes under each table give the range over the rounds and the blocks the random loss cost against the number expected by chance (more than `r` of a block's `m` packets lost).  It takes a few seconds and needs no privileges; run it on an otherwise idle machine.
+
+```sh
+make bench-link
+make bench-link BENCH_ARGS=pq        # one mode
 ```
 
 ## Running

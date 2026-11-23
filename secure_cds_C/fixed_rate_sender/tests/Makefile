@@ -13,6 +13,9 @@
 #                     per adversary capability, both modes; 22 run both ends in this process from the
 #                     program's sources, 2 run two real peers (cdslink_dbg) over loopback.  Not part of
 #                     `make test`.  THREATS_ARGS passes options, e.g. THREATS_ARGS="pq --offline"
+#   make bench-link   processor time per packet (send, receive, receive with 10 % loss) and per era's key
+#                     exchange, both ends in this process: Tables 1 and 3 of Overview.pptx for the C, the
+#                     counterpart of secure_cds_py/link_tests.py bench.  BENCH_ARGS="pq" picks a mode
 #   make clean        remove what make built
 #   make DEBUG=1 link the link tests with programs that print their statistics
 #
@@ -54,7 +57,9 @@ MODS_keyframe = keyframe
 MODS_exchange = exchange
 MODS_era      = era exchange keyframe session
 MODS_persist  = persist
-MODS_link     = wire session exchange block stream keyframe era persist
+# (the platform files let it check for real-time priority, as the peer will, before the tests that need it)
+MODS_link     = wire session exchange block stream keyframe era persist \
+                platform/common platform/sender_linux platform/sender_mac
 MODS_scale    =
 # test_threats.c #includes peer.c, sender.c and receiver.c itself (to reach their per-packet functions).
 MODS_threats  = era exchange keyframe session block stream wire persist \
@@ -63,7 +68,7 @@ MODS_threats  = era exchange keyframe session block stream wire persist \
 UNIT_BINS = $(UNIT_TESTS:%=test_%)
 ASAN_BINS = $(UNIT_TESTS:%=test_%_asan)
 TSAN_BINS = test_stream_tsan test_ring_tsan
-HEADERS   = check.h $(PRIM)/tests/test_main.h $(wildcard $(SRC)/include/*.h) $(wildcard $(PRIM)/tests/vectors/*.h)
+HEADERS   = check.h link_sim.h $(PRIM)/tests/test_main.h $(wildcard $(SRC)/include/*.h) $(wildcard $(PRIM)/tests/vectors/*.h)
 
 ASAN_CFLAGS = -O1 -fno-omit-frame-pointer -fsanitize=address,undefined
 TSAN_CFLAGS = -O1 -fsanitize=thread
@@ -93,6 +98,14 @@ threats: test_threats cdslink_dbg
 	./test_threats ./cdslink_dbg $(THREATS_ARGS)
 
 test_threats: $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiver.c
+
+bench-link: bench_link
+	./bench_link $(BENCH_ARGS)
+
+# bench_link.c, like test_threats.c, builds both ends from the program's sources (link_sim.h).
+bench_link: bench_link.c $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiver.c \
+            $(MODS_threats:%=$(SRC)/src/%.c) $(HEADERS) $(LIBCRYPTO)
+	$(CC) $(CFLAGS) $(LDFLAGS) $< $(MODS_threats:%=$(SRC)/src/%.c) $(LIBCRYPTO) -o $@ -lm
 
 asan: $(ASAN_BINS)
 	@status=0; for t in $(ASAN_BINS); do echo "== $$t"; ./$$t || status=1; echo; done; exit $$status
@@ -127,6 +140,6 @@ cdslink_dbg: $(LINK_SOURCES) $(HEADERS) $(LIBCRYPTO)
 	$(CC) $(CFLAGS) -DDEBUG $(LDFLAGS) $(LINK_SOURCES) $(LIBCRYPTO) -o $@
 
 clean:
-	rm -rf $(UNIT_BINS) $(ASAN_BINS) $(TSAN_BINS) test_link test_scale test_threats cdslink cdslink_dbg *.dSYM
+	rm -rf $(UNIT_BINS) $(ASAN_BINS) $(TSAN_BINS) test_link test_scale test_threats bench_link cdslink cdslink_dbg *.dSYM
 
-.PHONY: all test unit link interop scale threats asan tsan clean force $(UNIT_TESTS)
+.PHONY: all test unit link interop scale threats bench-link asan tsan clean force $(UNIT_TESTS)

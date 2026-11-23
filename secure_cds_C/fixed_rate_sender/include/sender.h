@@ -96,10 +96,10 @@ typedef struct {
  * @param sender  caller-owned storage, overwritten; must not move until
  *                sender_stop() returns
  * @param config  copied
- * @return 0 if running with real-time priority and locked memory; call
- *         sender_stop() later.  -1, with nothing left open, if the rate is
- *         out of range, the socket or thread cannot be created, or real-time
- *         priority or locked memory is denied.
+ * @return 0 if running, with a warning on stderr if real-time priority or
+ *         locked memory was denied; call sender_stop() later.  -1, with
+ *         nothing left open, if the rate is out of range or the socket or
+ *         thread cannot be created.
  */
 int sender_start(sender_t *sender, const sender_config_t *config);
 

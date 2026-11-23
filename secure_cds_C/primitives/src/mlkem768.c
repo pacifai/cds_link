@@ -93,7 +93,7 @@ enum {
     INV_128 = 3303  /* 128^-1 mod q, the scaling at the end of NTT^-1 (Algorithm 10 step 15) */
 };
 
-_Static_assert(EK_PKE_BYTES == MLKEM768_EK_BYTES, "ek size");
+_Static_assert((int)EK_PKE_BYTES == (int)MLKEM768_EK_BYTES, "ek size");
 _Static_assert(DK_Z_OFFSET + SEED_BYTES == MLKEM768_DK_BYTES, "dk size");
 _Static_assert(U_BYTES + V_BYTES == MLKEM768_CT_BYTES, "ciphertext size");
 _Static_assert(SHAKE128_RATE_BYTES % 3 == 0, "SampleNTT reads whole 3-byte groups from each block");

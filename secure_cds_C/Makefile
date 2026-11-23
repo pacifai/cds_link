@@ -25,6 +25,9 @@
 #                    weakness) or FAIL (not part of `make test`; needs real-time priority like `make link`;
 #                    THREATS_ARGS="pq --offline" passes options)
 #   make bench       microseconds per primitive operation
+#   make bench-link  processor time per packet on the link's own paths and per era's key exchange,
+#                    both ends in one process: Tables 1 and 3 of Overview.pptx for the C
+#                    (the counterpart of ../secure_cds_py/link_tests.py bench; BENCH_ARGS="pq" picks a mode)
 #   make vectors     regenerate primitives/tests/vectors/*.h from ../secure_cds_py
 #                    (PYTHON=... selects the interpreter)
 #   make clean       remove everything the Makefiles built
@@ -33,8 +36,8 @@
 # is non-zero if any failed.  Each directory's own Makefile runs its suite alone
 # (see primitives/README.md and fixed_rate_sender/tests/README.md).
 #
-# The link tests run the real peer, whose transmit thread refuses to start without real-time
-# priority and locked memory.  On macOS an ordinary user usually has both.  On
+# The link tests run the real peer, whose transmit thread warns, and may miss the timing checks,
+# without real-time priority and locked memory.  On macOS an ordinary user usually has both.  On
 # Linux, run them as root (`sudo make link`) or raise the limits:
 #     ulimit -r 50; ulimit -l unlimited
 
@@ -90,6 +93,9 @@ threats:
 bench:
 	$(MAKE) -C $(PRIM) bench
 
+bench-link:
+	$(MAKE) -C $(LINK_TESTS) bench-link BENCH_ARGS="$(BENCH_ARGS)"
+
 vectors:
 	$(MAKE) -C $(PRIM) vectors
 
@@ -97,4 +103,4 @@ clean:
 	$(MAKE) -C $(PRIM) clean
 	$(MAKE) -C $(LINK) clean
 
-.PHONY: all help test unit link longtest crosscheck libtest asan tsan interop scale threats bench vectors clean
+.PHONY: all help test unit link longtest crosscheck libtest asan tsan interop scale threats bench bench-link vectors clean
