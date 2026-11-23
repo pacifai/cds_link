@@ -24,6 +24,7 @@
 
 #include "test_main.h"
 #include "kdf.h"
+#include "mlkem768.h"
 #include "x25519.h"
 #include "vectors/kdf_vectors.h"
 
@@ -53,11 +54,11 @@ static void test_packet_key(void)
 static void test_era_secret(void)
 {
     uint8_t S[32];
-    kdf_era_secret(PYV_KDF_DH, PYV_KDF_ES, PYV_KDF_SE, NULL, S);
+    kdf_era_secret(PYV_KDF_DH, PYV_KDF_ES, PYV_KDF_SE, NULL, 0, S);
     CHECK_BYTES(S, PYV_KDF_ERA_SECRET_CLASSICAL, 32);
-    kdf_era_secret(PYV_KDF_DH, PYV_KDF_ES, PYV_KDF_SE, PYV_KDF_KEM_SS, S);
+    kdf_era_secret(PYV_KDF_DH, PYV_KDF_ES, PYV_KDF_SE, PYV_KDF_KEM_TERMS, KDF_ERA_KEM_TERMS, S);
     CHECK_BYTES(S, PYV_KDF_ERA_SECRET_PQ, 32);
-    CHECK(memcmp(PYV_KDF_ERA_SECRET_CLASSICAL, PYV_KDF_ERA_SECRET_PQ, 32) != 0);   /* the KEM secret changes it */
+    CHECK(memcmp(PYV_KDF_ERA_SECRET_CLASSICAL, PYV_KDF_ERA_SECRET_PQ, 32) != 0);   /* the KEM secrets change it */
 }
 
 /** _nonce: four zero bytes then the counter big-endian. */
@@ -93,6 +94,14 @@ static void test_passphrase_derivations(void)
     x25519(ss2, PYV_KDF_EXTERNAL_SK, PYV_KDF_ENCLAVE_PK);
     CHECK_BYTES(ss1, PYV_KDF_STATIC_SS_DEMO, 32);
     CHECK_BYTES(ss2, PYV_KDF_STATIC_SS_DEMO, 32);
+
+    /* The ML-KEM halves of the identities (quantum-safe mode). */
+    static uint8_t ek[MLKEM768_EK_BYTES], dk[MLKEM768_DK_BYTES];
+    CHECK(kdf_demo_mlkem_identity(PYV_KDF_PASSPHRASE, sizeof PYV_KDF_PASSPHRASE, (const uint8_t *)"enclave", 7, ek, dk));
+    CHECK_BYTES(ek, PYV_KDF_ENCLAVE_KEM_EK, MLKEM768_EK_BYTES);
+    CHECK_BYTES(dk, PYV_KDF_ENCLAVE_KEM_DK, MLKEM768_DK_BYTES);
+    CHECK(kdf_demo_mlkem_identity(PYV_KDF_PASSPHRASE, sizeof PYV_KDF_PASSPHRASE, (const uint8_t *)"external", 8, ek, dk));
+    CHECK_BYTES(ek, PYV_KDF_EXTERNAL_KEM_EK, MLKEM768_EK_BYTES);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -149,21 +158,47 @@ static void test_hkdf_derivations_openssl(void)
 }
 
 /**
- * The era secret on fixed inputs (ee = 0x06 x 32, es = 0x08 x 32, se = 0x09 x 32,
- * kem_ss = 0x07 x 32), each from `openssl dgst -sha256` over the label then the
- * inputs; "udp-link/v9 era secret" = 7564702d6c696e6b2f76392065726120736563726574.
+ * The era secret on fixed inputs (ee = 0x06 x 32, es = 0x08 x 32, se = 0x09 x 32;
+ * in quantum-safe mode kem_ee = 0x07 x 32, kem_es = 0x0a x 32, kem_se = 0x0b x 32),
+ * each from `openssl dgst -sha256` over the label then the inputs;
+ * "udp-link/v9 era secret" = 7564702d6c696e6b2f76392065726120736563726574.
  */
 static void test_era_secret_openssl(void)
 {
-    uint8_t ee[32], es[32], se[32], kem[32], out[32];
+    uint8_t ee[32], es[32], se[32], kem[KDF_ERA_KEM_TERMS][32], out[32];
     memset(ee, 0x06, sizeof ee);
     memset(es, 0x08, sizeof es);
     memset(se, 0x09, sizeof se);
-    memset(kem, 0x07, sizeof kem);
-    kdf_era_secret(ee, es, se, NULL, out);   /* sha 7564..7274 0606..06 0808..08 0909..09 */
+    memset(kem[0], 0x07, 32);
+    memset(kem[1], 0x0a, 32);
+    memset(kem[2], 0x0b, 32);
+    kdf_era_secret(ee, es, se, NULL, 0, out);   /* sha 7564..7274 0606..06 0808..08 0909..09 */
     check_hex("acacb243da8fe2be179537e20d90e8441726d94e5e4d06d5f27a13f96feae3fd", out, 32);
-    kdf_era_secret(ee, es, se, kem, out);    /* sha 7564..7274 0606..06 0808..08 0909..09 0707..07 */
-    check_hex("02f9cb0c6953f3aed4e6001c8d5ec0cff24bfdbc5183792ebc737c960aff22cb", out, 32);
+    kdf_era_secret(ee, es, se, (const uint8_t (*)[32])kem, KDF_ERA_KEM_TERMS, out);
+    /* sha 7564..7274 0606..06 0808..08 0909..09 0707..07 0a0a..0a 0b0b..0b */
+    check_hex("45950bc88894d003037943d6e1ef2eb0aed51cdc2516761c7a2831de17f92f82", out, 32);
+}
+
+/**
+ * pq_static_secret against the Python and against OpenSSL (x25519_static = 0x02 x 32, pair = 0x0c x 32:
+ * hkdf 0000..00 (32) 0202..02 0c0c..0c (64) "udp-link/v9 pq static"), and the passphrase pair secret.
+ */
+static void test_pq_static_secret(void)
+{
+    uint8_t out[32], x[32], pair[32];
+    kdf_pq_static_secret(PYV_KDF_STATIC_SS, PYV_KDF_PAIR, out);
+    CHECK_BYTES(out, PYV_KDF_PQ_STATIC, 32);
+    CHECK(memcmp(out, PYV_KDF_STATIC_SS, 32) != 0);
+    memset(x, 0x02, sizeof x);
+    memset(pair, 0x0c, sizeof pair);
+    kdf_pq_static_secret(x, pair, out);
+    /* "udp-link/v9 pq static" = 7564702d6c696e6b2f7639207071207374617469 63 */
+    check_hex("facfc55d9a3a512abea15a8b4ef01472e796a0e348daaeb08bc82b8e78301fdd", out, 32);
+
+    kdf_demo_pair_secret(PYV_KDF_PASSPHRASE, sizeof PYV_KDF_PASSPHRASE, out);
+    CHECK_BYTES(out, PYV_KDF_DEMO_PAIR, 32);
+    kdf_pq_static_secret(PYV_KDF_STATIC_SS_DEMO, out, out);
+    CHECK_BYTES(out, PYV_KDF_STATIC_SS_DEMO_PQ, 32);
 }
 
 /** psk_from_shares against the Python, and each share matters. */
@@ -199,6 +234,7 @@ static void test_distinct_inputs_distinct_keys(void)
 
 static const test_case_t tests[] = {
     TEST(test_psk_from_shares),
+    TEST(test_pq_static_secret),
     TEST(test_root),
     TEST(test_packet_key),
     TEST(test_era_secret),

@@ -48,6 +48,9 @@ typedef struct {
     const char  *destination_ip;
     uint16_t     destination_port;
     long         packets_per_second;
+    long         peer_packets_per_second;  /* the peer's rate: sets the era length of the channel it sends
+                                              (it must equal the peer's packets_per_second) and times its
+                                              silence; 0: the preset of that channel (constants.h section 4) */
     int          cpu;                  /* core for the transmit thread; -1: none                */
     const char  *counter_file;         /* persists the counter (PROTOCOL.md 5.1); NULL: clock  */
     const char  *high_water_file;      /* persists the peer's high-water mark; NULL: none         */
@@ -75,8 +78,10 @@ typedef struct {
 
 typedef struct {
     peer_config_t    config;
-    const channel_t *send_channel;
-    const channel_t *recv_channel;
+    channel_t        send_at_rate;     /* the presets with era_blocks for each channel's rate (era_channel_at_rate) */
+    channel_t        recv_at_rate;
+    const channel_t *send_channel;     /* &send_at_rate                                            */
+    const channel_t *recv_channel;     /* &recv_at_rate                                            */
     unsigned         send_key_rows;
     unsigned         recv_key_rows;
     identity_t       id;               /* the long-term secrets: PSK and identities               */
@@ -84,6 +89,7 @@ typedef struct {
     uint64_t         first_counter;
     uint64_t         reserved_to;      /* the counter file's value: counters below it are ours     */
     engine_t         engine;
+    uint64_t         engine_epoch;     /* the receiver's adoption count the engine's peer EK belongs to */
     era_box_t        box;
     uint64_t         prepared_era;     /* the newest era a snapshot was published for              */
     key_object_t     object_slots[OBJECT_RING_SLOTS];

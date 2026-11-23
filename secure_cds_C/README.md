@@ -9,10 +9,34 @@ linking a Weights Enclave to an External environment in an [SL5](https://sl5.org
 
 ## Layout
 
-- [primitives](primitives) — the low-level algorithms (hashing, AEAD, X25519, ML-KEM-768, Reed-Solomon, the key derivations), each read against its specification and tested against the Python reference and independent vectors.
-- [fixed_rate_sender](fixed_rate_sender) — one end of the link as one program, `cdslink`: the fixed-rate, encrypted, erasure-coded transmit thread, the receive thread, and the engine that runs the per-direction key exchange in the data path, with lock-free mailboxes between them.
-- [PROTOCOL.md](PROTOCOL.md) — the protocol both implementations follow: a persisted packet counter that orders everything, one independent key exchange per direction, key frames in fixed rows of every block, and the C peer's separation of transmit, receive and key work.
-- [compare_py](compare_py) — the Python reference for the protocol, derived from the original Python implementation in [`../secure_cds/src`](../secure_cds).  It is what the C tests check against: `primitives/tests/gen_vectors.py` reads it, and `fixed_rate_sender/tests/interop.sh` runs the C peer against its `pipe_tool.py`.
+```
+secure_cds_C/
+├── README.md                this file
+├── PROTOCOL.md              the protocol both implementations follow
+├── Makefile                 every build and test target, from one place (`make help`)
+├── primitives/              the C library: cryptography, erasure code, key derivations
+│   ├── include/, src/       one header and one source per module
+│   ├── tests/               one test program per module, the benchmark, the vector generator
+│   │   └── vectors/         expected values from the Python reference and NIST ACVP
+│   └── third_party/         vendored libraries (Monocypher, RFC 6234, pq-crystals Kyber, XKCP)
+├── fixed_rate_sender/       the C peer, `cdslink`: one end of the link
+│   ├── main.c               the command line, the input thread, the engine loop
+│   ├── include/, src/       the modules; src/platform/ holds the Linux and macOS parts
+│   └── tests/               unit tests, end-to-end tests, interop with the Python, the scaling sweep
+├── compare_py/              the Python reference: the same protocol, the same bytes
+├── formal/                  Lean 4 proofs of the protocol's properties
+│   ├── CdsLink/             one file per group of properties
+│   └── scripts/             the axioms check and the K0 key-row demonstration
+└── secure_cds_C.xcodeproj   the Xcode project the sources are edited in; `make` is the documented build
+```
+
+- [PROTOCOL.md](PROTOCOL.md): a persisted packet counter that orders everything, one independent key exchange per direction, key frames in fixed rows of every block, eras that keep their length in seconds at any rate, and the C peer's separation of transmit, receive and key work.
+- [primitives](primitives): the low-level algorithms (hashing, AEAD, X25519, ML-KEM-768, Reed-Solomon, the key derivations), each read against its specification and tested against the Python reference, independent vectors and the vendored libraries.
+- [fixed_rate_sender](fixed_rate_sender): one end of the link as one program, `cdslink`: the fixed-rate, encrypted, erasure-coded transmit thread, the receive thread, and the engine that runs the per-direction key exchange, with lock-free mailboxes between them.
+- [compare_py](compare_py): the Python reference for the protocol, derived from the original Python implementation in [`../secure_cds/src`](../secure_cds).  It is what the C tests check against: `primitives/tests/gen_vectors.py` reads it, and `fixed_rate_sender/tests/interop.sh` runs the C peer against its `pipe_tool.py`.
+- [formal](formal): machine-checked proofs of what PROTOCOL.md claims, with the model's assumptions and its findings.
+
+Each directory's README lists its own files.
 
 ## Building and testing
 
@@ -28,6 +52,7 @@ Every target is available from this directory; `make help` lists them.
 | `make crosscheck`, `make libtest` | the in-house primitives against the vendored third-party libraries, and the whole primitives suite run against those libraries |
 | `make asan`, `make tsan` | the sanitizer builds of both suites; the lock-free mailboxes (stream, ring) under ThreadSanitizer |
 | `make interop` | the C peer against the Python reference in [compare_py](compare_py), in both directions, in both modes |
+| `make scale` | the live throughput and latency sweep of two C peers over loopback, the C counterpart of `link_tests.py sweep` (a measurement, about two minutes; see [fixed_rate_sender/tests/README.md](fixed_rate_sender/tests/README.md)) |
 | `python3 compare_py/secure_link.py --keygen DIR` | writes a set of production key files: one per end, plus the PSK's second share to keep apart from them (both programs take `--key-file` and `--psk-share-file`; `--secret` is for tests) |
 | `make bench` | microseconds per primitive operation |
 | `make vectors` | regenerates the Python-derived test vectors from [compare_py](compare_py) |

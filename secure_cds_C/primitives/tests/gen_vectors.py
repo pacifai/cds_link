@@ -106,7 +106,8 @@ psk, run_id, static_ss, S = pattern(32, 1), pattern(16, 2), pattern(32, 3), patt
 root = L.derive_root(psk, run_id, static_ss)
 key = L.packet_key(root, S)
 k0 = L.packet_key(root, L.ZERO32)
-dh, kem_ss = pattern(32, 11), pattern(32, 12)
+dh = pattern(32, 11)
+kem_terms = [pattern(32, 12), pattern(32, 17), pattern(32, 18)]     # kem_ee, kem_es, kem_se
 es_term, se_term = pattern(32, 13), pattern(32, 14)
 share_a, share_b = pattern(32, 15), pattern(32, 16)
 passphrase = "test passphrase for vectors"
@@ -114,8 +115,21 @@ demo_psk = L.derive_psk(passphrase)
 enc_sk, enc_pk = L.derive_identity(passphrase, b"enclave")
 ext_sk, ext_pk = L.derive_identity(passphrase, b"external")
 nonce = L._nonce(0x0102030405060708)
+pair_secret = pattern(32, 19)
+kem_identity_parts = []
+if KEM is not None:
+    (_, enc_kem_dk, demo_pair), (_, enc_kem_ek) = L.derive_identity(passphrase, b"enclave", "pq")
+    (_, ext_kem_dk, _), (_, ext_kem_ek) = L.derive_identity(passphrase, b"external", "pq")
+    kem_identity_parts = [
+        c_bytes("PYV_KDF_ENCLAVE_KEM_EK", enc_kem_ek, "derive_identity(PASSPHRASE, b'enclave', 'pq')[1][1]: the ML-KEM ek"),
+        c_bytes("PYV_KDF_ENCLAVE_KEM_DK", enc_kem_dk, "derive_identity(PASSPHRASE, b'enclave', 'pq')[0][1]: the ML-KEM dk"),
+        c_bytes("PYV_KDF_EXTERNAL_KEM_EK", ext_kem_ek, "derive_identity(PASSPHRASE, b'external', 'pq')[1][1]"),
+        c_bytes("PYV_KDF_DEMO_PAIR", demo_pair, "derive_identity(PASSPHRASE, *, 'pq')[0][2]: the pair secret, _kdf(PASSPHRASE, b'pair')"),
+        c_bytes("PYV_KDF_STATIC_SS_DEMO_PQ", L.pq_static_secret(L.x25519(enc_sk, ext_pk), demo_pair),
+                "pq_static_secret(STATIC_SS_DEMO, DEMO_PAIR): both ends' static secret in pq mode"),
+    ]
 
-header("kdf_vectors.h", "KDF_VECTORS_H", "kdf.c", [
+header("kdf_vectors.h", "KDF_VECTORS_H", "kdf.c", kem_identity_parts + [
     c_bytes("PYV_KDF_PSK", psk, "pattern(32, 1)"),
     c_bytes("PYV_KDF_RUN_ID", run_id, "pattern(16, 2)"),
     c_bytes("PYV_KDF_STATIC_SS", static_ss, "pattern(32, 3)"),
@@ -125,15 +139,18 @@ header("kdf_vectors.h", "KDF_VECTORS_H", "kdf.c", [
     c_bytes("PYV_KDF_K0", k0, "packet_key(ROOT, ZERO32): the key-row and bootstrap key"),
     c_bytes("PYV_KDF_NONCE", nonce, "_nonce(0x0102030405060708)"),
     c_bytes("PYV_KDF_DH", dh, "pattern(32, 11)"),
-    c_bytes("PYV_KDF_KEM_SS", kem_ss, "pattern(32, 12)"),
+    c_bytes_2d("PYV_KDF_KEM_TERMS", kem_terms, "kem_ee, kem_es, kem_se: pattern(32, 12), pattern(32, 17), pattern(32, 18)"),
     c_bytes("PYV_KDF_ES", es_term, "pattern(32, 13)"),
     c_bytes("PYV_KDF_SE", se_term, "pattern(32, 14)"),
     c_bytes("PYV_KDF_ERA_SECRET_CLASSICAL", L.era_secret(dh, es_term, se_term),
             "era_secret(DH, ES, SE): sha256(b'udp-link/v9 era secret' + DH + ES + SE)"),
-    c_bytes("PYV_KDF_ERA_SECRET_PQ", L.era_secret(dh, es_term, se_term, kem_ss), "era_secret(DH, ES, SE, KEM_SS)"),
+    c_bytes("PYV_KDF_ERA_SECRET_PQ", L.era_secret(dh, es_term, se_term, *kem_terms),
+            "era_secret(DH, ES, SE, KEM_EE, KEM_ES, KEM_SE)"),
     c_bytes("PYV_KDF_PSK_SHARE_A", share_a, "pattern(32, 15)"),
     c_bytes("PYV_KDF_PSK_SHARE_B", share_b, "pattern(32, 16)"),
     c_bytes("PYV_KDF_PSK_FROM_SHARES", L.psk_from_shares(share_a, share_b), "psk_from_shares(SHARE_A, SHARE_B)"),
+    c_bytes("PYV_KDF_PAIR", pair_secret, "pattern(32, 19)"),
+    c_bytes("PYV_KDF_PQ_STATIC", L.pq_static_secret(static_ss, pair_secret), "pq_static_secret(STATIC_SS, PAIR)"),
     c_bytes("PYV_KDF_PASSPHRASE", passphrase.encode(), repr(passphrase)),
     c_bytes("PYV_KDF_DEMO_PSK", demo_psk, "derive_psk(PASSPHRASE)"),
     c_bytes("PYV_KDF_ENCLAVE_SK", enc_sk, "derive_identity(PASSPHRASE, b'enclave')[0]"),
@@ -170,10 +187,13 @@ if KEM is not None:
 # --------------------------------------------------------------------------
 # The era exchange (exchange.c, keyframe.c): Exchange driven with every random draw
 # replaced by a named pattern seed.  x25519_keypair() takes one 32-byte secret per
-# call; the quantum-safe KEM draws d then z in keygen and m in encaps.
+# call; the quantum-safe KEM draws d then z in keygen and m in each encaps.
 #
-#   keygen (the receiver's EK, dk):   x25519 secret, then (pq) KEM d, KEM z
-#   encaps (the sender's CT, ss):     x25519 secret, then (pq) KEM m
+#   keygen (the receiver's EK, dk):   x25519 secret, then (pq) KEM d, KEM z, and the m of
+#                                     the encapsulation to the sender's static ML-KEM key
+#   encaps (the sender's CT, ss):     x25519 secret, then (pq) the m of the encapsulation to
+#                                     the ephemeral key, then the m of the one to the
+#                                     receiver's static key
 #   decaps:                           no randomness
 # --------------------------------------------------------------------------
 import collections                                             # noqa: E402
@@ -228,7 +248,8 @@ parts += [c_bytes("PYV_X_SENDER_SK", snd_sk, "pattern(32, 221): the sending end'
           c_bytes("PYV_X_RECEIVER_SK", rcv_sk, "pattern(32, 222): the receiving end's identity secret"),
           c_bytes("PYV_X_RECEIVER_PK", rcv_pk, "its public key")]
 seeds = {"CL_KEYGEN_XS": 201, "CL_ENCAPS_XS": 202,
-         "PQ_KEYGEN_XS": 211, "PQ_KEYGEN_D": 212, "PQ_KEYGEN_Z": 213, "PQ_ENCAPS_XS": 214, "PQ_ENCAPS_M": 215}
+         "PQ_KEYGEN_XS": 211, "PQ_KEYGEN_D": 212, "PQ_KEYGEN_Z": 213, "PQ_KEYGEN_M_SE": 216,
+         "PQ_ENCAPS_XS": 214, "PQ_ENCAPS_M_EE": 215, "PQ_ENCAPS_M_ES": 217}
 parts.append("/* Seeds pattern(32, n), in the order the reference consumes them (see gen_vectors.py) */\n"
              "enum { " + ", ".join(f"PYV_X_SEED_{k} = {v}" for k, v in seeds.items()) + " };\n")
 
@@ -244,14 +265,30 @@ parts += [c_bytes("PYV_X_CL_EK", cl_ek, "Exchange('classical').keygen() with CL_
 if KEM is not None:
     L._kem_singleton = _SeededKEM()
     X = L.Exchange("pq")
-    tap.load(seeds["PQ_KEYGEN_XS"], seeds["PQ_KEYGEN_D"], seeds["PQ_KEYGEN_Z"]); pq_ek, pq_dk = X.keygen(); tap.expect_drained("pq keygen")
-    tap.load(seeds["PQ_ENCAPS_XS"], seeds["PQ_ENCAPS_M"]); pq_ct, pq_ss = X.encaps(pq_ek, snd_sk, rcv_pk); tap.expect_drained("pq encaps")
-    assert X.decaps(pq_dk, pq_ct, rcv_sk, snd_pk) == pq_ss and len(pq_ek) == 1216 and len(pq_ct) == 1120
-    parts += [c_bytes("PYV_X_PQ_EK", pq_ek, "Exchange('pq').keygen(): X25519 public key || ML-KEM-768 ek (1216 bytes)"),
+    # The static ML-KEM identity keys of the two ends, from fixed seeds.
+    snd_kem_ek, snd_kem_dk = (bytes(v) for v in KEM._keygen_internal(pattern(32, 223), pattern(32, 224)))
+    rcv_kem_ek, rcv_kem_dk = (bytes(v) for v in KEM._keygen_internal(pattern(32, 225), pattern(32, 226)))
+    snd_id_sk, snd_id_pk = (snd_sk, snd_kem_dk), (snd_pk, snd_kem_ek)
+    rcv_id_sk, rcv_id_pk = (rcv_sk, rcv_kem_dk), (rcv_pk, rcv_kem_ek)
+    parts += [c_bytes("PYV_X_SENDER_KEM_EK", snd_kem_ek, "ML_KEM_768._keygen_internal(pattern(32, 223), pattern(32, 224))[0]: "
+                                                         "the sending end's static ML-KEM identity key"),
+              c_bytes("PYV_X_SENDER_KEM_DK", snd_kem_dk, "... its decapsulation key"),
+              c_bytes("PYV_X_RECEIVER_KEM_EK", rcv_kem_ek, "ML_KEM_768._keygen_internal(pattern(32, 225), pattern(32, 226))[0]: "
+                                                           "the receiving end's"),
+              c_bytes("PYV_X_RECEIVER_KEM_DK", rcv_kem_dk, "... its decapsulation key")]
+    tap.load(seeds["PQ_KEYGEN_XS"], seeds["PQ_KEYGEN_D"], seeds["PQ_KEYGEN_Z"], seeds["PQ_KEYGEN_M_SE"])
+    pq_ek, pq_dk = X.keygen(snd_id_pk); tap.expect_drained("pq keygen")
+    tap.load(seeds["PQ_ENCAPS_XS"], seeds["PQ_ENCAPS_M_EE"], seeds["PQ_ENCAPS_M_ES"])
+    pq_ct, pq_ss = X.encaps(pq_ek, snd_id_sk, rcv_id_pk); tap.expect_drained("pq encaps")
+    assert X.decaps(pq_dk, pq_ct, rcv_id_sk, snd_id_pk) == pq_ss and len(pq_ek) == 2304 and len(pq_ct) == 2208
+    parts += [c_bytes("PYV_X_PQ_EK", pq_ek, "Exchange('pq').keygen(SENDER_PK): X25519 public key || ML-KEM-768 ek || "
+                                           "ML-KEM ciphertext to the sender's static key (2304 bytes)"),
               c_bytes("PYV_X_PQ_DK_X", pq_dk[0], "... its X25519 secret key"),
               c_bytes("PYV_X_PQ_DK_KEM", pq_dk[1], "... its ML-KEM decapsulation key"),
-              c_bytes("PYV_X_PQ_CT", pq_ct, "Exchange('pq').encaps(EK): fresh X25519 public key || ML-KEM ciphertext (1120 bytes)"),
-              c_bytes("PYV_X_PQ_SS", pq_ss, "the era secret, with the ML-KEM secret; also decaps(DK, CT, RECEIVER_SK, SENDER_PK)")]
+              c_bytes("PYV_X_PQ_DK_KEM_SE", pq_dk[2], "... and the secret it encapsulated to the sender's static key"),
+              c_bytes("PYV_X_PQ_CT", pq_ct, "Exchange('pq').encaps(EK, SENDER, RECEIVER): fresh X25519 public key || "
+                                           "ML-KEM ciphertext to the EK || ML-KEM ciphertext to the receiver's static key (2208 bytes)"),
+              c_bytes("PYV_X_PQ_SS", pq_ss, "the era secret, with the three ML-KEM secrets; also decaps(DK, CT, RECEIVER, SENDER)")]
 
     # Key frames: a CT object (era 258, for key j = 7) and an EK object fragmented on both channels.
     def fragments(cfg, kind, num, data):

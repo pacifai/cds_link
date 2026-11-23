@@ -30,9 +30,10 @@ static void test_fragment_counts(void)
     static const struct { size_t length; uint16_t fps; unsigned count; size_t last; } cases[] = {
         { 32, 962, 1, 32 },     { 32, 194, 1, 32 },          /* classical EK, CT */
         { 40, 962, 1, 40 },     { 40, 194, 1, 40 },          /* classical CT object: j || CT */
-        { 1216, 962, 2, 254 },  { 1216, 194, 7, 52 },        /* pq EK */
-        { 1128, 962, 2, 166 },  { 1128, 194, 6, 158 },       /* pq CT object */
+        { 2304, 962, 3, 380 },  { 2304, 194, 12, 170 },      /* pq EK */
+        { 2216, 962, 3, 292 },  { 2216, 194, 12, 82 },       /* pq CT object */
     };
+    _Static_assert(EK_PQ_BYTES == 2304 && CT_OBJ_PQ_BYTES == 2216, "the table's pq object sizes");
     static uint8_t data[KEY_OBJ_MAX_BYTES];
     static uint8_t bodies[CAROUSEL_FRAGS_MAX][FRAG_BODY_BYTES_MAX];
     uint16_t lens[CAROUSEL_FRAGS_MAX];
@@ -46,7 +47,7 @@ static void test_fragment_counts(void)
         }
     }
     /* Too little room: nothing is produced. */
-    CHECK_EQ(kf_fragment(K_CT, 7, data, 1216, 194, bodies, lens, 6), 0);
+    CHECK_EQ(kf_fragment(K_CT, 7, data, 2304, 194, bodies, lens, 11), 0);
 }
 
 /** The Python's fragments of the pq CT object and EK, byte for byte, on both channels. */
@@ -138,10 +139,11 @@ static kf_feed_t feed194(kf_reasm_t *r, unsigned i, uint8_t *object, size_t *ole
     return kf_reasm_feed(r, PYV_KF_EK_194 + offset, PYV_KF_EK_194_LEN[i], 194, &kind, &num, object, olen);
 }
 
-/** All 7 fragments, in order and shuffled, rebuild the object exactly once; then repeats are ignored. */
+/** All 12 fragments, in order and shuffled, rebuild the object exactly once; then repeats are ignored. */
 static void test_reassembly_in_order_and_shuffled(void)
 {
-    static const unsigned shuffled[PYV_KF_EK_194_COUNT] = { 5, 0, 3, 6, 1, 4, 2 };
+    static const unsigned shuffled[] = { 5, 0, 11, 3, 8, 6, 1, 10, 4, 9, 2, 7 };
+    _Static_assert(sizeof shuffled / sizeof shuffled[0] == PYV_KF_EK_194_COUNT, "one entry per fragment");
     for (int order = 0; order < 2; order++) {
         kf_reasm_t r;
         kf_reasm_clear(&r);

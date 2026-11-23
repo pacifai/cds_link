@@ -17,6 +17,9 @@
 #   make interop     the C programs against the Python reference in compare_py
 #                    (needs a Python with numpy, cryptography and kyber-py; see
 #                    fixed_rate_sender/tests/interop.sh and the PY variable)
+#   make scale       the live throughput and latency sweep: two C peers over loopback, the
+#                    forward rate stepped up (a measurement, not part of `make test`;
+#                    SCALE_ARGS="--modes pq --pps-list 1000,2000" passes options)
 #   make bench       microseconds per primitive operation
 #   make vectors     regenerate primitives/tests/vectors/*.h from compare_py
 #                    (PYTHON=... selects the interpreter)
@@ -74,6 +77,9 @@ tsan:
 interop:
 	$(MAKE) -C $(LINK_TESTS) interop
 
+scale:
+	$(MAKE) -C $(LINK_TESTS) scale SCALE_ARGS="$(SCALE_ARGS)"
+
 bench:
 	$(MAKE) -C $(PRIM) bench
 
@@ -84,4 +90,4 @@ clean:
 	$(MAKE) -C $(PRIM) clean
 	$(MAKE) -C $(LINK) clean
 
-.PHONY: all help test unit link longtest crosscheck libtest asan tsan interop bench vectors clean
+.PHONY: all help test unit link longtest crosscheck libtest asan tsan interop scale bench vectors clean

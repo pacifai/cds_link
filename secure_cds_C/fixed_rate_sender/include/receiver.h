@@ -34,6 +34,8 @@ typedef struct {
     uint8_t          static_ss[32];  /* X25519 with the peer identity                           */
     bool             have_high;      /* whether `high` holds a persisted high-water mark         */
     uint64_t         high;           /* the highest peer counter spent before this start         */
+    uint32_t         peer_interval_us; /* the peer's packet interval, for timing a silent peer in
+                                          eras; 0: the channel's preset (constants.h section 4) */
     ring_t          *objects_out;    /* key objects to the engine (key_object_t)                 */
     ring_t          *keys_in;        /* era keys from the engine (era_key_t)                     */
 } receiver_config_t;
@@ -63,9 +65,11 @@ typedef struct {
     uint64_t bad_version;        /* version field not WIRE_VERSION                              */
     uint64_t bad_reserved;       /* reserved bytes not zero                                     */
     uint64_t auth_failed;        /* did not authenticate                                        */
-    uint64_t stall_alarms;       /* stall alarms raised: more than STALL_ERAS eras without a new era key
-                                    (by era number of the peer's data, or by packets received) */
-    uint64_t k0_data_dropped;        /* application symbols under K0 or in a key row: never delivered */
+    uint64_t stall_alarms;       /* stall alarms raised: more than STALL_ERAS eras without an era key
+                                    (by era number of the peer's data, by packets received, or by silence) */
+    uint64_t silence_alarms;     /* of those, raised because nothing at all arrived for STALL_ERAS eras */
+    uint64_t k0_data_dropped;    /* application symbols in a block with a K0 row, or in a key row: never delivered */
+    uint64_t era_keys_retired;   /* era keys wiped as older than KEEP_ERAS eras                 */
 } receiver_stats_t;
 
 /* An era key the engine delivered. */
@@ -88,10 +92,13 @@ typedef struct {
     uint64_t          seen;            /* packets of any kind received, for the trial budgets    */
     uint64_t          last_trial[2];   /* `seen` at the last key-row and data-row trials         */
     era_key_slot_t    era_keys[KEEP_ERAS];
-    uint64_t          last_keyed_era;  /* the newest era a key arrived for                       */
+    uint64_t          last_keyed_era;  /* the newest era a packet of the current run opened under an era key */
     bool              have_keyed_era;
     uint64_t          alarmed_era;     /* the era the stall alarm last fired in (UINT64_MAX: none) */
-    uint64_t          stall_seen;      /* `seen` when a key last arrived, a run was adopted, or the alarm fired */
+    uint64_t          stall_seen;      /* `seen` when a packet last opened under an era key, a run was adopted,
+                                          or the alarm fired: the stall clock, in packets          */
+    uint64_t          idle_polls;      /* recv() timeouts since the last datagram: the silence clock */
+    uint64_t          silence_polls;   /* timeouts that make STALL_ERAS eras of the peer's channel */
     rx_window_t       window;
     kf_reasm_t        reasm;
     uint8_t           symbol[PAYLOAD_BYTES_MAX];

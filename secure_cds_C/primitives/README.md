@@ -9,7 +9,7 @@ Every constant, label, byte order and construction here is taken from the Python
 
 ```
 make                   # libcrypto.a from src/
-make test              # build and run every test: 11 programs, 122 tests
+make test              # build and run every test: 11 programs, 123 tests
 make crosscheck        # src/ against the third-party libraries on many inputs (also part of make test)
 make longtest          # all tests above, over more inputs/seeds/messages (about a minute)
 make asan              # the Reed-Solomon, AEAD and ML-KEM tests under AddressSanitizer and UBSan
@@ -55,6 +55,25 @@ The other programs are already exhaustive (`test_gf256`, the k-subsets of `test_
 
 ## What is here
 
+```
+primitives/
+├── README.md            this file
+├── Makefile             the library, the tests, the long tests, the benchmark, the vectors
+├── include/             one header per module (table below), plus bytes.h, the shared helpers
+├── src/                 one source per module
+├── tests/
+│   ├── test_*.c         one test program per module, plus test_bytes.c and test_crosscheck.c
+│   ├── test_main.h      the test harness, shared with ../fixed_rate_sender/tests
+│   ├── bench.c          microseconds per operation (`make bench`)
+│   ├── gen_vectors.py   writes vectors/ from the Python reference (`make vectors`)
+│   └── vectors/         expected values: *_vectors.h from the Python, mlkem768_acvp.h from NIST
+└── third_party/         vendored libraries and the adapters that put them behind this API;
+                         see third_party/README.md
+```
+
+`make` writes `libcrypto.a` here and its objects and test programs to `build/` (or
+`build/lib/` with `BACKEND=lib`); git ignores both.
+
 | Module | Implements | Specification | Role in the protocol |
 |---|---|---|---|
 | `gf256` | Arithmetic in GF(2^8), polynomial 0x11D | `secure_link.py` `_init_gf`, `_gf_mul`, `gf_inv` | base field for the Reed-Solomon code |
@@ -68,13 +87,13 @@ The other programs are already exhaustive (`test_gf256`, the k-subsets of `test_
 | `keccak` | Keccak-f[1600], SHA3-256, SHA3-512, SHAKE128, SHAKE256 | FIPS 202 | inside ML-KEM-768 |
 | `x25519` | Curve25519 key agreement | RFC 7748 | identity keys and the per-era exchange |
 | `mlkem768` | ML-KEM-768 key encapsulation | FIPS 203 | the quantum-safe half of the per-era exchange |
-| `kdf` | The protocol's named derivations, nonce, passphrase identities | `compare_py/secure_link.py`: `psk_from_shares`, `derive_root`, `packet_key`, `era_secret`, `_nonce`, `derive_psk`, `derive_identity` | the PSK from its two shares, run root, `K0` and era packet keys, era secrets in both modes |
+| `kdf` | The protocol's named derivations, nonce, passphrase identities | `compare_py/secure_link.py`: `psk_from_shares`, `derive_root`, `packet_key`, `era_secret`, `pq_static_secret`, `_nonce`, `derive_psk`, `derive_identity` | the PSK from its two shares, the pq static secret with the pair secret, run root, `K0` and era packet keys, era secrets in both modes |
 
 Each module is one `include/x.h` and one `src/x.c`; `include/bytes.h` holds the byte-order, rotation and constant-time helpers they share.
 
 ## Quantum-safety
 
-Hashes are based on SHA-256.  This keeps 128 bits of preimage security against a quantum adversary (Grover's algorithm halves the exponent), which is the level the rest of the design targets, so the quantum-safe variant does not change the hash.  As the [Overview slides](../../secure_cds/Overview.pptx) note, only the two elliptic-curve components are quantum-vulnerable; AEAD, the pre-shared key, key derivation and FEC already resist quantum attack.  Quantum safety comes from ML-KEM-768 in the key exchange, which `mlkem768` implements from FIPS 203 (the final standard: `G(d || k)` in key generation and `SampleNTT(rho || j || i)` for the matrix, both of which differ from the drafts).  Keccak is here because ML-KEM uses SHA3-256, SHA3-512, SHAKE128 and SHAKE256 internally.  The module exposes the standard's deterministic "internal" forms, `KeyGen_internal(d, z)` and `Encaps_internal(ek, m)`, because that is what makes the tests reproducible (identities are X25519 only, so nothing in the protocol itself needs a seeded ML-KEM key); the lattice arithmetic is plain 16-bit coefficients modulo 3329 with a Barrett reduction, and the public matrix is sampled one polynomial at a time rather than held whole.
+Hashes are based on SHA-256.  This keeps 128 bits of preimage security against a quantum adversary (Grover's algorithm halves the exponent), which is the level the rest of the design targets, so the quantum-safe variant does not change the hash.  As the [Overview slides](../../secure_cds/Overview.pptx) note, only the two elliptic-curve components are quantum-vulnerable; AEAD, the pre-shared key, key derivation and FEC already resist quantum attack.  Quantum safety comes from ML-KEM-768 in the key exchange, which `mlkem768` implements from FIPS 203 (the final standard: `G(d || k)` in key generation and `SampleNTT(rho || j || i)` for the matrix, both of which differ from the drafts).  Keccak is here because ML-KEM uses SHA3-256, SHA3-512, SHAKE128 and SHAKE256 internally.  The module exposes the standard's deterministic "internal" forms, `KeyGen_internal(d, z)` and `Encaps_internal(ek, m)`, because that is what makes the tests reproducible, and because the passphrase test mode derives each end's static ML-KEM identity key from seeds (`kdf_demo_mlkem_identity`); the lattice arithmetic is plain 16-bit coefficients modulo 3329 with a Barrett reduction, and the public matrix is sampled one polynomial at a time rather than held whole.
 
 ## Conventions
 
@@ -95,7 +114,7 @@ The code follows the [fixed rate sender project](../fixed_rate_sender) (see [REA
 
 ### What the tests check
 
-`make test` runs 11 programs containing 122 tests. Each test is tagged with what its expected values come from:
+`make test` runs 11 programs containing 123 tests. Each test is tagged with what its expected values come from:
 
 - **[Py]**: vectors produced by the Python reference (`secure_link.py`) via `tests/gen_vectors.py`, stored in `tests/vectors/*.h`.
 - **[Ext]**: values published by a source independent of both implementations (RFCs, NIST, Wycheproof, Backblaze, XKCP, OpenSSL); see [External test vectors](#external-test-vectors).
@@ -219,13 +238,14 @@ The erasure code is a Reed-Solomon code over GF(256): the length-256 extended RS
 - `test_decaps_rejects_bad_hash`: a damaged ek or hash inside dk is refused; a damaged z is accepted but changes only the rejection secret. [Prop]
 - `test_dk_layout`: `dk = dk_PKE || ek || H(ek) || z` and `ek` ends with `rho = G(d || 3)[0..32)`. [Prop]
 
-#### `test_kdf`: the protocol's key derivations (9 tests)
+#### `test_kdf`: the protocol's key derivations (10 tests)
 - `test_psk_from_shares`: `psk_from_shares` (HKDF over the two shares); each share and their order matter. [Py]
+- `test_pq_static_secret`: `pq_static_secret` (HKDF over the X25519 static secret and the pair secret) equals the Python's and `openssl`'s; each input matters. [Py] [Ext]
 - `test_root`: `derive_root` (HKDF with the run id as salt over `psk || static_ss`). [Py]
 - `test_packet_key`: `packet_key`, for an era secret and for `K0` (the all-zero salt). [Py]
-- `test_era_secret`: `era_secret` in both modes (SHA-256 over the label, the three X25519 terms `ee`, `es`, `se` and, in pq mode, the ML-KEM secret). [Py]
+- `test_era_secret`: `era_secret` in both modes (SHA-256 over the label, the three X25519 terms `ee`, `es`, `se` and, in pq mode, the three ML-KEM secrets `kem_ee`, `kem_es`, `kem_se`). [Py]
 - `test_nonce`: `_nonce`: four zero bytes then the counter big-endian. [Py]
-- `test_passphrase_derivations`: `derive_psk`, `derive_identity`, and the shared static secret. [Py]
+- `test_passphrase_derivations`: `derive_psk`, `derive_identity` (with the ML-KEM identity and the pair secret of pq mode), and the shared static secret. [Py]
 - `test_hkdf_derivations_openssl`: the HKDF-based derivations on fixed inputs, checked against `openssl`. [Ext]
 - `test_era_secret_openssl`: the era secret in both modes on fixed inputs, checked against `openssl`. [Ext]
 - `test_distinct_inputs_distinct_keys`: different inputs give different keys. [Prop]

@@ -147,6 +147,14 @@ rx_insert_t rx_window_insert(rx_window_t *window, const channel_t *channel, uint
     return RX_INSERTED;
 }
 
+void rx_window_mark_k0(rx_window_t *window, uint64_t block_id, unsigned index)
+{
+    rx_slot_t *slot = &window->slots[block_id % WINDOW_BLOCKS];
+    if (slot->used && slot->block_id == block_id && index < M_MAX) {
+        slot->k0_rows |= UINT32_C(1) << index;
+    }
+}
+
 /*
  * Decodes the block in `slot` into the window's `delivered` scratch, and
  * points out[] at it.  Copying out of the slot (rather than pointing into it)
@@ -186,10 +194,15 @@ rx_drain_t rx_window_next(rx_window_t *window, const channel_t *channel, const r
 {
     rx_slot_t *slot = &window->slots[window->next_block % WINDOW_BLOCKS];
     bool       here = slot->used && slot->block_id == window->next_block;
-    bool       prejoin = window->next_block < window->first_block;
+    /* Blocks before the join block, and the join block itself when the run was joined mid-stream
+     * (first_block > 0), may have started before this receiver was listening: not losses.  A run
+     * joined at block 0 was heard from its start, so its block 0 is a real loss if incomplete. */
+    bool       prejoin = window->next_block < window->first_block
+                      || (window->first_block > 0 && window->next_block == window->first_block);
 
     if (here && slot->count >= channel->k) {
         rx_drain_t result = deliver(window, slot, channel, rs, out);   /* copies into window->delivered */
+        window->delivered_k0_rows = slot->k0_rows;
         secure_zero(slot, sizeof *slot);   /* the plaintext is now in delivered; wipe it from the slot */
         window->next_block++;
         window->later_packets = 0;

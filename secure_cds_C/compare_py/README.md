@@ -63,7 +63,6 @@ Two modes differ only in the key exchange:
    - [`link_tests.py`](#link_testspy)
 5. [Design and security](#design-and-security)
    - [How it works](#how-it-works)
-   - [Key derivation](#key-derivation)
    - [Threat model](#threat-model)
    - [Performance](#performance)
    - [Limitations](#limitations)
@@ -78,9 +77,15 @@ Two modes differ only in the key exchange:
 |---|---|
 | `secure_link.py` | The protocol, as a Python module. Run directly: a smoke test, or one end of a two-machine demo. |
 | `network_tests.py` | End-to-end tests of a running link, across two hosts or two local processes. |
-| `unit_tests.py` | 96 seeded unit tests of the components. |
+| `unit_tests.py` | 100 seeded unit tests of the components. |
 | `link_tests.py` | The threat suite and benchmarks, run in one process. |
 | `pipe_tool.py` | One end of the link as a raw byte pipe (stdin in, stdout out), for the C interop test. |
+| `reqs.sh` | Installs the Python packages: `numpy`, `cryptography`, `pqcrypto`, `kyber-py`. |
+| `README.md` | This file. |
+
+The C tests read this directory too: `../primitives/tests/gen_vectors.py` generates their
+expected values from `secure_link.py`, and `../fixed_rate_sender/tests/interop.sh` runs
+`pipe_tool.py` against the C peer.
 
 ### Installation
 
@@ -93,8 +98,9 @@ pip install kyber-py             # quantum-safe mode: ML-KEM-768, pure Python
 ```
 
 Quantum-safe mode needs either ML-KEM library; `pqcrypto` is used when both are
-installed. Identities are X25519 in both modes, so key files and the passphrase
-derivation need no ML-KEM library.
+installed. Classical mode needs no ML-KEM library, for its key files or for the
+passphrase derivation. Quantum-safe identities include ML-KEM-768 keys, so deriving
+them from a passphrase needs `kyber-py`.
 
 If `pip` refuses a system-wide install, use a virtual environment:
 `python3 -m venv linkenv && source linkenv/bin/activate`.
@@ -143,9 +149,10 @@ python3 link_tests.py sweep              # live throughput sweep
 
 - **Unit tests** are seeded. A failure report names the seed and test, so it can be
   reproduced. Quantum-safe tests are skipped without an ML-KEM library.
-- **The threat suite** runs 23 scenarios per mode and reports each as **PASS**,
-  **FAIL** or **GAP** (a known limitation, shown on every run). Expect no FAIL, one
-  GAP in classical mode (a quantum adversary) and none in quantum-safe mode; see
+- **The threat suite** runs 24 scenarios per mode and reports each as **PASS**,
+  **FAIL** or **GAP** (a known limitation, shown on every run). Expect no FAIL, two
+  GAPs in classical mode (a quantum adversary with the PSK, passive and active) and
+  none in quantum-safe mode; see
   [Limitations](#limitations). It requires an ML-KEM library.
 - **`bench` and `sweep`** measure one host, with both ends in one process. For a real
   link, use `network_tests.py scale`.
@@ -210,8 +217,8 @@ If one is flagged, find the sustainable rate with `scale` and set `--external-pp
 
 #### Quantum-safe mode
 
-Add `--mode pq` on both ends. The key objects grow from 32 bytes to 1,216 (`EK`) and
-1,120 (`CT`) bytes, so the backward channel reserves two key rows per block instead of
+Add `--mode pq` on both ends. The key objects grow from 32 bytes to 2,304 (`EK`) and
+2,208 (`CT`) bytes, so the backward channel reserves two key rows per block instead of
 one: its goodput at the defaults is 0.41 Mbit/s instead of 0.48 (the forward channel
 keeps one row either way, 10.6 Mbit/s). The tests size their load accordingly. Compare
 the modes by sustained packet rate, not Mbit/s.
@@ -303,6 +310,11 @@ restart.
   its own private key and the peer's public key; a run cannot be adopted without them,
   and every era key is bound to both (the sender's secret and the receiver's), so the
   holder of one end's keys cannot pose as the other end.
+- **Quantum-safe mode adds** a long-term ML-KEM-768 key pair per end (`kem-secret-key`,
+  `peer-kem-public-key`) and a 32-byte **pair secret** (`pair-secret`), the same in both
+  key files. The pair secret is mixed into `K0` and every era key, and the ML-KEM keys
+  add two encapsulations to each era secret, so even a quantum attacker holding the
+  whole PSK needs one end's key file to break the link.
 
 ```sh
 python3 secure_link.py --keygen keys/     # enclave.key, external.key, psk-share-b.key
@@ -363,7 +375,7 @@ Set `peer.on_alarm = callback`; it is called as `callback(kind, detail)`:
 | Kind | Meaning |
 |---|---|
 | `"loss"` | A block exceeded its FEC budget. Its bytes are missing from the delivered stream. |
-| `"stall"` | No new era key has been derived for `stall_eras` of the peer's eras. Keys are not being renewed: the key rows are being dropped, the peer holds no key of ours, or a rolled-back counter file has locked the peer out. |
+| `"stall"` | No packet has opened under an era key for `stall_eras` of the peer's eras, whatever arrived meanwhile (nothing, data under `K0`, junk, a replayed or locked-out run). Keys are not being renewed: the key rows are being dropped, the peer holds no key of ours, a rolled-back counter file has locked the peer out, or the peer has gone silent. |
 | `"delay"` | A packet arrived more than `delay_alarm_s` behind the fastest path seen. Disabled by default. |
 
 `peer.health()` returns `max_used_gen` (the newest peer era opened under an era key),
@@ -538,78 +550,30 @@ over GF(2⁸). Any `k` of the `k + r` packets recover the block.
 encrypted decoys when idle. Size and rate never vary, so an observer learns neither
 timing nor volume.
 
-**AEAD.** Each packet is sealed with ChaCha20-Poly1305, with the 32-byte header as
-associated data and the packet counter as nonce. Key rows are under the run's key `K0`;
-data rows and repairs are under the current era's key. A packet that fails
-authentication is treated as an erasure. No application data ever travels under `K0`:
-an era without an era key carries decoys in its data rows, and a receiver delivers
-application data only from an era whose key it holds (`k0_data_dropped` counts what
-it refused).
+**The protocol.** The wire format, the keys and the key schedule are those of
+[PROTOCOL.md](../PROTOCOL.md), sections 1 to 5, the one place they are written out; the C
+port follows the same note byte for byte. What this module adds on top, by name:
 
-**The counter.** Every sender run has a random 16-byte `run_id` and a packet counter
-that never repeats across restarts (`counter_file`). The counter alone orders
-everything: `block = counter // m`, `index = counter % m`, `era = block // era_blocks`;
-rows `0 .. key_rows − 1` of a block are key rows, the rest data rows and then repairs.
-Replay protection is a comparison against the receiver's high-water mark, which it
-persists in `high_water_file`.
-
-**One exchange per direction.** Each direction has its own key exchange, driven by its
-receiver. At the first block of each of its own eras an end generates a fresh key pair
-for the channel it receives and publishes the public key `EK(j)` on the channel it
-sends; for the channel it sends, it encapsulates to the newest peer `EK` it holds
-(X25519, plus ML-KEM-768 in quantum-safe mode), announces the ciphertext `CT(g+1)`
-during era `g`, and seals era `g+1` under the resulting key. Decapsulation keys are
-kept for `keep_dk` own eras and then deleted. Nothing has to be agreed between the two
-ends: an end that holds no peer key seals its rows under `K0` (decoys only) until one
-arrives, and drops a peer key it has not heard repeated for `keep_dk − 1` eras
-(`stale_peer_eks`), since the peer has likely deleted it.
-
-**Key frames in fixed rows.** The key rows of every block cycle through the fragments
-of `EK(g)`, `CT(g)` and `CT(g+1)` (the carousel), so a receiver that joins or recovers
-mid-era picks up the current era's key and the next era's is announced a whole era
-ahead. Because the rows are reserved rather than borrowed when needed, received
-traffic changes only the encrypted contents of fixed positions, never the shape of a
-block or the timing of the sender.
-
-**A new run of the peer.** A packet with a different `run_id` is dropped without any
-key work if its counter is at or below the high-water mark (that is every replay of a
-recorded earlier run). Otherwise it is tried at most once per `m` received packets, per
-kind of row, by deriving the new run's `root` and `K0` and opening it; if it
-authenticates, the run is adopted within a block, the reorder window reset and the
-high-water mark set and persisted. Own decapsulation keys are kept, since they belong
-to this end's receive direction.
-
-**Packet format.** A 32-byte header (version 9, three reserved zero bytes, run id,
-8-byte counter, four reserved zero bytes), ciphertext, and a 16-byte tag; a 1,024-byte
-packet carries 976 bytes of payload (a 256-byte packet 208), so the ciphertext starts
-on a 16-byte boundary. Other versions, and non-zero reserved bytes,
-are rejected before any key work.
-
-### Key derivation
-
-All derivations are HKDF-SHA256 with a 32-byte output, written `HKDF(salt, ikm, info)`,
-or plain SHA-256 (PROTOCOL.md section 2):
-
-```
-psk        = HKDF(salt = none,   ikm = share_a ‖ share_b, "udp-link/v9 psk")      long-term, from two shares kept apart
-static_ss  = X25519(my identity secret, peer identity public)                      long-term
-root       = HKDF(salt = run_id, ikm = psk ‖ static_ss, "udp-link/v9 root")        one per sender run
-K0         = HKDF(salt = ZERO32, ikm = root, "udp-link/v9 packet key")             key rows, and decoys before a peer key is known
-K_g        = HKDF(salt = ss_g,   ikm = root, "udp-link/v9 packet key")             data rows and repairs of era g
-ss_g       = SHA-256("udp-link/v9 era secret" ‖ ee ‖ es ‖ se)                      classical
-ss_g       = SHA-256("udp-link/v9 era secret" ‖ ee ‖ es ‖ se ‖ kem_ss)             quantum-safe
-nonce      = 0⁴ ‖ counter
-```
-
-`run_id` is random per start of the sender; the receiver derives the peer's `root` and
-`K0` from it once per run. In classical mode `EK` is an X25519 public key and `CT` the
-sender's fresh X25519 public key. The three X25519 terms of the era secret are `ee`, the
-fresh secret with `EK` (forward secrecy); `es`, the fresh secret with the receiver's
-identity (only the real receiver can open the era); and `se`, the sender's identity with
-`EK` (only the real sender can make it). In quantum-safe mode `EK` also carries an
-ML-KEM-768 encapsulation key (1,216 bytes in all) and `CT` an ML-KEM ciphertext (1,120
-bytes), with `kem_ss` the ML-KEM shared secret, so an attacker must break both.
-Identities are X25519 in both modes; the quantum property comes from the era secrets.
+- **Packets and the counter** (PROTOCOL.md 1, 5.1): a 32-byte header with version 9,
+  the run's `run_id` and an 8-byte counter, then one sealed symbol. The counter never
+  repeats across restarts (`counter_file`), and orders everything: `block = counter // m`,
+  `era = block // era_blocks`, key rows first in every block. Replay protection is a
+  comparison with the receiver's high-water mark (`high_water_file`).
+- **Keys** (PROTOCOL.md 2): `K0` per sender run seals the key rows; the era key `K_g`, from
+  one exchange per era and direction (`Exchange`, X25519 plus ML-KEM-768 in quantum-safe
+  mode), seals the data rows and repairs. A packet that fails authentication is an
+  erasure. No application data travels under `K0`: such eras carry decoys, and a receiver
+  refuses data from any block with a data row or repair under `K0` (`k0_data_dropped`).
+  The derivations are `psk_from_shares`, `pq_static_secret`, `derive_root`,
+  `packet_key` and `era_secret`.
+- **Key rows and the carousel** (PROTOCOL.md 3, 4.1): fixed rows of every block cycle
+  through `EK(g)`, `CT(g)` and `CT(g+1)`. Decapsulation keys are kept for `keep_dk` own
+  eras; a peer key not heard for `keep_dk − 1` eras is dropped (`stale_peer_eks`). At a
+  rate other than the preset, `forward_config` and `backward_config` size the eras with
+  `era_blocks_at_rate`, so they keep the preset's length in seconds (PROTOCOL.md 3.1).
+- **A new run of the peer** (PROTOCOL.md 5.3): dropped without key work at or below the
+  high-water mark, otherwise tried at most once per `m` packets per kind of row
+  (`untried`, `old_run`, `runs`).
 
 ### Threat model
 
@@ -640,10 +604,10 @@ The PSK never encrypts data and only needs to stay secret while the link runs.
 | State compromise | Post-compromise security: the era after the compromise ends uses a fresh key pair and fresh encapsulation randomness. |
 | PSK theft | The PSK is two shares in two places: one leaked location gives nothing. With the whole PSK, a packet key still needs the era secret and adopting a run still needs an identity key. |
 | Stolen keys of one end, used against the other | The holder can compute `K0` and start a run the victim adopts (a denial of service: the window resets), but every era key also needs the *other* end's identity secret (`es`/`se` in the era secret), and no data travels under `K0`, so nothing is read or injected. Classical only. |
-| Data before the first era key | None is sent: the data rows carry decoys until the first era key is in place, and a receiver never delivers data from a `K0` row. |
+| Data before the first era key | None is sent: the data rows carry decoys until the first era key is in place, and a receiver never delivers data from a block with a row that opened under `K0`, even if the era key arrives before the block is delivered. |
 | Targeting key packets | The key rows are at public positions but always present and encrypted, so they reveal nothing; while the receiver holds the era key, FEC repairs them like any row. If it does not, the carousel's repeats recover the key, and a stall alarm reports a receiver kept without one. |
 | Silencing or delaying a channel | A truncated block is declared lost after a timeout; late packets are still delivered, with an optional delay alarm. |
-| Quantum computer (quantum-safe mode) | Every era secret includes an ML-KEM-768 encapsulation to an ephemeral key; the PSK and X25519 contribute nothing a passive attacker needs to lack. An active quantum attacker who also holds the whole PSK is not covered (see [Limitations](#limitations)). |
+| Quantum computer (quantum-safe mode) | Every era secret includes an ML-KEM-768 encapsulation to an ephemeral key and one to each end's static ML-KEM key, and `K0` and every era key include the pair secret. An active quantum attacker who also holds the whole PSK still needs one end's key file: without it, it can neither forge key rows nor substitute an `EK`. |
 
 `link_tests.py threats` exercises every row. One gap remains, in classical mode: the
 first entry under [Limitations](#limitations).
@@ -655,8 +619,10 @@ CPU cost and the per-era exchange, both ends in one process), `python3 link_test
 sweep` (a live loopback throughput sweep) and `network_tests.py scale` (a real link).
 
 - **Per-packet cost is the same in both modes.** They differ in the size of the key
-  objects: 32 bytes against 1,216 (`EK`) and 1,120 (`CT`) in quantum-safe mode, which
-  is why the backward channel reserves two key rows per block instead of one.
+  objects: 32 bytes against 2,304 (`EK`) and 2,208 (`CT`) in quantum-safe mode, which
+  is why the backward channel reserves two key rows per block instead of one. Each
+  quantum-safe era costs each end about four more ML-KEM operations than the ephemeral
+  exchange alone.
 - **Goodput.** The key rows are reserved in every block, so throughput is below the
   wire rate by `key_rows / k` for good. At the default rates (PROTOCOL.md 5.5):
 
@@ -697,13 +663,10 @@ identities and nothing travels under `K0`.
    `stall_eras` eras without a key, checked on every received datagram (whatever becomes
    of it) and when idle, so neither silence nor a stream of rejected packets (a rolled-back
    counter file, junk at line rate) hides it.
-3. **Active quantum attacker with the whole PSK.** A quantum computer recovers every
-   X25519 value, including the static secret from the identity public keys, so with
-   both PSK shares the attacker has `K0`, can rewrite the key rows, substitute an `EK`
-   and read later eras, or pose as either end. The split PSK is the defence: one leaked
-   share is not enough. Covering a total PSK loss would need static ML-KEM identities in
-   every era secret (about 1,100 bytes more per key object per era), judged too costly
-   (PROTOCOL.md 5.6 and 8).
+3. **Classical mode has no pair secret.** In classical mode an attacker with the whole
+   PSK and a quantum computer recovers the X25519 static secret and so `K0`. Quantum-safe
+   mode closes this with the pair secret and the ML-KEM identities; both PSK shares and
+   one end's key file are then needed (PROTOCOL.md 5.6 and 8).
 4. **Targeted loss of key rows while the receiver lacks the era key.** A receiver that
    holds the era key repairs lost key rows by FEC; one that does not cannot (repairs are
    under that key) and depends on the carousel's repeats. An on-path attacker who drops

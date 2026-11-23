@@ -281,15 +281,14 @@ def channel_config(direction, pps, size):
     """A forward ('fwd': external -> enclave) or backward ('bwd') configuration at the given
     packet rate and size.  The era keeps its preset DURATION, so changing the packet rate does
     not change how often keys change -- except that an era must hold two full carousel passes
-    in either mode (PROTOCOL.md 3.1), which puts a floor under era_blocks on slow channels."""
+    in either mode (PROTOCOL.md 3.1), which puts a floor under era_blocks on slow channels.
+    The rule is secure_link.era_blocks_at_rate, the same as the C peer's."""
     preset = L.forward_config if direction == "fwd" else L.backward_config
     base = preset()
     interval = 1.0 / pps if pps else base.interval
     size = size or base.packet_size
     cfg = preset(packet_size=size, interval=interval)
-    era = max(2, round(base.era_blocks * base.interval / interval))
-    floor = max(-(-2 * L.Peer.carousel_fragments(cfg, mode) // cfg.key_rows(mode)) for mode in L.MODES)
-    cfg.era_blocks = max(era, floor)
+    cfg.era_blocks = L.era_blocks_at_rate(base, cfg)      # also when only the size changed: the floor
     cfg.validate()
     return cfg
 

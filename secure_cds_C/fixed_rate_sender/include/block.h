@@ -88,6 +88,7 @@ typedef struct {
     uint64_t block_id;
     bool     used;                                /* this slot holds a block                  */
     uint32_t present;                             /* bit i: symbol i has arrived              */
+    uint32_t k0_rows;                             /* bit i: a data row or repair that opened under K0, not an era key */
     unsigned count;
     uint8_t  symbols[M_MAX][PAYLOAD_BYTES_MAX];
 } rx_slot_t;
@@ -95,6 +96,8 @@ typedef struct {
 typedef struct {
     rx_slot_t slots[WINDOW_BLOCKS];               /* block b is in slots[b % WINDOW_BLOCKS]   */
     uint8_t   delivered[K_MAX][PAYLOAD_BYTES_MAX];/* the last delivered block's sources, for the caller to read */
+    uint32_t  delivered_k0_rows;                  /* the last delivered block's k0_rows: 0 means every data row and
+                                                     repair of it opened under an era key (PROTOCOL.md 4.2) */
     uint64_t  first_block;                        /* where this run was joined                */
     uint64_t  next_block;                         /* the block to deliver next                */
     uint64_t  high_block;                         /* the highest block seen                   */
@@ -128,7 +131,23 @@ rx_insert_t rx_window_insert(rx_window_t *window, const channel_t *channel, uint
                              const uint8_t *symbol, uint64_t *lost_blocks);
 
 /**
- * One step of in-order delivery.  Call until RX_NOTHING.
+ * Records that the symbol just inserted at (block_id, index) was opened under
+ * K0 rather than an era key.  The receiver calls this for a data row or
+ * repair it could open only under K0; key rows are under K0 by design and
+ * are not marked.  A block delivered with any such symbol carries no
+ * application data (PROTOCOL.md 4.2): the sender puts none under K0, so
+ * whatever is there is a decoy or a forgery by a holder of K0.
+ *
+ * @param window    the window
+ * @param block_id  the block
+ * @param index     the symbol's index, counter % m
+ */
+void rx_window_mark_k0(rx_window_t *window, uint64_t block_id, unsigned index);
+
+/**
+ * One step of in-order delivery.  Call until RX_NOTHING.  After RX_DELIVERED
+ * or RX_RECOVERED, window->delivered_k0_rows says which of the block's
+ * symbols opened under K0 (0: none, the block is under an era key).
  *
  * @param window   the window
  * @param channel  the channel's sizes
@@ -136,8 +155,8 @@ rx_insert_t rx_window_insert(rx_window_t *window, const channel_t *channel, uint
  * @param out      on RX_DELIVERED or RX_RECOVERED, receives k pointers to the sources
  *                 (valid until the next call)
  * @return RX_DELIVERED (all sources arrived), RX_RECOVERED (some were rebuilt),
- *         RX_LOST (given up on), RX_PREJOIN (the join block was incomplete: not a loss),
- *         or RX_NOTHING
+ *         RX_LOST (given up on), RX_PREJOIN (the join block, or one before it, was
+ *         incomplete: not a loss), or RX_NOTHING
  */
 rx_drain_t rx_window_next(rx_window_t *window, const channel_t *channel, const rs_t *rs,
                           const uint8_t *out[K_MAX]);

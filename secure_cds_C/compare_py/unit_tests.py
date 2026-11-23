@@ -529,30 +529,84 @@ class TestProtocolConfig(SeededTest):
         self.assertEqual(L.backward_config(era_blocks=7).era_blocks, 7)
         self.assertIn("Mbit/s", f.describe("x"))
         self.assertEqual(f.trial_interval, f.m)
+
+    def test_eras_at_other_rates(self):
+        """A rate given without era_blocks keeps the preset's era length in seconds, rounded half
+        up, and at least two carousel passes in the more demanding mode (PROTOCOL.md 3.1).  The
+        same values as the C's test_eras_at_other_rates, so both ends agree on every era."""
+        fwd = {2000: 90, 1000: 45, 4000: 180, 8000: 360, 16000: 720, 3333: 150,
+               500: 23,                    # 22.5: half up, not Python's round-to-even
+               100: 18}                    # 4.5, raised to two quantum-safe passes
+        bwd = {500: 40, 1000: 80, 449: 36, 250: 36}
+        for pps, blocks in fwd.items():
+            self.assertEqual(L.forward_config(interval=1.0 / pps).era_blocks, blocks, pps)
+        for pps, blocks in bwd.items():
+            self.assertEqual(L.backward_config(interval=1.0 / pps).era_blocks, blocks, pps)
+        self.assertEqual(L.forward_config(interval=1.0 / 8000, era_blocks=7).era_blocks, 7)   # explicit wins
+        for pps in (1000, 5000, 8000, 20000):
+            c = L.forward_config(interval=1.0 / pps)
+            self.assertLessEqual(abs(c.era_blocks * c.m * c.interval - 0.99), c.m * c.interval)
+        # network_tests builds its channels with the same rule
+        import network_tests as N
+        self.assertEqual(N.channel_config("fwd", 8000, None).era_blocks, 360)
+        self.assertEqual(N.channel_config("bwd", 250, None).era_blocks, 36)
         self.assertEqual(L.ProtocolConfig(trial_interval_packets=5).trial_interval, 5)
 
     def test_carousel_cycle_lengths_match_the_specification(self):
         """Fragments per carousel cycle (EK(g), CT(g), CT(g+1)) per PROTOCOL.md 3.3: forward
-        3 classical / 6 quantum-safe; backward 3 classical / 19 quantum-safe."""
+        3 classical / 9 quantum-safe; backward 3 classical / 36 quantum-safe."""
         f, b = L.forward_config(), L.backward_config()
         self.assertEqual(L.Peer.carousel_fragments(f, "classical"), 3)
-        self.assertEqual(L.Peer.carousel_fragments(f, "pq"), 6)
+        self.assertEqual(L.Peer.carousel_fragments(f, "pq"), 9)
         self.assertEqual(L.Peer.carousel_fragments(b, "classical"), 3)
-        self.assertEqual(L.Peer.carousel_fragments(b, "pq"), 19)
+        self.assertEqual(L.Peer.carousel_fragments(b, "pq"), 36)
 
     def test_peer_refuses_an_era_too_short_for_two_carousel_passes(self):
         """Peer() raises unless era_blocks * key_rows >= 2 * cycle for both of its configs: the
-        backward preset in pq mode needs era_blocks >= 19 (cycle 19, 2 key rows)."""
+        backward preset in pq mode needs era_blocks >= 36 (cycle 36, 2 key rows)."""
         self.need_kem()
-        sk, pk = L.Exchange.generate_identity()
-        for era, ok in ((6, False), (18, False), (19, True)):
+        sk, pk = L.Exchange.generate_identity("pq")
+        for era, ok in ((6, False), (35, False), (36, True)):
             bwd = L.backward_config(era_blocks=era)
             if ok:
                 L.Peer("enclave", b"k" * 32, bwd, L.forward_config(), lambda b: None, sk, pk, mode="pq").close()
             else:
                 with self.assertRaisesRegex(ValueError, "carousel"):
                     L.Peer("enclave", b"k" * 32, bwd, L.forward_config(), lambda b: None, sk, pk, mode="pq")
+        sk, pk = L.Exchange.generate_identity()
         L.Peer("enclave", b"k" * 32, L.backward_config(era_blocks=6), L.forward_config(), lambda b: None, sk, pk).close()
+
+    def test_pq_mode_requires_ml_kem_identity_keys(self):
+        """A quantum-safe peer refuses X25519-only identity keys, and identity keys without the pair
+        secret (PROTOCOL.md 2): without them, a quantum attacker with the PSK could compute K0 and
+        pose as either end."""
+        self.need_kem()
+        sk, pk = L.Exchange.generate_identity()
+        with self.assertRaisesRegex(ValueError, "ML-KEM"):
+            L.Peer("enclave", b"k" * 32, L.backward_config(), L.forward_config(), lambda b: None, sk, pk, mode="pq")
+        sk, pk = L.Exchange.generate_identity("pq")
+        with self.assertRaisesRegex(ValueError, "pair secret"):
+            L.Peer("enclave", b"k" * 32, L.backward_config(), L.forward_config(), lambda b: None, sk[:2], pk, mode="pq")
+
+    def test_pq_static_secret_needs_the_pair_secret(self):
+        """In quantum-safe mode the static secret the run roots come from is HKDF(x25519 static ||
+        pair, "udp-link/v9 pq static"): what a quantum computer recovers from the two public keys (the
+        X25519 static secret) gives neither it nor K0; the two ends agree; another pair secret gives
+        another root.  Classical mode keeps the X25519 static secret."""
+        self.need_kem()
+        enclave, external, psk = L.make_link("pq")
+        x_static = L.x25519(L._x_part(enclave._static_sk), L._x_part(enclave._peer_static_pk))
+        self.assertEqual(enclave.static_ss, external.static_ss)
+        self.assertEqual(enclave.static_ss, ref_hkdf_sha256(x_static + enclave._static_sk[2], b"",
+                                                            b"udp-link/v9 pq static", 32))
+        self.assertNotEqual(enclave.static_ss, x_static)
+        quantum_root = L.derive_root(psk, external.run_id, x_static)          # PSK + every X25519 secret
+        self.assertNotEqual(L.packet_key(quantum_root, L.ZERO32), external.K0)
+        self.assertNotEqual(L.pq_static_secret(x_static, self.rand_bytes(32)), enclave.static_ss)
+        enclave.close(); external.close()
+        classical_e, classical_x, _ = L.make_link("classical")
+        self.assertEqual(classical_e.static_ss, L.x25519(classical_e._static_sk, classical_e._peer_static_pk))
+        classical_e.close(); classical_x.close()
 
 
 # ===========================================================================
@@ -570,26 +624,31 @@ class TestExchange(SeededTest):
             with self.subTest(mode=mode):
                 yield mode, L.Exchange(mode)
 
-    def ids(self):
+    def ids(self, mode):
         """The identities of one channel's two ends: (sender sk, sender pk, receiver sk, receiver pk)."""
-        s_sk, s_pk = L.Exchange.generate_identity()
-        r_sk, r_pk = L.Exchange.generate_identity()
+        s_sk, s_pk = L.Exchange.generate_identity(mode)
+        r_sk, r_pk = L.Exchange.generate_identity(mode)
         return s_sk, s_pk, r_sk, r_pk
 
     def test_sizes_and_identities(self):
-        """EK/CT are 32/32 bytes classical and 1216/1120 quantum-safe (X25519 || ML-KEM-768);
-        identities are 32-byte X25519 keys in both modes; an unknown mode is refused."""
+        """EK/CT are 32/32 bytes classical and 2304/2208 quantum-safe (X25519 || ML-KEM-768 ek ||
+        ML-KEM ciphertext to the sender's static key; X25519 || two ML-KEM ciphertexts); identities
+        are 32-byte X25519 keys classically, and X25519 plus static ML-KEM keys quantum-safe; an
+        unknown mode is refused."""
         for mode, X in self.modes():
-            s_sk, s_pk, r_sk, r_pk = self.ids()
-            ek, dk = X.keygen()
+            s_sk, s_pk, r_sk, r_pk = self.ids(mode)
+            ek, dk = X.keygen(s_pk)
             ct, ss = X.encaps(ek, s_sk, r_pk)
-            want = (32, 32) if mode == "classical" else (32 + 1184, 32 + 1088)
+            want = (32, 32) if mode == "classical" else (32 + 1184 + 1088, 32 + 2 * 1088)
             self.assertEqual((len(ek), len(ct)), want)
             self.assertEqual((X.EK, X.CT), want)
             self.assertEqual(len(ss), 32)
-            self.assertEqual(len(dk), 1 if mode == "classical" else 2)
-            sk, pk = L.Exchange.generate_identity()
-            self.assertEqual((len(sk), len(pk)), (32, 32))
+            self.assertEqual(len(dk), 1 if mode == "classical" else 3)
+            sk, pk = L.Exchange.generate_identity(mode)
+            if mode == "classical":
+                self.assertEqual((len(sk), len(pk)), (32, 32))
+            else:
+                self.assertEqual((len(sk[0]), len(sk[1]), len(pk[0]), len(pk[1])), (32, 2400, 32, 1184))
         with self.assertRaises(ValueError):
             L.Exchange("rsa")
         self.assertEqual(L.MODES, ("classical", "pq"))
@@ -599,15 +658,15 @@ class TestExchange(SeededTest):
         """decaps(dk, CT) returns the encapsulated secret; two encapsulations to the same EK give
         different CTs and secrets; a CT decapsulated with another key gives a different secret."""
         for mode, X in self.modes():
-            s_sk, s_pk, r_sk, r_pk = self.ids()
-            ek, dk = X.keygen()
+            s_sk, s_pk, r_sk, r_pk = self.ids(mode)
+            ek, dk = X.keygen(s_pk)
             ct1, ss1 = X.encaps(ek, s_sk, r_pk)
             ct2, ss2 = X.encaps(ek, s_sk, r_pk)
             self.assertEqual(X.decaps(dk, ct1, r_sk, s_pk), ss1)
             self.assertEqual(X.decaps(dk, ct2, r_sk, s_pk), ss2)
             self.assertNotEqual(ct1, ct2)
             self.assertNotEqual(ss1, ss2)
-            _, dk_other = X.keygen()
+            _, dk_other = X.keygen(s_pk)
             self.assertNotEqual(X.decaps(dk_other, ct1, r_sk, s_pk), ss1)
 
     def test_era_secret_binds_both_identities(self):
@@ -617,9 +676,9 @@ class TestExchange(SeededTest):
         receiver's identity secret.  Each end's identity secret and the peer's public key are
         thus both needed; the wrong peer public key gives a different secret."""
         for mode, X in self.modes():
-            s_sk, s_pk, r_sk, r_pk = self.ids()
-            m_sk, m_pk = L.Exchange.generate_identity()               # Mallory
-            ek, dk = X.keygen()
+            s_sk, s_pk, r_sk, r_pk = self.ids(mode)
+            m_sk, m_pk = L.Exchange.generate_identity(mode)           # Mallory
+            ek, dk = X.keygen(s_pk)
             ct, ss_forged = X.encaps(ek, m_sk, r_pk)                    # a CT "from the sender" without its key
             self.assertNotEqual(X.decaps(dk, ct, r_sk, s_pk), ss_forged)
             ct, ss_real = X.encaps(ek, s_sk, r_pk)                      # the sender encapsulates to Mallory's EK
@@ -627,11 +686,30 @@ class TestExchange(SeededTest):
             self.assertEqual(X.decaps(dk, ct, r_sk, s_pk), ss_real)
             self.assertNotEqual(X.decaps(dk, ct, r_sk, m_pk), ss_real)  # the wrong sender identity
 
+    def test_quantum_attacker_needs_an_identity_key(self):
+        """PROTOCOL.md 5.6: an attacker who holds every X25519 secret (a quantum computer recovers
+        both identities' from their public keys) but neither end's static ML-KEM key can neither forge a
+        CT the receiver derives the same secret from, nor learn what the sender encapsulates to an EK it
+        substituted.  In classical mode the same attacker succeeds at both, so the test is meaningful;
+        with the receiver's ML-KEM key the substitution succeeds too, so the attempt was otherwise right."""
+        for mode, X in self.modes():
+            s_sk, s_pk, r_sk, r_pk = self.ids(mode)
+            m_sk, _ = L.Exchange.generate_identity(mode)
+            pq = mode == "pq"
+            mix = (lambda real, mallory: (real[0], mallory[1])) if pq else (lambda real, mallory: real)
+            ek, dk = X.keygen(s_pk)
+            ct, ss_forged = X.encaps(ek, mix(s_sk, m_sk), r_pk)       # posing as the sender
+            self.assertEqual(X.decaps(dk, ct, r_sk, s_pk) == ss_forged, not pq)
+            ek_m, dk_m = X.keygen(s_pk)                                # posing as the receiver: its own EK
+            ct, ss_real = X.encaps(ek_m, s_sk, r_pk)
+            self.assertEqual(X.decaps(dk_m, ct, mix(r_sk, m_sk), s_pk) == ss_real, not pq)
+            self.assertEqual(X.decaps(dk_m, ct, r_sk, s_pk), ss_real)
+
     def test_malformed_lengths_give_none(self):
         """An EK or CT of the wrong length is refused with None, not an exception."""
         for mode, X in self.modes():
-            s_sk, s_pk, r_sk, r_pk = self.ids()
-            ek, dk = X.keygen()
+            s_sk, s_pk, r_sk, r_pk = self.ids(mode)
+            ek, dk = X.keygen(s_pk)
             ct, _ = X.encaps(ek, s_sk, r_pk)
             for n in (0, 31, 33, X.EK - 1, X.EK + 1):
                 self.assertIsNone(X.encaps(self.rand_bytes(n), s_sk, r_pk), f"EK of {n} bytes")
@@ -647,29 +725,37 @@ class TestExchange(SeededTest):
             if mode == "pq":
                 self.need_kem()
             X = L.Exchange(mode)
-            s_sk, s_pk, r_sk, r_pk = self.ids()
-            ek, dk = X.keygen()
+            s_sk, s_pk, r_sk, r_pk = self.ids(mode)
+            ek, dk = X.keygen(s_pk)
+            low = (lambda key: (bytes(32), key[1])) if mode == "pq" else (lambda key: bytes(32))
             self.assertIsNone(X.encaps(bytes(32) + ek[32:], s_sk, r_pk), mode)
-            self.assertIsNone(X.encaps(ek, s_sk, bytes(32)), f"{mode}: low-order receiver identity")
+            self.assertIsNone(X.encaps(ek, s_sk, low(r_pk)), f"{mode}: low-order receiver identity")
             ct, _ = X.encaps(ek, s_sk, r_pk)
             self.assertIsNone(X.decaps(dk, bytes(32) + ct[32:], r_sk, s_pk), mode)
-            self.assertIsNone(X.decaps(dk, ct, r_sk, bytes(32)), f"{mode}: low-order sender identity")
+            self.assertIsNone(X.decaps(dk, ct, r_sk, low(s_pk)), f"{mode}: low-order sender identity")
 
     def test_secret_is_the_era_secret_of_its_terms(self):
-        """ss == era_secret(ee, es, se[, kem_ss]) with ee = X25519(dk, CT), es = X25519(receiver
-        identity, CT), se = X25519(dk, sender identity).  Quantum-safe: dropping the lattice part
-        (as a quantum adversary who solved every X25519 would) does NOT reproduce it."""
+        """ss == era_secret(ee, es, se[, kem_ee, kem_es, kem_se]) with ee = X25519(dk, CT), es =
+        X25519(receiver identity, CT), se = X25519(dk, sender identity), and in quantum-safe mode the
+        three ML-KEM secrets: from the ephemeral ciphertext, from the one to the receiver's static key,
+        and the one the receiver encapsulated to the sender's static key.  Quantum-safe: dropping the
+        lattice part (as a quantum adversary who solved every X25519 would) does NOT reproduce it."""
         for mode, X in self.modes():
-            s_sk, s_pk, r_sk, r_pk = self.ids()
-            ek, dk = X.keygen()
+            s_sk, s_pk, r_sk, r_pk = self.ids(mode)
+            ek, dk = X.keygen(s_pk)
             ct, ss = X.encaps(ek, s_sk, r_pk)
-            ee, es, se = L.x25519(dk[0], ct[:32]), L.x25519(r_sk, ct[:32]), L.x25519(dk[0], s_pk)
+            rx, sx = L._x_part(r_sk), L._x_part(s_pk)
+            ee, es, se = L.x25519(dk[0], ct[:32]), L.x25519(rx, ct[:32]), L.x25519(dk[0], sx)
             if mode == "classical":
                 self.assertEqual(ss, L.era_secret(ee, es, se))
             else:
                 self.assertNotEqual(ss, L.era_secret(ee, es, se))
                 self.assertNotEqual(ss, ee)
-                self.assertEqual(ss, L.era_secret(ee, es, se, L.kem().decaps(dk[1], ct[32:])))
+                kem_ee = L.kem().decaps(dk[1], ct[32:32 + 1088])
+                kem_es = L.kem().decaps(r_sk[1], ct[32 + 1088:])
+                kem_se = L.kem().decaps(s_sk[1], ek[32 + 1184:])          # what the sender recovers
+                self.assertEqual(kem_se, dk[2])
+                self.assertEqual(ss, L.era_secret(ee, es, se, kem_ee, kem_es, kem_se))
 
 
 # ===========================================================================
@@ -679,12 +765,12 @@ def offline_link(mode, seed, bwd_overrides=None, **fwd_overrides):
     """Two peers wired over loopback, driven WITHOUT threads by calling _next_packet() /
     process() directly.  The plausibility filter and the wall-clock loss timeout are both
     disabled, because offline runs produce packets faster than real time (tests that target
-    those features set their own values).  Eras are short: forward 12 blocks (264 packets),
-    backward 10 blocks of 512-byte packets (120 packets); both hold two carousel passes in
-    either mode (pq forward cycle 6 with 1 key row; pq backward at 512 B cycle 9 with 2 rows)."""
-    fwd_kw = dict(era_blocks=12, loss_timeout_blocks=1e9)
+    those features set their own values).  Eras are short: forward 18 blocks (396 packets),
+    backward 16 blocks of 512-byte packets (192 packets); both hold two carousel passes in
+    either mode (pq forward cycle 9 with 1 key row; pq backward at 512 B cycle 16 with 2 rows)."""
+    fwd_kw = dict(era_blocks=18, loss_timeout_blocks=1e9)
     fwd_kw.update(fwd_overrides)
-    bwd_kw = dict(packet_size=512, era_blocks=10, loss_timeout_blocks=1e9)
+    bwd_kw = dict(packet_size=512, era_blocks=16, loss_timeout_blocks=1e9)
     bwd_kw.update(bwd_overrides or {})
     fwd, bwd = L.forward_config(**fwd_kw), L.backward_config(**bwd_kw)
     got_e, got_x = bytearray(), bytearray()
@@ -698,11 +784,11 @@ def file_link(test, mode="classical", start=1, **fwd_overrides):
     instead of the wall clock."""
     d = tempfile.TemporaryDirectory()
     test.addCleanup(d.cleanup)
-    fwd = L.forward_config(era_blocks=12, loss_timeout_blocks=1e9, **fwd_overrides)
-    bwd = L.backward_config(packet_size=512, era_blocks=10, loss_timeout_blocks=1e9)
-    psk = test.rand_bytes(32)
-    e_sk, e_pk = L.Exchange.generate_identity()
-    x_sk, x_pk = L.Exchange.generate_identity()
+    fwd = L.forward_config(era_blocks=18, loss_timeout_blocks=1e9, **fwd_overrides)
+    bwd = L.backward_config(packet_size=512, era_blocks=16, loss_timeout_blocks=1e9)
+    psk, pair = test.rand_bytes(32), test.rand_bytes(32)
+    e_sk, e_pk = L.Exchange.generate_identity(mode, pair)
+    x_sk, x_pk = L.Exchange.generate_identity(mode, pair)
     got_e, got_x = bytearray(), bytearray()
     files = {n: os.path.join(d.name, n) for n in ("enclave", "external")}
     for f in files.values():
@@ -1023,11 +1109,20 @@ class TestEraSchedule(SeededTest):
                 cfg, X = external.scfg, external.exchange
                 self.assertTrue(pump_until(enclave, external, lambda: enclave.rx["max_used_gen"] >= 0, 600))
                 E = era_packets(cfg)
-                while external._counter % E:                   # go to the next era boundary
-                    enclave.process(external._next_packet())
-                pkts = [external._next_packet() for _ in range(E)]
-                for p in pkts:
+                tick = [0]
+
+                def forward_one():
+                    """One forward packet, and one backward packet every fourth, so the external keeps
+                    hearing the enclave's EK repeated (else it drops the key as stale, 4.1 step 3)."""
+                    p = external._next_packet()
                     enclave.process(p)
+                    tick[0] += 1
+                    if tick[0] % 4 == 0:
+                        external.process(enclave._next_packet())
+                    return p
+                while external._counter % E:                   # go to the next era boundary
+                    forward_one()
+                pkts = [forward_one() for _ in range(E)]
                 g = external._era
                 self.assertIsNotNone(external._ct_cur); self.assertIsNotNone(external._ct_next)
                 self.assertEqual((external._ct_cur[0], external._ct_next[0]), (g, g + 1))
@@ -1117,7 +1212,8 @@ class TestPeerReceiving(SeededTest):
                 enclave, external, got_e, got_x, _ = offline_link(mode, SEED)
                 msg_f, msg_b = self.rand_bytes(40_000), self.rand_bytes(6_000)
                 external.feed(msg_f); enclave.feed(msg_b)
-                pump(enclave, external, 400)
+                # Data waits under K0 until each direction is keyed (two of its eras), then flows.
+                pump_until(enclave, external, lambda: len(got_e) >= len(msg_f) and len(got_x) >= len(msg_b), 2000)
                 enclave.flush(); external.flush()
                 self.assertEqual(bytes(got_e), msg_f)
                 self.assertEqual(bytes(got_x), msg_b)
@@ -1157,6 +1253,39 @@ class TestPeerReceiving(SeededTest):
         self.assertTrue(all(len(doomed[b]) == r for b in data_blocks), "message blocks lost the full budget")
         self.assertEqual(enclave.rx["lost_blocks"], 0)
         self.assertEqual(bytes(got_e), msg)
+
+    def test_block_forged_under_k0_delivers_nothing_even_if_the_era_key_arrives_first(self):
+        """The per-symbol rule of PROTOCOL.md 4.2: a holder of K0 forges a whole block of data rows
+        under K0 for an era whose key the receiver does not hold yet, then the era key arrives (the
+        genuine CT gets through) before the block is delivered.  Nothing is delivered: each row was
+        marked as opened under K0 when it was placed, whatever key is held at delivery time."""
+        enclave, external, got_e, _, _ = keyed_link("classical", SEED)
+        cfg, m, k = external.scfg, external.scfg.m, external.scfg.k
+        # The next era's block: the receiver holds no key for it yet (its CT is still in the carousel).
+        era_next = external._era + 1
+        block = era_next * cfg.era_blocks + 1
+        self.assertNotIn(era_next, enclave._rx_keys)
+        # A thief with K0 (the PSK and an identity key) forges every row of that block under K0.
+        payload = bytes(cfg.payload - 3 - 7) + b"stolen!"
+        syms = [L.make_symbol(payload, L.T_APP, cfg.payload) for _ in range(k)]
+        hdrs = [L.HDR.pack(L.VERSION, external.run_id, block * m + i) for i in range(k)]
+        forged = [h + ChaCha20Poly1305(external.K0).encrypt(L._nonce(block * m + i), s, h)
+                  for i, (h, s) in enumerate(zip(hdrs, syms))]
+        for p in forged[1:]:                       # every row but the key row: all k - 1 data rows
+            enclave.process(p)
+        # The block is in the window, incomplete (k - 1 of k rows); the receiver has no era key.
+        self.assertIn(block, enclave._sess.blocks)
+        self.assertNotIn(era_next, enclave._rx_keys)
+        # Now the genuine traffic carries the era key: pump until the receiver holds K for era_next.
+        ok = pump_until(enclave, external, lambda: era_next in enclave._rx_keys, 2000)
+        self.assertTrue(ok, "the receiver never got the next era's key")
+        # Complete the forged block with its key row (also under K0, as key rows are), then let the
+        # genuine stream advance the window past it, so that it is delivered.
+        enclave.process(forged[0])
+        ok = pump_until(enclave, external, lambda: enclave._sess.next_block > block, 2000)
+        self.assertTrue(ok, "the window never passed the forged block")
+        self.assertNotIn(b"stolen!", bytes(got_e), "forged data under K0 was delivered")
+        self.assertGreaterEqual(enclave.rx["k0_data_dropped"], k - 1)
 
     def test_random_garbage_and_wrong_size_are_rejected_without_state_change(self):
         """Random packets of the right size and of wrong sizes are all refused; the accepted

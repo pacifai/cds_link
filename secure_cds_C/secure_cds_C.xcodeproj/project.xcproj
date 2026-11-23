@@ -11,6 +11,7 @@
     ],
   },
   "files": [
+    { "kind": "folder", "path": "formal", "target-membership": [ "receiver", "sender" ] },
     { "kind": "folder", "path": "compare_py", "target-membership": [ "receiver", "sender" ] },
     {
       "path": "Makefile",

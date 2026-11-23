@@ -193,17 +193,20 @@ typedef struct {
     uint8_t  key_rows_classical; /* rows of every block that carry key frames, classical    */
     uint8_t  key_rows_pq;        /* the same, quantum-safe                                  */
     uint16_t era_blocks;         /* blocks per era: keys change this often                  */
+    uint16_t interval_us;        /* the packet interval the eras are sized for (the Python's
+                                    `interval`): the receiver's clock for a silent peer, unless
+                                    --peer-pps says otherwise                               */
 } channel_t;
 
 static const channel_t CHANNEL_FORWARD = {
     FWD_PACKET_BYTES, FWD_PACKET_BYTES - OVERHEAD_BYTES, FWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES,
     FWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - 11,
-    FWD_K, FWD_R, FWD_M, 1, 1, 90
+    FWD_K, FWD_R, FWD_M, 1, 1, 90, 500
 };
 static const channel_t CHANNEL_BACKWARD = {
     BWD_PACKET_BYTES, BWD_PACKET_BYTES - OVERHEAD_BYTES, BWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES,
     BWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - 11,
-    BWD_K, BWD_R, BWD_M, 1, 2, 40
+    BWD_K, BWD_R, BWD_M, 1, 2, 40, 2000
 };
 
 _Static_assert(PACKET_BYTES_MAX_CHANNEL <= PACKET_BYTES_MAX, "the largest packet must fit one Ethernet frame");
@@ -312,9 +315,12 @@ enum {
 
     /*
      * RECEIVE_POLL_US   How long one recv() waits before the receive loop
-     *   checks for a stop request and takes era keys from the engine.
-     *   Range:   1000 upwards.  Only latency to a stop request and to a key
-     *   that arrived while the link was quiet depend on it.
+     *   checks for a stop request and takes era keys from the engine.  It is
+     *   also the receiver's only clock: a peer that has gone silent is noticed
+     *   by counting these timeouts (the silence alarm, PROTOCOL.md 5.6).
+     *   Range:   1000 upwards, and well below one era of either channel.
+     *   Only latency to a stop request and to a key that arrived while the
+     *   link was quiet, and the resolution of the silence alarm, depend on it.
      */
     RECEIVE_POLL_US = 50 * 1000,
 
@@ -358,24 +364,28 @@ enum {
     KF_HEADER_BYTES = 11,              /* kind, num, idx, total                              */
     KF_TOTAL_MAX    = 64,              /* fragments per object the format allows             */
 
-    /* Object sizes (exchange.h): EK = X25519 public key [|| ML-KEM ek]; CT = fresh X25519 public key [|| ML-KEM ct]. */
+    /*
+     * Object sizes (exchange.h).  EK = X25519 public key [|| ML-KEM ek || ML-KEM ciphertext to the
+     * sender's static key]; CT = fresh X25519 public key [|| ML-KEM ciphertext to the EK || ML-KEM
+     * ciphertext to the receiver's static key].  The bracketed parts are quantum-safe mode only.
+     */
     EK_CLASSICAL_BYTES = 32,
-    EK_PQ_BYTES        = 32 + 1184,    /* 1216 */
+    EK_PQ_BYTES        = 32 + 1184 + 1088,   /* 2304 */
     CT_CLASSICAL_BYTES = 32,
-    CT_PQ_BYTES        = 32 + 1088,    /* 1120 */
-    CT_OBJ_PQ_BYTES    = 8 + CT_PQ_BYTES,   /* 1128: the key number, then the ciphertext */
-    KEY_OBJ_MAX_BYTES  = EK_PQ_BYTES,  /* the largest key object                            */
+    CT_PQ_BYTES        = 32 + 1088 + 1088,   /* 2208 */
+    CT_OBJ_PQ_BYTES    = 8 + CT_PQ_BYTES,    /* 2216: the key number, then the ciphertext */
+    KEY_OBJ_MAX_BYTES  = EK_PQ_BYTES,        /* the largest key object                     */
 
     /*
      * Carousel and reassembly bounds, from the largest objects on the smallest
-     * channel (frag_per_symbol 194): EK 7 fragments, CT 6, so one cycle is
-     * 7 + 6 + 6 = 19 fragments; on the forward channel (962) it is 2 + 2 + 2.
+     * channel (frag_per_symbol 194): EK 12 fragments, CT 12, so one cycle is
+     * 12 + 12 + 12 = 36 fragments; on the forward channel (962) it is 3 + 3 + 3.
      */
-    CAROUSEL_FRAGS_MAX = 19,
+    CAROUSEL_FRAGS_MAX = 36,
     FRAG_BODY_BYTES_MAX = KF_HEADER_BYTES + (FWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - KF_HEADER_BYTES),   /* 973 */
     REASM_SLOTS     = 6,               /* (kind, num) objects being reassembled: 3 live, room for a change of era */
-    REASM_PARTS_MAX = 8,               /* fragments per object: the largest genuine is 7      */
-    REASM_BYTES     = 2048,            /* bytes per reassembly slot: >= 7 * 194 and 2 * 962    */
+    REASM_PARTS_MAX = 16,              /* fragments per object: the largest genuine is 12 (at most 16: a bitmask) */
+    REASM_BYTES     = 3072,            /* bytes per reassembly slot: >= 12 * 194 and 3 * 962   */
 
     /*
      * Schedule constants (PROTOCOL.md 4.1, 4.3, 5.1, 5.3).
@@ -390,7 +400,11 @@ enum {
 _Static_assert(FWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - KF_HEADER_BYTES == 962
                && BWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - KF_HEADER_BYTES == 194,
                "frag_per_symbol must match the Python (962 forward, 194 backward)");
-_Static_assert(7 * 194 <= REASM_BYTES && 2 * 962 <= REASM_BYTES && 7 <= REASM_PARTS_MAX,
+_Static_assert(12 * 194 <= REASM_BYTES && 3 * 962 <= REASM_BYTES && 12 <= REASM_PARTS_MAX && REASM_PARTS_MAX <= 16,
                "a reassembly slot must hold the largest genuine object on either channel");
+_Static_assert((EK_PQ_BYTES + 193) / 194 == 12 && (CT_OBJ_PQ_BYTES + 193) / 194 == 12 && CAROUSEL_FRAGS_MAX == 36,
+               "the backward quantum-safe carousel is 12 + 12 + 12 fragments");
 _Static_assert(FRAG_BODY_BYTES_MAX == APP_PER_SYMBOL_MAX, "a key-frame body fills a symbol exactly like data");
+_Static_assert((long)RECEIVE_POLL_US * 10 <= (long)BWD_M * 40 * 2000 && (long)RECEIVE_POLL_US * 10 <= (long)FWD_M * 90 * 500,
+               "the receive poll must be a small fraction of an era, so the silence alarm is timed in eras");
 #endif /* CONSTANTS_H */

@@ -22,15 +22,35 @@ unsigned era_carousel_fragments(const channel_t *channel, link_mode_t mode)
     return frags_for(exchange_ek_bytes(mode), fps) + 2 * frags_for(8 + exchange_ct_bytes(mode), fps);
 }
 
+bool era_channel_at_rate(const channel_t *preset, long pps, channel_t *out)
+{
+    *out = *preset;
+    uint64_t preset_pps = 1000000u / preset->interval_us;
+    uint64_t blocks     = ((uint64_t)preset->era_blocks * (uint64_t)pps + preset_pps / 2) / preset_pps;
+    /* Two carousel passes per era in either mode (3.1): the floor does not depend on the mode in use. */
+    const link_mode_t modes[2] = {MODE_CLASSICAL, MODE_PQ};
+    for (int i = 0; i < 2; i++) {
+        uint64_t rows  = channel_key_rows(preset, modes[i]);
+        uint64_t floor = (2u * era_carousel_fragments(preset, modes[i]) + rows - 1) / rows;
+        if (blocks < floor) {
+            blocks = floor;
+        }
+    }
+    if (blocks > UINT16_MAX) {
+        return false;
+    }
+    out->era_blocks = (uint16_t)blocks;
+    return true;
+}
+
 void engine_init(engine_t *e, link_mode_t mode, const channel_t *send, const run_keys_t *keys,
-                 const uint8_t own_sk[32], const uint8_t peer_pk[32])
+                 const exchange_identity_t *ident)
 {
     secure_zero(e, sizeof *e);
-    e->mode = mode;
-    e->send = send;
-    e->keys = *keys;
-    memcpy(e->own_sk, own_sk, 32);
-    memcpy(e->peer_pk, peer_pk, 32);
+    e->mode  = mode;
+    e->send  = send;
+    e->keys  = *keys;
+    e->ident = *ident;
 }
 
 void engine_retire(engine_t *e, uint64_t era)
@@ -61,7 +81,7 @@ bool engine_prepare(engine_t *e, uint64_t era, const uint8_t keygen_seeds[][32],
     e->era = era;
     unsigned slot = (unsigned)(era % (KEEP_DK + 1));
     secure_zero(&e->dks[slot], sizeof e->dks[slot]);
-    ok = exchange_keygen(e->mode, keygen_seeds, ek, &e->dks[slot].dk);
+    ok = exchange_keygen(e->mode, keygen_seeds, &e->ident, ek, &e->dks[slot].dk);
     if (!ok) {
         return false;
     }
@@ -87,7 +107,7 @@ bool engine_prepare(engine_t *e, uint64_t era, const uint8_t keygen_seeds[][32],
     }
     if (e->peer_ek.valid) {
         uint8_t ct[CT_PQ_BYTES], ss[32];
-        if (exchange_encaps(e->mode, e->peer_ek.ek, e->own_sk, e->peer_pk, encaps_seeds, ct, ss)) {
+        if (exchange_encaps(e->mode, e->peer_ek.ek, &e->ident, encaps_seeds, ct, ss)) {
             kdf_packet_key(e->keys.root, ss, e->next_key);
             store_u64_be(e->ct_next, e->peer_ek.j);
             memcpy(e->ct_next + 8, ct, exchange_ct_bytes(e->mode));
@@ -139,6 +159,11 @@ void engine_on_peer_ek(engine_t *e, const uint8_t run_id[RUN_ID_BYTES], uint64_t
     }
 }
 
+void engine_forget_peer_ek(engine_t *e)
+{
+    secure_zero(&e->peer_ek, sizeof e->peer_ek);
+}
+
 bool engine_on_peer_ct(engine_t *e, const uint8_t *obj, size_t length, const uint8_t peer_root[32], uint8_t key[32])
 {
     if (length != 8 + exchange_ct_bytes(e->mode)) {
@@ -157,7 +182,7 @@ bool engine_on_peer_ct(engine_t *e, const uint8_t *obj, size_t length, const uin
         return false;
     }
     uint8_t ss[32];
-    bool ok = exchange_decaps(e->mode, dk, obj + 8, e->own_sk, e->peer_pk, ss);
+    bool ok = exchange_decaps(e->mode, dk, obj + 8, &e->ident, ss);
     if (ok) {
         kdf_packet_key(peer_root, ss, key);
     } else {

@@ -72,6 +72,12 @@ Two modes differ only in the key exchange:
 | `network_tests.py` | End-to-end tests of a running link, across two hosts or two local processes. |
 | `unit_tests.py` | 83 seeded unit tests of the components. |
 | `link_tests.py` | The threat suite and benchmarks, run in one process. |
+| `sample_out_link_tests.txt` | The output of one `link_tests.py` run, on a 128-core host, for comparison. |
+| `reqs.sh` | Installs the Python packages: `numpy`, `cryptography`, `pqcrypto`, `kyber-py`. |
+| `README.md` | This file. |
+
+This is protocol version 7.  The current protocol, version 9, and its Python reference
+are in [`../../secure_cds_C`](../../secure_cds_C).
 
 ### Installation
 

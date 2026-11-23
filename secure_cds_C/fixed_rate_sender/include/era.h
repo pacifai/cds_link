@@ -44,6 +44,9 @@ typedef SNAPSHOT_BOX(era_snapshot_t) era_box_t;
 typedef struct {
     uint8_t  run_id[RUN_ID_BYTES];                    /* the peer run it arrived under                      */
     uint8_t  peer_root[32];                           /* that run's root, for deriving the era key          */
+    uint64_t run_epoch;                               /* the receiver's count of peer runs adopted when it was
+                                                         completed: a lower epoch than the engine has seen
+                                                         means the object belongs to a run since replaced */
     uint8_t  kind;                                    /* K_EK or K_CT                                       */
     uint64_t num;
     uint16_t length;
@@ -61,8 +64,7 @@ typedef struct {
     link_mode_t      mode;
     const channel_t *send;                            /* the channel this peer sends on                     */
     run_keys_t       keys;                            /* this peer's run                                    */
-    uint8_t          own_sk[32];                      /* this end's identity secret (kdf_era_secret)        */
-    uint8_t          peer_pk[32];                     /* the peer's identity public key                     */
+    exchange_identity_t ident;                        /* this end's identity secrets, the peer's public keys */
     uint64_t         era;                             /* the newest era prepared                            */
     struct {
         bool     used;
@@ -93,11 +95,11 @@ typedef struct {
  * @param mode  classical or pq
  * @param send  the channel this peer sends on
  * @param keys     this peer's run keys (run id, root, K0)
- * @param own_sk   this end's identity secret key
- * @param peer_pk  the peer's identity public key
+ * @param ident    this end's identity secrets and the peer's identity public keys
+ *                 (X25519, and the static ML-KEM keys in pq mode); copied
  */
 void engine_init(engine_t *e, link_mode_t mode, const channel_t *send, const run_keys_t *keys,
-                 const uint8_t own_sk[32], const uint8_t peer_pk[32]);
+                 const exchange_identity_t *ident);
 
 /**
  * Peer._era_start: prepares the snapshot for one era of the sending channel
@@ -131,6 +133,16 @@ bool engine_prepare(engine_t *e, uint64_t era, const uint8_t keygen_seeds[][32],
 void engine_on_peer_ek(engine_t *e, const uint8_t run_id[RUN_ID_BYTES], uint64_t j, const uint8_t *ek, size_t length);
 
 /**
+ * The receiver adopted a new run of the peer: the peer's EK on hand belongs
+ * to its old run, whose decapsulation keys are gone with it, so it is
+ * dropped and the next era stays under K0 until the new run's EK arrives
+ * (the Python's `_adopt` does the same).
+ *
+ * @param e  the engine
+ */
+void engine_forget_peer_ek(engine_t *e);
+
+/**
  * A complete CT object (j(8) || CT) arrived from the peer: if the key j is
  * held, the era key it carries is derived under the peer's run.  Which era
  * the key is for is the frame's `num`, which the caller keeps with the key.
@@ -153,6 +165,20 @@ bool engine_on_peer_ct(engine_t *e, const uint8_t *obj, size_t length, const uin
  * @return fragments per cycle
  */
 unsigned era_carousel_fragments(const channel_t *channel, link_mode_t mode);
+
+/**
+ * A channel preset at another packet rate (PROTOCOL.md 3.1, "Eras at other rates").  Eras keep
+ * the preset's length in seconds: era_blocks = round(preset era_blocks x pps / preset pps), and
+ * at least the blocks two carousel passes need in the more demanding mode, so both modes and
+ * both ends derive the same value.  At the preset rate it is the preset.  Both ends must derive
+ * a channel's eras from the same rate: its sender's --pps, the receiver's --peer-pps.
+ *
+ * @param preset  CHANNEL_FORWARD or CHANNEL_BACKWARD
+ * @param pps     the channel's packets per second, at least 1
+ * @param out     receives the preset with era_blocks for that rate
+ * @return true, or false if the eras would need more blocks than era_blocks can hold
+ */
+bool era_channel_at_rate(const channel_t *preset, long pps, channel_t *out);
 
 /**
  * The transmit thread has entered own era `era`: wipes the decapsulation keys

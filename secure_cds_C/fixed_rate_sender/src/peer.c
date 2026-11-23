@@ -64,12 +64,36 @@ static bool publish_era(peer_t *peer, uint64_t era)
 /* Key objects                                                              */
 /* ------------------------------------------------------------------------ */
 
-/** Turns every key object the receive thread completed into what the engine keeps or the receive thread needs. */
+/**
+ * The receiver adopted a new run of the peer (its adoption count moved past
+ * the epoch the engine's peer EK was heard under): the EK belongs to the old
+ * run, whose decapsulation keys are gone, so the engine forgets it and the
+ * next era stays under K0 until the new run's EK arrives.
+ */
+static void follow_peer_run(peer_t *peer, uint64_t epoch)
+{
+    if (epoch > peer->engine_epoch) {
+        engine_forget_peer_ek(&peer->engine);
+        peer->engine_epoch = epoch;
+    }
+}
+
+/**
+ * Turns every key object the receive thread completed into what the engine
+ * keeps or the receive thread needs.  Objects completed under a run the
+ * receiver has since replaced are dropped; one completed under a newer run
+ * than the engine has seen carries the adoption with it.
+ */
 static void take_objects(peer_t *peer)
 {
     key_object_t obj;
     while (ring_take(&peer->objects, &obj)) {
         peer->stats.objects++;
+        follow_peer_run(peer, obj.run_epoch);
+        if (obj.run_epoch < peer->engine_epoch) {
+            secure_zero(&obj, sizeof obj);              /* from a run the receiver has left behind */
+            continue;
+        }
         if (obj.kind == K_EK) {
             engine_on_peer_ek(&peer->engine, obj.run_id, obj.num, obj.bytes, obj.length);
         } else if (obj.kind == K_CT) {
@@ -107,8 +131,10 @@ static void keep_counter_reserved(peer_t *peer)
         uint64_t to  = peer->reserved_to + reserve;
         int      err = persist_write_u64(peer->config.counter_file, to);
         if (err != 0) {
-            peer->stats.file_errors++;
-            fprintf(stderr, "cannot write %s: %s\n", peer->config.counter_file, strerror(err));
+            if (peer->stats.file_errors++ % 1000 == 0) {    /* retried every step: report once a second */
+                fprintf(stderr, "cannot write %s: %s (the transmit thread sends nothing past the reserve "
+                                "until it can be written)\n", peer->config.counter_file, strerror(err));
+            }
         } else {
             peer->reserved_to = to;
             atomic_store(&peer->sender.counter_limit, to);   /* only now may transmit use these counters */
@@ -134,8 +160,9 @@ static void persist_high_water(peer_t *peer, bool force)
     if (due && (!peer->have_high_persisted || high > peer->high_persisted)) {
         int err = persist_write_u64(peer->config.high_water_file, high);
         if (err != 0) {
-            peer->stats.file_errors++;
-            fprintf(stderr, "cannot write %s: %s\n", peer->config.high_water_file, strerror(err));
+            if (peer->stats.file_errors++ % 1000 == 0) {
+                fprintf(stderr, "cannot write %s: %s\n", peer->config.high_water_file, strerror(err));
+            }
         } else {
             peer->high_persisted      = high;
             peer->high_persisted_era  = era;
@@ -171,6 +198,7 @@ static void prepare_ahead(peer_t *peer)
 void peer_step(peer_t *peer)
 {
     engine_retire(&peer->engine, atomic_load(&peer->sender.tx_era));
+    follow_peer_run(peer, atomic_load(&peer->receiver.adoptions));   /* before preparing: no era to a dead run's EK */
     prepare_ahead(peer);
     take_objects(peer);
     keep_counter_reserved(peer);
@@ -295,8 +323,20 @@ int peer_start(peer_t *peer, const peer_config_t *config)
 {
     memset(peer, 0, sizeof *peer);
     peer->config        = *config;
-    peer->send_channel  = channel_for(config->role, true);
-    peer->recv_channel  = channel_for(config->role, false);
+    /* Eras keep the preset's length in seconds at any rate (PROTOCOL.md 3.1): the channel this end sends
+     * at its own rate, the one it receives at the peer's (--peer-pps, else that channel's preset). */
+    const channel_t *send_preset = channel_for(config->role, true);
+    const channel_t *recv_preset = channel_for(config->role, false);
+    long             recv_pps    = config->peer_packets_per_second > 0 ? config->peer_packets_per_second
+                                                                       : 1000000L / recv_preset->interval_us;
+    if (!era_channel_at_rate(send_preset, config->packets_per_second, &peer->send_at_rate) ||
+        !era_channel_at_rate(recv_preset, recv_pps, &peer->recv_at_rate)) {
+        fprintf(stderr, "a packet rate is too high for the era schedule: an era would need more than %u blocks\n",
+                UINT16_MAX);
+        return -1;
+    }
+    peer->send_channel  = &peer->send_at_rate;
+    peer->recv_channel  = &peer->recv_at_rate;
     peer->send_key_rows = channel_key_rows(peer->send_channel, config->mode);
     peer->recv_key_rows = channel_key_rows(peer->recv_channel, config->mode);
     atomic_init(&peer->stop_requested, false);
@@ -322,11 +362,13 @@ int peer_start(peer_t *peer, const peer_config_t *config)
     /* Keys: the long-term secrets from the key files (or, testing only, a passphrase), a fresh
      * run id, the run's root and K0. */
     if (config->key_file != NULL) {
-        if (!session_load_keys(config->key_file, config->psk_share_file, config->role, &peer->id)) {
+        if (!session_load_keys(config->key_file, config->psk_share_file, config->role, config->mode, &peer->id)) {
             return -1;
         }
-    } else {
-        session_identity((const uint8_t *)config->passphrase, strlen(config->passphrase), config->role, &peer->id);
+    } else if (!session_identity((const uint8_t *)config->passphrase, strlen(config->passphrase), config->role,
+                                 config->mode, &peer->id)) {
+        fprintf(stderr, "cannot derive the ML-KEM identity keys from the passphrase\n");
+        return -1;
     }
     uint8_t run_id[RUN_ID_BYTES];
     int err = platform_random(run_id, sizeof run_id);
@@ -336,7 +378,7 @@ int peer_start(peer_t *peer, const peer_config_t *config)
         return -1;
     }
     run_keys_derive(peer->id.psk, peer->id.static_ss, run_id, &peer->keys);
-    engine_init(&peer->engine, config->mode, peer->send_channel, &peer->keys, peer->id.own_sk, peer->id.peer_pk);
+    engine_init(&peer->engine, config->mode, peer->send_channel, &peer->keys, &peer->id.ex);
 
     if (!choose_first_counter(peer)) {
         peer_stop(peer);
@@ -368,6 +410,9 @@ int peer_start(peer_t *peer, const peer_config_t *config)
     }
     rc.objects_out = &peer->objects;
     rc.keys_in     = &peer->keys_ring;
+    if (config->peer_packets_per_second > 0) {         /* else the channel's preset times the silence alarm */
+        rc.peer_interval_us = (uint32_t)(1000000L / config->peer_packets_per_second);
+    }
     if (receiver_start(&peer->receiver, &rc) != 0) {
         secure_zero(&rc, sizeof rc);
         peer_stop(peer);
@@ -407,6 +452,12 @@ int peer_start(peer_t *peer, const peer_config_t *config)
 
     fprintf(stderr, "%s, %s mode: receiving on port %u, sending to %s:%u\n", role_name(config->role),
             mode_name(config->mode), config->listen_port, config->destination_ip, config->destination_port);
+    fprintf(stderr, "  eras: %u blocks sent (%.2f s at %ld pps), %u blocks received (%.2f s at %ld pps%s)\n",
+            peer->send_channel->era_blocks,
+            (double)peer->send_channel->era_blocks * peer->send_channel->m / (double)config->packets_per_second,
+            config->packets_per_second, peer->recv_channel->era_blocks,
+            (double)peer->recv_channel->era_blocks * peer->recv_channel->m / (double)recv_pps, recv_pps,
+            config->peer_packets_per_second > 0 ? ", --peer-pps" : ", the preset: the peer must send at this rate");
     if (config->counter_file == NULL) {
         fprintf(stderr, "  WARNING: no --counter-file: the counter starts from the clock, so replay protection "
                         "does not survive a restart (testing only)\n");

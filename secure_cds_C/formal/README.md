@@ -1,0 +1,141 @@
+# Formal verification of the link protocol
+
+Machine-checked proofs, in Lean 4, of the properties PROTOCOL.md claims, as far as
+they can be stated without modelling the cryptographic primitives bit by bit.  Core
+Lean only (no Mathlib).  Every theorem is checked by the kernel.  There is no `sorry`
+and no custom axiom, and nothing is checked with `native_decide`.  The theorems use at
+most Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`); the
+parameter tables use none.
+
+```
+cd formal
+~/.elan/bin/lake build                       # Lean 4.36.0, pinned in lean-toolchain; about 10 s
+~/.elan/bin/lake env lean scripts/axioms.lean   # prints the axioms behind each of the 76 main theorems
+```
+
+The modelling found one flaw, in section 4.2 step 5: a holder of `K0` can rewrite
+application data in a block rebuilt by FEC.  It is accepted, since the protocol does
+not defend against a holder of the PSK and an identity secret, and PROTOCOL.md 5.6
+says so.  See [Findings](#findings).
+
+## Layout
+
+```
+formal/
+├── README.md               this file
+├── CdsLink.lean            the library's root: imports every file below
+├── CdsLink/                Params, Position, Counter, Replay, KeySchedule, Carousel,
+│                           Symbolic, Delivery (one row each in the table below)
+├── scripts/
+│   ├── axioms.lean         prints the axioms behind every main theorem
+│   └── k0_keyrow_malleability.py   finding 1, shown with the real Reed-Solomon code
+├── lakefile.toml, lake-manifest.json, lean-toolchain   the Lean build and its pinned version
+└── .gitignore              ignores .lake/, the build output
+```
+
+## What is proved
+
+| File | PROTOCOL.md | Theorems |
+|---|---|---|
+| `Params.lean` | 1, 3.1–3.3, 4.1, 5.1, 5.5 | Every number in the tables, evaluated from the presets in `constants.h`: payload and fragment sizes, the object sizes (`EK` 32 / 2,304, `CT` 32 / 2,208 bytes), fragments per object (1 / 3 forward, 1 / 12 backward), cycle lengths (3 / 9, 3 / 36) and whole passes per era (`repeats_table`: 30 / 10, 13 / 2, the "2.2"), two carousel passes per era for every preset (`two_passes`), the reassembly bounds of `constants.h`, the carousel lengths (33 / 99 ms forward, 72 / 432 ms backward: `carousel_lengths`), the `KEEP_DK` timing inequality for both ends and modes (`keep_dk_margin`).  Eras at other rates (3.1): the rule's values (`eraBlocksAt_values`), two passes at every rate (`two_passes_at`), and the `KEEP_DK` inequality from 400 to 50,000 forward and 250 to 4,000 backward packets a second (`keep_dk_forward_rates`, `keep_dk_backward_rates`), with the slow rates where it fails (`keep_dk_slow_fails`).  Goodput (10.6 / 0.48 / 0.41 Mbit/s), key material per era (72 / 4,520 bytes), the reserve (about 35 min). |
+| `Position.lean` | 1, 5.1 | Counter ↔ (block, index) is a bijection.  Row kinds partition a block.  `choose_first_counter`'s rounding gives a counter `≥ N`, `< N + era`, on an era boundary, whose first packet is a key row (`first_packet_is_key_row`). |
+| `Counter.lean` | 5.1 | A state machine of the sender across runs and crashes (start, send below `counter_limit`, missed ticks, durable writes, publishing the limit, crash).  **No counter is sent twice** (`counters_nodup`).  **Every counter of a later run exceeds every counter of an earlier one** (`runs_ordered`).  With **arbitrary rollbacks** of the file, `(run, counter)` still never repeats, so no `(key, nonce)` repeats if keys of different runs differ (`nonce_unique_with_rollback`). |
+| `Replay.lean` | 4.2, 5.1, 5.3 | A receiver across any number of its own restarts: adoption above the mark, the window, in-order delivery, rejoin, give-up.  **Application data is never delivered twice, whatever the high-water file holds after a restart** (`data_nodup`).  Within one lifetime, no block is delivered twice (`window_nodup`) and **the high-water mark never falls** (`high_mono`).  Adoption only moves to newer runs (`adopt_only_newer`); a counter at or below the mark is never adopted, which is the rollback lock-out (`below_mark_not_adopted`).  **At most one trial per `m` datagrams, plus one, per kind** (`trials_le`), two per `m` for both kinds (`two_kinds_trials_le`), and the first packet of a new run may be tried at once (`first_trial_allowed`).  **A lock-out raises the stall alarm** once every `STALL_ERAS` eras' worth of datagrams for as long as it lasts (`lockout_alarms`). |
+| `KeySchedule.lean` | 2, 4.1, 4.2 | The `dk` table (`era mod 4`, retired by `engine_retire`, prepared at most one era ahead) **holds `dk_j` from own era `j` through `j + KEEP_DK - 1`** (`dk_available`) and never returns another era's key (`dk_sound`).  The era-key table returns only the asked era's key and, after a packet of era `e`, **holds nothing from an era `≤ e - 4`** (`eraKey_retired`).  **The receiver's key choice is exact** except for the `not_ready` case (`key_choice_exact`).  The sender puts **no application data in a key row or under `K0`** (`no_app_under_K0`). |
+| `Carousel.lean` | 3.2, 3.3 | Key-row slots are numbered from the era's first block and slot `s` carries fragment `s mod cycle`.  **Every fragment appears in every pass**, `slots / cycle` times per era (`fragment_repeats`).  **Fragments reassemble across passes**: an object is complete once each fragment got through in some pass (`complete_iff`); a fragment missing from one pass needs only that fragment from the next (`second_pass_fills`); a clean pass completes the object; more passes never hurt. |
+| `Symbolic.lean` | 2, 5.6, 8 | A Dolev–Yao model with X25519 (CDH), ML-KEM (IND-CCA, ephemeral and static), the pair secret, opaque hashes and an optional quantum attacker (discrete logarithms).  Both ends derive the same era secret (`era_secret_agrees`).  **Forward secrecy** against theft of both ends' key files and the whole PSK (`forward_secrecy`).  **The receiver's key file cannot forge an era** (`no_forged_era_from_receiver_keys`), although it gives `K0` (`receiver_keys_give_K0`).  **The sender's key file cannot read a substituted era** (`no_read_from_sender_keys`).  **One PSK share gives nothing** (`one_share_no_psk`); **the PSK without a key file gives no `K0`** (`psk_alone_no_K0`).  Quantum attacker: **harvest-now-decrypt-later fails in quantum-safe mode** (`quantum_passive_pq`); **with the whole PSK and no key file it gets neither `K0` nor an era key** (`quantum_psk_no_K0_pq`), and the pair secret is exactly what it lacks (`quantum_pair_secret_gives_K0_pq`); **with the PSK and one key file it still cannot pose as the other end** (`quantum_receiver_keyfile_no_forge_pq`, `quantum_sender_keyfile_no_read_pq`: the `kem_se` / `kem_es` terms).  Two theorems prove attacks on classical mode: the quantum attacker reads it passively (`quantum_breaks_classical`) and, with the whole PSK, actively (`quantum_active_breaks_classical`), the open item of section 8. |
+| `Delivery.lean` | 2, 4.2, 5.6 | **The current delivery rule is unsound against a holder of `K0`** (`current_rule_unsound`), and a corrected rule is sound for any correct erasure decoder (`fixed_rule_sound`).  The corrected rule still delivers nothing in a `K0` era (`fixed_rule_K0_era`). |
+
+## Assumptions
+
+These are the model's hypotheses.  They are not proved here.
+
+- **Cryptography is ideal.**  AEAD: a symbol that opens under a key was sealed under it.
+  HKDF and SHA-256: opaque and collision-free.  X25519: CDH, plus the low-order-point
+  rejection in `dh_or_fail`.  ML-KEM-768, ephemeral and static: IND-CCA.  These are
+  symbolic results, not computational reductions.
+- **Writes are durable** (`Counter.counters_nodup`).  See finding 3.  The rollback
+  results do not need this.
+- **Genuine packets come from the sender model.**  `Replay` takes the set of genuine
+  `(run, counter)` pairs with runs ordered by counter, which is `Counter.runs_ordered`.
+- **Era keys after a restart are fresh** (`Replay.Step.gainKey`).  An era key obtained
+  after a receiver restart is for an era later than every block delivered before it.
+  The reason: its `dk` is generated after the restart, and the sender encapsulates to
+  a new `EK` only for the era after the one it hears it in.  This step is argued in
+  real time, so it is an assumption here.
+- **Timing becomes arithmetic.**  `keep_dk_margin` checks the inequality of 4.1.  That
+  the inequality makes a `CT` arrive within `KEEP_DK - 1` eras is a real-time argument,
+  so it is not formalized.
+
+## Not covered
+
+- The C code itself: memory safety, the lock-free rings and the snapshot box, and that
+  `rs_decode` is a correct MDS decoder.  The models follow the code's rules
+  line by line (cited in each file), but they are models.
+- The stall alarm's by-era and by-silence checks, and traffic-analysis resistance
+  (fixed size and rate).  These are timing and information-flow properties outside this
+  model.
+- Other traffic on the same physical channel, and the boundary controls PROTOCOL.md 5.6
+  requires against it (single egress path, re-clocking gate, outer tag).  They are
+  deployment requirements, not part of the protocol modelled here.
+- Computational security bounds.
+
+## Findings
+
+Decisions of 2026-11-20: compromise of the PSK together with one identity secret is
+out of scope, and a lock-out is acceptable as long as an alarm reports it.  So no code
+was changed.  PROTOCOL.md was corrected where it disagreed with what is proved.
+
+1. **A holder of `K0` can alter application data in an FEC-rebuilt block.  Accepted;
+   documented in PROTOCOL.md 5.6.**  The delivery rule (4.2 step 5) checks that no
+   *data row or repair* opened under `K0`.  Key rows always open under `K0`, though,
+   and the decoder uses them: `rs_decode` and `RSCode.decode` take the `k`
+   lowest-indexed present symbols.  An on-path attacker holding `K0` drops one data
+   row and replaces a key row.  The block passes the rule, and the rebuilt data shifts
+   by an amount it chooses (`current_rule_unsound`).  It cannot read the data.
+   `scripts/k0_keyrow_malleability.py` shows it with the real code and preset:
+
+   ```
+   ~/.venvs/cds-vectors/bin/python3 -I formal/scripts/k0_keyrow_malleability.py compare_py
+   sender's row 5:   b'row  5: PAY 100 TO ALICE'
+   delivered row 5:  b'row  5: PAY 900 TO MALLO' (type 0 )
+   ```
+
+   If this threat comes into scope later, a receiver-only fix is proved sound
+   (`fixed_rule_sound`).  It delivers a data row only if the row opened under `K_g`, or
+   was rebuilt from `K_g` symbols alone.  The cost is loss tolerance: with a data row
+   lost, a block survives `r - key_rows` lost non-key rows instead of `r`.
+
+2. **Wording of era-key retirement.  Fixed in PROTOCOL.md 4.2 step 6.**  Keys `KEEP_ERAS`
+   *or more* behind are wiped, as `retire_era_keys` does and `eraKey_retired` proves.
+
+3. **Counter-file durability on power loss.  Documented in PROTOCOL.md 5.1.**
+   `persist_write_u64` ignores a failing directory `fsync`.  On such a filesystem, a
+   power loss soon after a write can bring back the old file, which is a rollback.  No
+   nonce is reused (`nonce_unique_with_rollback`).  The receiver is locked out until the
+   counter passes its mark, and the stall alarm reports it (`lockout_alarms`).
+
+4. **Replay after a receiver restart.  Corrected in PROTOCOL.md 5.1.**  No application
+   data is delivered twice whatever the high-water mark holds (`data_nodup`), because
+   the era keys and `dk`s are lost with the process.  A stale mark lets at most one era
+   of old key objects be re-accepted.
+
+5. **The quantum-safe backward carousel is 0.43 s, not "a quarter of a second".  Fixed
+   in PROTOCOL.md 4.1 and fixed_rate_sender/README.md (2026-11-21).**  With the static
+   ML-KEM identities the backward key objects are 12 fragments each, so one cycle is 36
+   fragments over 2 key rows: 18 blocks of 24 ms (`carousel_lengths`).  The `KEEP_DK`
+   inequality still holds with room (`keep_dk_margin`, `carousels_short`: every carousel
+   is under half an era), so only the words are wrong.
+
+6. **Eras counted in blocks broke the key schedule at other rates.  Fixed in both
+   implementations (2026-11-23), PROTOCOL.md 3.1.**  `keep_dk_margin` held only at the
+   presets: a faster forward channel shortened the external's eras below the enclave's,
+   and the stale-`EK` rule then dropped the enclave's key between its eras (measured by
+   `make scale`).  Eras now keep the preset's length in seconds at every rate, and the
+   inequality is checked across a grid of rates (`keep_dk_forward_rates`,
+   `keep_dk_backward_rates`).  It still fails for channels much slower than the presets
+   (`keep_dk_slow_fails`); those need longer eras than the rule gives.
+
+Not covered by `lockout_alarms`: a holder of `K0` can keep the alarm quiet by having
+the receiver adopt a fresh forged run every few eras, since adoption restarts the stall
+clock (5.6).  That falls under the same accepted threat as finding 1.

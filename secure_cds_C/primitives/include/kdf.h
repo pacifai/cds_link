@@ -6,11 +6,11 @@
  *     root       = HKDF(salt = run_id, ikm = psk || static_ss, "udp-link/v9 root")
  *     K0         = HKDF(salt = ZERO32, ikm = root,             "udp-link/v9 packet key")
  *     K_g        = HKDF(salt = ss_g,   ikm = root,             "udp-link/v9 packet key")
- *     ss_g       = SHA-256("udp-link/v9 era secret" || dh [|| kem_ss])
+ *     ss_g       = SHA-256("udp-link/v9 era secret" || ee || es || se [|| kem_ee || kem_es || kem_se])
  *
  * where static_ss is the X25519 secret between the two identity keys, run_id
- * the sender run's 16 random bytes, dh the X25519 result of the era exchange
- * and kem_ss the ML-KEM shared secret (quantum-safe mode only).  K0 seals the
+ * the sender run's 16 random bytes, ee, es and se the X25519 terms of the era
+ * exchange and the kem_ terms its ML-KEM shared secrets (quantum-safe mode only).  K0 seals the
  * key rows and any data sent before a peer key is known; K_g seals the data
  * rows and repairs of era g.  PROTOCOL.md section 2;
  * the Python is compare_py/secure_link.py (derive_root, packet_key,
@@ -22,6 +22,7 @@
 #ifndef KDF_H
 #define KDF_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -59,6 +60,9 @@ void kdf_root(const uint8_t psk[KDF_KEY_BYTES], const uint8_t run_id[KDF_RUN_ID_
  */
 void kdf_packet_key(const uint8_t root[KDF_KEY_BYTES], const uint8_t S[KDF_KEY_BYTES], uint8_t key[KDF_KEY_BYTES]);
 
+/** ML-KEM terms of the era secret in quantum-safe mode (none in classical mode). */
+enum { KDF_ERA_KEM_TERMS = 3 };
+
 /**
  * era_secret: the secret an era key is derived from (PROTOCOL.md section 2).
  *
@@ -67,15 +71,36 @@ void kdf_packet_key(const uint8_t root[KDF_KEY_BYTES], const uint8_t S[KDF_KEY_B
  *   ee  the sender's fresh secret with the receiver's EK          (forward secrecy)
  *   es  the sender's fresh secret with the receiver's identity    (only the real receiver can open it)
  *   se  the sender's identity with the receiver's EK              (only the real sender can make it)
+ * In quantum-safe mode three ML-KEM-768 shared secrets follow, the same three
+ * roles against a quantum attacker:
+ *   kem[0]  kem_ee: encapsulated by the sender to the receiver's ephemeral key
+ *   kem[1]  kem_es: encapsulated by the sender to the receiver's static identity key
+ *   kem[2]  kem_se: encapsulated by the receiver to the sender's static identity key
  *
- * @param ee      X25519(fresh secret, EK), as the receiver: X25519(EK secret, fresh public)
- * @param es      X25519(fresh secret, receiver identity public), as the receiver: X25519(own identity, fresh public)
- * @param se      X25519(sender identity, EK), as the receiver: X25519(EK secret, sender identity public)
- * @param kem_ss  the 32-byte ML-KEM shared secret in quantum-safe mode, or NULL in classical mode
- * @param S       receives the 32-byte secret
+ * @param ee         X25519(fresh secret, EK), as the receiver: X25519(EK secret, fresh public)
+ * @param es         X25519(fresh secret, receiver identity public), as the receiver: X25519(own identity, fresh public)
+ * @param se         X25519(sender identity, EK), as the receiver: X25519(EK secret, sender identity public)
+ * @param kem        the ML-KEM shared secrets, in the order above; NULL in classical mode
+ * @param kem_terms  KDF_ERA_KEM_TERMS in quantum-safe mode, 0 in classical mode
+ * @param S          receives the 32-byte secret
  */
 void kdf_era_secret(const uint8_t ee[KDF_KEY_BYTES], const uint8_t es[KDF_KEY_BYTES], const uint8_t se[KDF_KEY_BYTES],
-                    const uint8_t *kem_ss, uint8_t S[KDF_KEY_BYTES]);
+                    const uint8_t kem[][KDF_KEY_BYTES], unsigned kem_terms, uint8_t S[KDF_KEY_BYTES]);
+
+/**
+ * pq_static_secret: the static secret of quantum-safe mode, the X25519 static
+ * secret mixed with the pair secret held in both ends' key files:
+ * HKDF(salt = none, ikm = x25519_static || pair, "udp-link/v9 pq static").
+ * A quantum computer computes the X25519 static secret from the two identity
+ * public keys; nothing public determines the pair secret, so the run root, K0
+ * and every packet key need it, that is one end's key file, and the PSK.
+ *
+ * @param x25519_static  X25519(own identity secret, peer identity public)
+ * @param pair           the 32-byte pair secret
+ * @param out            receives the 32-byte static secret the run roots are derived from
+ */
+void kdf_pq_static_secret(const uint8_t x25519_static[KDF_KEY_BYTES], const uint8_t pair[KDF_KEY_BYTES],
+                          uint8_t out[KDF_KEY_BYTES]);
 
 /**
  * psk_from_shares: the pre-shared key from its two shares, kept in two places
@@ -128,5 +153,31 @@ void kdf_demo_psk(const uint8_t *secret, size_t length, uint8_t psk[KDF_KEY_BYTE
  */
 void kdf_demo_x25519_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
                               uint8_t secret_key[KDF_KEY_BYTES], uint8_t public_key[KDF_KEY_BYTES]);
+
+/**
+ * derive_identity's pair secret (quantum-safe mode): _kdf(secret, "pair"), the
+ * same for both roles.
+ *
+ * @param secret  the passphrase
+ * @param length  its length in bytes
+ * @param pair    receives the 32-byte pair secret
+ */
+void kdf_demo_pair_secret(const uint8_t *secret, size_t length, uint8_t pair[KDF_KEY_BYTES]);
+
+/**
+ * derive_identity's ML-KEM half: the static ML-KEM-768 identity key for one
+ * role, KeyGen_internal(d, z) with d = _kdf(secret, "id/mlkem-d/" || label)
+ * and z = _kdf(secret, "id/mlkem-z/" || label).
+ *
+ * @param secret     the passphrase
+ * @param length     its length in bytes
+ * @param label      "enclave" or "external" (the role)
+ * @param label_len  its length
+ * @param ek         receives the 1184-byte encapsulation (public) key
+ * @param dk         receives the 2400-byte decapsulation (secret) key
+ * @return true, or false if key generation hit ML-KEM's sampling cap (about 2^-261)
+ */
+bool kdf_demo_mlkem_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
+                             uint8_t *ek, uint8_t *dk);
 
 #endif /* KDF_H */

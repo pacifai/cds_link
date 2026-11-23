@@ -260,11 +260,22 @@ def packet_key(root, S):
                 info=b"udp-link/v9 packet key").derive(root)
 
 
-def era_secret(ee, es, se, kem_ss=b""):
+def era_secret(ee, es, se, *kem):
     """The era secret (PROTOCOL.md 2).  ee = fresh x EK gives forward secrecy; es = fresh x the
     receiver's identity means only the real receiver can open it; se = the sender's identity x EK means
-    only the real sender can make it.  kem_ss is the ML-KEM secret in quantum-safe mode."""
-    return hashlib.sha256(b"udp-link/v9 era secret" + ee + es + se + kem_ss).digest()
+    only the real sender can make it.  In quantum-safe mode three ML-KEM secrets follow, the same three
+    roles against a quantum attacker: kem_ee (to the receiver's ephemeral key), kem_es (to the receiver's
+    static identity key) and kem_se (from the receiver to the sender's static identity key)."""
+    return hashlib.sha256(b"udp-link/v9 era secret" + ee + es + se + b"".join(kem)).digest()
+
+
+def pq_static_secret(x25519_static, pair):
+    """The static secret of quantum-safe mode (PROTOCOL.md 2): the X25519 static secret mixed with the
+    pair secret held in both ends' key files.  A quantum computer computes the X25519 static secret
+    from the two identity public keys; nothing public determines the pair secret, so the run root, K0
+    and every packet key need it (one end's key file) as well as the PSK."""
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
+                info=b"udp-link/v9 pq static").derive(x25519_static + pair)
 
 
 def psk_from_shares(share_a, share_b):
@@ -288,33 +299,54 @@ def parse_symbol(sym):
 # =============================================================================
 # The per-direction key exchange: the receiver publishes EK, the sender encapsulates to it
 # =============================================================================
+def _x_part(key):
+    """The X25519 half of an identity key: the key itself (classical) or the first of the pair (pq)."""
+    return key[0] if isinstance(key, tuple) else key
+
+
 class Exchange:
     """classical: EK = X25519 public key (32); CT = a fresh X25519 public key (32);
                   ss = H(label || ee || es || se), the three X25519 terms of era_secret.
-       pq:        EK = X25519 public key || ML-KEM-768 ek (32 + 1184);
-                  CT = fresh X25519 public key || ML-KEM ciphertext (32 + 1088);
-                  ss = H(label || ee || es || se || ML-KEM shared secret).
-       encaps and decaps take this end's identity secret and the peer's identity public key.
+       pq:        EK = X25519 public key || ML-KEM-768 ek || ML-KEM ciphertext to the sender's
+                       static identity key (32 + 1184 + 1088);
+                  CT = fresh X25519 public key || ML-KEM ciphertext to the EK || ML-KEM ciphertext
+                       to the receiver's static identity key (32 + 1088 + 1088);
+                  ss = H(label || ee || es || se || kem_ee || kem_es || kem_se).
+       An identity key is an X25519 key in classical mode; in quantum-safe mode the secret half is
+       (x25519 sk, ML-KEM dk, pair secret) and the public half (x25519 pk, ML-KEM ek), the pair secret
+       being the one both ends' key files share (Peer mixes it into the static secret; the exchange
+       does not use it).  The ML-KEM terms do for a quantum attacker what es and se do classically:
+       kem_es needs the receiver's static dk to open, kem_se the sender's.
        A decapsulation key is a tuple the receiver keeps; nothing here keeps state."""
 
     def __init__(self, mode):
         if mode not in MODES:
             raise ValueError("mode must be 'classical' or 'pq'")
         self.mode = mode
-        self.EK = 32 + (_KEM.PK if mode == "pq" else 0)
-        self.CT = 32 + (_KEM.CT if mode == "pq" else 0)
+        self.EK = 32 + (_KEM.PK + _KEM.CT if mode == "pq" else 0)
+        self.CT = 32 + (2 * _KEM.CT if mode == "pq" else 0)
 
     @staticmethod
-    def generate_identity():
-        """Identity keys are X25519 in both modes (the quantum property comes from the era secrets)."""
-        return x25519_keypair()
+    def generate_identity(mode="classical", pair=None):
+        """(secret key, public key): X25519 in classical mode; in quantum-safe mode
+        ((x25519 sk, ML-KEM dk, pair secret), (x25519 pk, ML-KEM ek)).  The pair secret is shared by
+        the two ends of a link: pass the same 32 bytes when making both; a fresh one is drawn if None."""
+        xs, xp = x25519_keypair()
+        if mode != "pq":
+            return xs, xp
+        kp, ks = kem().keygen()
+        return (xs, ks, pair if pair is not None else os.urandom(32)), (xp, kp)
 
-    def keygen(self):
+    def keygen(self, sender_pk=None):
+        """The receiver's EK and dk for one era.  In quantum-safe mode sender_pk is the identity
+        public key of the channel's sender: the EK carries an encapsulation to its static ML-KEM
+        key, whose secret (kem_se) only the real sender can recover."""
         xs, xp = x25519_keypair()
         if self.mode == "classical":
             return xp, (xs,)
         kp, ks = kem().keygen()
-        return xp + kp, (xs, ks)
+        ct_se, ss_se = kem().encaps(sender_pk[1])
+        return xp + kp + ct_se, (xs, ks, ss_se)
 
     def encaps(self, ek, own_sk, peer_pk):
         """(CT, ss) for the peer's EK, as the sender with identity secret own_sk to the receiver
@@ -323,14 +355,16 @@ class Exchange:
             return None
         fs, fp = x25519_keypair()
         ee = _x25519_or_none(fs, ek[:32])
-        es = _x25519_or_none(fs, peer_pk)
-        se = _x25519_or_none(own_sk, ek[:32])
+        es = _x25519_or_none(fs, _x_part(peer_pk))
+        se = _x25519_or_none(_x_part(own_sk), ek[:32])
         if ee is None or es is None or se is None:
             return None
         if self.mode == "classical":
             return fp, era_secret(ee, es, se)
-        kct, kss = kem().encaps(ek[32:])
-        return fp + kct, era_secret(ee, es, se, kss)
+        ct_ee, kem_ee = kem().encaps(ek[32:32 + _KEM.PK])       # to the receiver's ephemeral key
+        ct_es, kem_es = kem().encaps(peer_pk[1])                # to the receiver's static key
+        kem_se = kem().decaps(own_sk[1], ek[32 + _KEM.PK:])     # the receiver's, to our static key
+        return fp + ct_ee + ct_es, era_secret(ee, es, se, kem_ee, kem_es, kem_se)
 
     def decaps(self, dk, ct, own_sk, peer_pk):
         """ss for a CT made for our dk, as the receiver with identity secret own_sk from the sender
@@ -338,13 +372,15 @@ class Exchange:
         if len(ct) != self.CT:
             return None
         ee = _x25519_or_none(dk[0], ct[:32])
-        es = _x25519_or_none(own_sk, ct[:32])
-        se = _x25519_or_none(dk[0], peer_pk)
+        es = _x25519_or_none(_x_part(own_sk), ct[:32])
+        se = _x25519_or_none(dk[0], _x_part(peer_pk))
         if ee is None or es is None or se is None:
             return None
         if self.mode == "classical":
             return era_secret(ee, es, se)
-        return era_secret(ee, es, se, kem().decaps(dk[1], ct[32:]))
+        kem_ee = kem().decaps(dk[1], ct[32:32 + _KEM.CT])
+        kem_es = kem().decaps(own_sk[1], ct[32 + _KEM.CT:])
+        return era_secret(ee, es, se, kem_ee, kem_es, dk[2])
 
 
 # =============================================================================
@@ -416,22 +452,38 @@ class ProtocolConfig:
                 f"goodput<={good/1e6:.2f} Mbit/s  k={self.k} r={self.r}  era ~{self.era_blocks*self.m*self.interval:.2f}s")
 
 
-def forward_config(**kw):
-    """External -> Weight Enclave: high throughput."""
-    c = ProtocolConfig(packet_size=1024, k=16, r=6, interval=0.0005, era_blocks=90,
-                       key_rows_classical=1, key_rows_pq=1)
+def era_blocks_at_rate(preset, cfg):
+    """era_blocks for `cfg`'s packet rate (PROTOCOL.md 3.1, "Eras at other rates"): eras keep the
+    preset's length in seconds, round(preset.era_blocks x pps / preset pps) rounded half up, and
+    hold at least two carousel passes in the more demanding mode, so both modes and both ends
+    agree.  The same rule as the C's era_channel_at_rate; at the preset rate it is the preset."""
+    pps, preset_pps = round(1 / cfg.interval), round(1 / preset.interval)
+    blocks = (preset.era_blocks * pps + preset_pps // 2) // preset_pps
+    floor = max(-(-2 * Peer.carousel_fragments(cfg, mode) // cfg.key_rows(mode)) for mode in MODES)
+    return max(blocks, floor)
+
+
+def _preset(base, kw):
+    """`base` with the keywords applied.  A rate given without era_blocks gets the eras of
+    era_blocks_at_rate; an explicit era_blocks is kept as given (tests use short eras)."""
+    c = ProtocolConfig(**vars(base))
     for a, v in kw.items():
         setattr(c, a, v)
+    if "era_blocks" not in kw and c.interval != base.interval:
+        c.era_blocks = era_blocks_at_rate(base, c)
     return c
+
+
+def forward_config(**kw):
+    """External -> Weight Enclave: high throughput."""
+    return _preset(ProtocolConfig(packet_size=1024, k=16, r=6, interval=0.0005, era_blocks=90,
+                                  key_rows_classical=1, key_rows_pq=1), kw)
 
 
 def backward_config(**kw):
     """Weight Enclave -> External: low throughput."""
-    c = ProtocolConfig(packet_size=256, k=8, r=4, interval=0.002, era_blocks=40,
-                       key_rows_classical=1, key_rows_pq=2)
-    for a, v in kw.items():
-        setattr(c, a, v)
-    return c
+    return _preset(ProtocolConfig(packet_size=256, k=8, r=4, interval=0.002, era_blocks=40,
+                                  key_rows_classical=1, key_rows_pq=2), kw)
 
 
 # =============================================================================
@@ -481,11 +533,12 @@ def write_u64_file(path, value):
 # =============================================================================
 class _RxSession:
     """The receiver's view of the current peer run: the reorder window and its timers."""
-    __slots__ = ("blocks", "next_block", "high_block", "phi_min", "phi_time", "worst_delay",
+    __slots__ = ("blocks", "k0_rows", "next_block", "high_block", "phi_min", "phi_time", "worst_delay",
                  "last_arrival", "moved_on_at", "first_block")
 
     def __init__(self, first_block, now):
         self.blocks, self.next_block, self.high_block, self.phi_min = {}, first_block, first_block, None
+        self.k0_rows = {}          # block -> set of data-row/repair indices that opened under K0, not an era key
         self.phi_time = None       # perf_counter when phi_min was last updated
         self.last_arrival = None   # when the last authenticated packet arrived
         self.moved_on_at = None    # when a packet from a LATER block first arrived while next_block was incomplete
@@ -524,9 +577,17 @@ class Peer:
         self.sock.bind(bind); self.sock.settimeout(0.05)
         self.addr, self.dest = self.sock.getsockname(), dest
 
+        if mode == "pq" and not (isinstance(static_sk, tuple) and isinstance(peer_static_pk, tuple)
+                                 and len(static_sk) == 3 and len(static_sk[1]) == _KEM.SK and len(static_sk[2]) == 32
+                                 and len(peer_static_pk[1]) == _KEM.PK):
+            raise ValueError("quantum-safe mode needs identity keys with an ML-KEM half and the pair secret: "
+                             "(x25519 sk, ML-KEM dk, pair secret) and the peer's (x25519 pk, ML-KEM ek); "
+                             "see Exchange.generate_identity('pq')")
         self._static_sk, self._peer_static_pk = static_sk, peer_static_pk
         self.exchange = Exchange(mode)
-        self.static_ss = _x25519_or_none(static_sk, peer_static_pk)
+        self.static_ss = _x25519_or_none(_x_part(static_sk), _x_part(peer_static_pk))
+        if self.static_ss is not None and mode == "pq":
+            self.static_ss = pq_static_secret(self.static_ss, static_sk[2])
         if self.static_ss is None:
             raise ValueError("the peer's identity public key is a low-order point")
         self.insecure_k0_data = insecure_k0_data
@@ -643,7 +704,7 @@ class Peer:
         receive, an encapsulation for the channel we send, and the carousel for this era."""
         cfg = self.scfg
         with self.lock:
-            ek, dk = self.exchange.keygen()
+            ek, dk = self.exchange.keygen(self._peer_static_pk)
             self._dks[era] = dk
             for j in [j for j in self._dks if j < era - cfg.keep_dk + 1]:
                 del self._dks[j]
@@ -887,6 +948,9 @@ class Peer:
         if index >= self.rkey_rows:
             if key_is_era:
                 self.rx["max_used_gen"] = max(self.rx["max_used_gen"], era)
+                self._key_time = now                       # a packet under an era key: the stall clock restarts
+                for g in [g for g in self._rx_keys if g < era - cfg.keep_eras + 1]:
+                    del self._rx_keys[g]                   # keys age by the peer's counter, not by new arrivals
             else:
                 self.rx["bootstrap_pkts"] += 1
         phi = now - counter * cfg.interval
@@ -907,6 +971,8 @@ class Peer:
             sess.phi_min = min(phi, crept)
         sess.phi_time = now
         sess.blocks.setdefault(block_id, {})[index] = pt
+        if index >= self.rkey_rows and not key_is_era:
+            sess.k0_rows.setdefault(block_id, set()).add(index)    # this block carries no data (4.2)
         sess.high_block = max(sess.high_block, block_id)
         sess.last_arrival = now
         if block_id > sess.next_block and sess.moved_on_at is None:
@@ -919,10 +985,11 @@ class Peer:
         self._drain(sess, now)
 
     def _emit(self, buf, now, block_id):
-        """Deliver one block.  Application data counts only from data rows of an era held under an
-        era key: K0 rows can be read and forged with the PSK and an identity key, so a sender never
-        puts data there and a receiver never delivers it (PROTOCOL.md 4.2)."""
-        era_keyed = (block_id // self.rcfg.era_blocks) in self._rx_keys
+        """Deliver one block.  Application data counts only from a block whose every data row and
+        repair opened under an era key, decided per symbol as it was placed (PROTOCOL.md 4.2): K0
+        rows can be read and forged with the PSK and an identity key, so a sender never puts data
+        there and a receiver never delivers it, even if the era key arrived before delivery."""
+        era_keyed = not self._sess.k0_rows.pop(block_id, None)
         for i, s in enumerate(self.rs_rx.decode(buf)):
             typ, body = parse_symbol(s)
             if typ == T_APP and (i < self.rkey_rows or not era_keyed):
@@ -975,7 +1042,8 @@ class Peer:
                     for g in [g for g in self._rx_keys if g < num - self.rcfg.keep_eras + 1]:
                         del self._rx_keys[g]
                     self.rx["eras_keyed"] += 1
-                    self._key_time = now
+                    # The stall clock restarts only when a packet opens under an era key (process),
+                    # not here: a holder of K0 could feed ciphertexts that yield useless keys.
         for key in [k_ for k_ in self._reasm if k_[1] < num - 3]:
             del self._reasm[key]
 
@@ -1003,6 +1071,7 @@ class Peer:
             overdue = moved_on or silent
             if sess.high_block - nd > cfg.reorder_window or overdue:
                 # Blocks before the first one we saw were sent before we were listening: not losses.
+                sess.k0_rows.pop(nd, None)
                 if sess.first_block > 0 and (nd < sess.first_block and not buf or nd == sess.first_block):
                     self.rx["prejoin_blocks"] += 1
                     sess.blocks.pop(nd, None); self._advance(sess, nd + 1, now); continue
@@ -1070,8 +1139,9 @@ def make_link(mode, fwd=None, bwd=None, psk=None, on_enclave_data=None, on_exter
     Forward = external.send (high) -> enclave.recv; backward = enclave.send (low) -> external.recv."""
     fwd, bwd = fwd or forward_config(), bwd or backward_config()
     psk = psk or os.urandom(32)
-    e_sk, e_pk = Exchange.generate_identity()
-    x_sk, x_pk = Exchange.generate_identity()
+    pair = os.urandom(32)                  # quantum-safe mode: the pair secret both ends share
+    e_sk, e_pk = Exchange.generate_identity(mode, pair)
+    x_sk, x_pk = Exchange.generate_identity(mode, pair)
     enclave = Peer("enclave", psk, send_cfg=bwd, recv_cfg=fwd, on_data=on_enclave_data or (lambda b: None),
                    static_sk=e_sk, peer_static_pk=x_pk, mode=mode, warnings=False)
     external = Peer("external", psk, send_cfg=fwd, recv_cfg=bwd, on_data=on_external_data or (lambda b: None),
@@ -1111,6 +1181,9 @@ def read_hex(path):
 #     role <enclave|external>                    psk-share-b <64 hex>
 #     secret-key <64 hex>
 #     peer-public-key <64 hex>
+#     kem-secret-key <4800 hex>                  (quantum-safe mode: this end's static ML-KEM dk)
+#     peer-kem-public-key <2368 hex>             (quantum-safe mode: the peer's static ML-KEM ek)
+#     pair-secret <64 hex>                       (quantum-safe mode: the same in both key files)
 #     psk-share-a <64 hex>
 # psk = psk_from_shares(share_a, share_b).  Keep the share file somewhere else than the key file
 # (another disk, a token, a separately provisioned secret store): one leaked location gives no PSK.
@@ -1126,42 +1199,57 @@ def _read_fields(path):
     return fields
 
 
-def _hex32(fields, name, path):
+def _hex32(fields, name, path, n=32):
     try:
         value = bytes.fromhex(fields[name])
     except KeyError:
         raise ValueError(f"{path}: no '{name}' line") from None
     except ValueError:
         raise ValueError(f"{path}: '{name}' is not hex") from None
-    if len(value) != 32:
-        raise ValueError(f"{path}: '{name}' must be 32 bytes (64 hex digits)")
+    if len(value) != n:
+        raise ValueError(f"{path}: '{name}' must be {n} bytes ({2 * n} hex digits)")
     return value
 
 
-def load_keys(role, key_file, share_file):
-    """(psk, identity secret key, peer identity public key) from this end's two files."""
+def load_keys(role, key_file, share_file, mode="classical"):
+    """(psk, identity secret key, peer identity public key) from this end's two files.  In
+    quantum-safe mode the identity keys are the pairs of Exchange.generate_identity('pq'), and the
+    key file must hold the ML-KEM halves (kem-secret-key, peer-kem-public-key)."""
     k, s = _read_fields(key_file), _read_fields(share_file)
     if k.get("role") != role:
         raise ValueError(f"{key_file}: made for role '{k.get('role')}', not '{role}'")
     psk = psk_from_shares(_hex32(k, "psk-share-a", key_file), _hex32(s, "psk-share-b", share_file))
-    return psk, _hex32(k, "secret-key", key_file), _hex32(k, "peer-public-key", key_file)
+    sk, pk = _hex32(k, "secret-key", key_file), _hex32(k, "peer-public-key", key_file)
+    if mode == "pq":
+        sk = (sk, _hex32(k, "kem-secret-key", key_file, _KEM.SK), _hex32(k, "pair-secret", key_file))
+        pk = (pk, _hex32(k, "peer-kem-public-key", key_file, _KEM.PK))
+    return psk, sk, pk
 
 
 def generate_keys(directory):
     """Writes enclave.key, external.key and psk-share-b.key into `directory` (which must not hold them
     yet).  Install each .key file on its own end and psk-share-b.key on both, in a second location."""
     os.makedirs(directory, exist_ok=True)
-    share_a, share_b = os.urandom(32), os.urandom(32)
+    share_a, share_b, pair = os.urandom(32), os.urandom(32), os.urandom(32)
     keys = {r: x25519_keypair() for r in ROLES}
+    try:
+        kem_keys = {r: kem().keygen() for r in ROLES}           # (ek, dk): the quantum-safe mode's identities
+    except Exception:
+        kem_keys = None
+        print("generate_keys: no ML-KEM library: the key files hold no ML-KEM identity and work in classical "
+              "mode only", file=sys.stderr)
+
     def write(name, text):
         fd = os.open(os.path.join(directory, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(text)
     for role in ROLES:
         other = ROLES[1 - ROLES.index(role)]
+        kem_lines = (f"kem-secret-key {kem_keys[role][1].hex()}\npeer-kem-public-key {kem_keys[other][0].hex()}\n"
+                     f"pair-secret {pair.hex()}\n" if kem_keys else "")
         write(f"{role}.key", f"# secure link key file for the {role}: keep secret (mode 0600)\n"
                              f"role {role}\nsecret-key {keys[role][0].hex()}\n"
-                             f"peer-public-key {keys[other][1].hex()}\npsk-share-a {share_a.hex()}\n")
+                             f"peer-public-key {keys[other][1].hex()}\n{kem_lines}psk-share-a {share_a.hex()}\n")
     write("psk-share-b.key", "# second PSK share: install on both ends, apart from the .key file\n"
                              f"psk-share-b {share_b.hex()}\n")
 
@@ -1181,13 +1269,13 @@ def _selftest():
                 print("[pq] skipped: no ML-KEM library is installed (pip install pqcrypto, or kyber-py)")
                 continue
         got_e, got_x = bytearray(), bytearray()
-        fwd, bwd = forward_config(era_blocks=12), backward_config(era_blocks=20)
+        fwd, bwd = forward_config(era_blocks=24), backward_config()     # room for the quantum-safe carousels
         enclave, external, _ = make_link(mode, fwd, bwd, on_enclave_data=got_e.extend, on_external_data=got_x.extend)
         stop = threading.Event()
         enclave.start(stop); external.start(stop)
         msg_fwd, msg_bwd = os.urandom(200_000), os.urandom(20_000)
         external.feed(msg_fwd); enclave.feed(msg_bwd)
-        time.sleep(2.5); stop.set(); enclave.join(); external.join(); enclave.flush(); external.flush()
+        time.sleep(4.5); stop.set(); enclave.join(); external.join(); enclave.flush(); external.flush()
         print(f"[{mode}] forward intact={bytes(got_e)==msg_fwd} eras keyed={enclave.rx['eras_keyed']}  "
               f"backward intact={bytes(got_x)==msg_bwd} eras keyed={external.rx['eras_keyed']}  "
               f"key bytes fwd={external.tx['key_bytes']} bwd={enclave.tx['key_bytes']}")
@@ -1208,11 +1296,22 @@ def derive_psk(secret):
 
 
 def derive_identity(secret, label, mode="classical"):
-    """The X25519 identity for a role, deterministically from (secret, label), so both machines
-    compute the same (sk, pk) without exchanging key files.  Identities are X25519 in both modes."""
+    """The identity for a role, deterministically from (secret, label), so both machines compute
+    the same (sk, pk) without exchanging key files.  Classical: the X25519 pair.  Quantum-safe:
+    ((x25519 sk, ML-KEM dk), (x25519 pk, ML-KEM ek)), the ML-KEM key from KeyGen_internal(d, z)
+    with d and z derived from the secret; that needs kyber-py, the one library here with the
+    seeded internal form of FIPS 203."""
     x_sk = _kdf(secret, b"id/x25519/" + label)
     x_pk = X25519PrivateKey.from_private_bytes(x_sk).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-    return x_sk, x_pk
+    if mode != "pq":
+        return x_sk, x_pk
+    try:
+        from kyber_py.ml_kem import ML_KEM_768 as KY
+    except ImportError:
+        raise RuntimeError("a quantum-safe identity from a passphrase needs kyber-py (pip install kyber-py); "
+                           "or use key files (--keygen)") from None
+    ek, dk = KY._keygen_internal(_kdf(secret, b"id/mlkem-d/" + label), _kdf(secret, b"id/mlkem-z/" + label))
+    return (x_sk, bytes(dk), _kdf(secret, b"pair")), (x_pk, bytes(ek))
 
 
 # =============================================================================
@@ -1398,7 +1497,7 @@ def _run(role, address, a):
     if a.key_file is not None:
         if a.psk_share_file is None:
             raise SystemExit("--key-file needs --psk-share-file (the PSK's second share)")
-        psk, static_sk, peer_pk = load_keys(role, a.key_file, a.psk_share_file)
+        psk, static_sk, peer_pk = load_keys(role, a.key_file, a.psk_share_file, a.mode)
     else:
         secret = a.secret or DEMO_SECRET
         print(f"[{role}] WARNING: keys derived from {'--secret' if a.secret else 'the built-in demo passphrase'}: "

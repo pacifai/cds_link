@@ -7,6 +7,17 @@ Well-known C implementations of the same primitives as [src](../src), vendored u
 
 Everything here is free for commercial use.  Nothing is modified; each directory holds the upstream licence.
 
+```
+third_party/
+├── README.md       this file
+├── monocypher/     Monocypher 4.0.3
+├── rfc6234/        the RFC 6234 reference code (shatest.c is its own test, not built here)
+├── kyber/          the pq-crystals ML-KEM reference
+├── xkcp/           the Keccak team's compact Keccak-f[1600]
+├── libprims.c, .h  the only file that includes the libraries' headers; a neutral API over them
+└── shims.c         this library's API (include/*.h) implemented over libprims
+```
+
 | Directory | Library | Version / retrieval | Licence | Provides |
 |---|---|---|---|---|
 | `monocypher/` | [Monocypher](https://monocypher.org) | 4.0.3 (tag `4.0.3`, `src/monocypher.c`, `src/monocypher.h`, `LICENCE.md`), fetched 2026-11-17 | 2-clause BSD or CC0, at the user's choice | ChaCha20 (IETF), Poly1305, ChaCha20-Poly1305 (RFC 8439 via the incremental "ietf" interface), X25519 |

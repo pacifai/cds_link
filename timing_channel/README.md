@@ -7,6 +7,13 @@ configurable set of covert dimensions, scales the rate to find the breaking
 point, and reports per-dimension survival plus the aggregate throughput a path
 sustains. The server decodes to a file for independent verification.
 
+In this repository it sizes the question the secure link in
+[../secure_cds_C](../secure_cds_C) answers with fixed-size packets at a constant
+rate: how much a sender can leak through the timing and shape of its traffic.
+
+`python3 selftest.py` checks the coder, the dimension toggles and the scoring offline,
+with no network.
+
 > **Scope / intended use.** Measurement instrument, not an exfiltration tool.
 > It transmits **only internally-generated random data** — there is deliberately
 > no option to read and send a real file — between two endpoints you control, on
@@ -181,14 +188,16 @@ default; include them to measure their *survival*, which is often the point).
   dimension/group resolution and header-field toggle, per-dimension scoring
   (`selftest.py`), and the full UDP path end-to-end (timing and length, file
   round-trip).
-- **Reference (validate on your veth/netns):** the scapy TCP transport. I can't
-  exercise raw sockets in the build sandbox. If the sniffer captures 0 carriers,
-  it's almost always `--iface`; confirm with
-  `sudo tcpdump -ni <iface> 'tcp and dst port 9001'` while sending.
+- **Reference (validate on your veth/netns):** the scapy TCP transport. It needs raw
+  sockets and a controlled link, so it has not been exercised in the environment this
+  was developed in. If the sniffer captures 0 carriers, the cause is almost always
+  `--iface`; confirm with `sudo tcpdump -ni <iface> 'tcp and dst port 9001'` while
+  sending.
 
-## Files
+## Layout
 
 ```
+README.md          this file
 common.py          coder (mixed-radix), dimension spec, capacity math, group toggles
 transport_udp.py   udp carrier: timing + length (no root)        [tested]
 transport_tcp.py   tcp carrier: timing + header fields + behaviours [reference]
@@ -196,3 +205,7 @@ client.py          sender: random payload, dimension toggles, sweep, report
 server.py          receiver: decode to recv_run<ID>.bin, both modes
 selftest.py        offline checks for the pure logic
 ```
+
+A run writes `sent.bin` (the client's payload, `--sent-file`; ignored by git) in the
+directory it runs from, and the server writes `recv_run<ID>.bin` into `--out-dir`
+(default `recv_out`).

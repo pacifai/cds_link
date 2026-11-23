@@ -17,8 +17,12 @@
  * Run:    ./cdslink --role enclave|external --key-file F --psk-share-file F
  *                   --listen PORT --dest IP:PORT --pps N
  *                   [--mode classical|pq] [--cpu N] [--counter-file F] [--high-water-file F]
- *                   [--exit-after-eof] < input > output
+ *                   [--peer-pps N] [--exit-after-eof] < input > output
  *
+ * --peer-pps is the other end's packet rate, which must equal that end's
+ * --pps: it sets the era length of the channel this end receives (eras keep
+ * the preset's length in seconds at any rate, PROTOCOL.md 3.1) and times the
+ * silence alarm.  It defaults to the channel's preset rate.
  * Key files are made by `python3 compare_py/secure_link.py --keygen DIR`.
  * --secret PHRASE in place of the two files derives every key from one
  * phrase, as the Python reference's --secret: a testing convenience (the
@@ -81,7 +85,7 @@ static void usage(const char *program)
             "usage: %s --role enclave|external (--key-file F --psk-share-file F | --secret PHRASE)\n"
             "          --listen PORT --dest IP:PORT --pps N\n"
             "          [--mode classical|pq] [--cpu N] [--counter-file F] [--high-water-file F] [--exit-after-eof]\n"
-            "          [--insecure-k0-data] < input > output\n",
+            "          [--peer-pps N] [--insecure-k0-data] < input > output\n",
             program);
 }
 
@@ -192,6 +196,14 @@ static bool parse_arguments(int argc, char **argv, peer_config_t *config, bool *
         return false;
     }
     config->packets_per_second = number;
+    if (take_option(&argc, argv, "--peer-pps", &text)) {
+        if (!parse_number(text, PACKETS_PER_SECOND_MIN, PACKETS_PER_SECOND_MAX, &number)) {
+            fprintf(stderr, "--peer-pps N must be a number from %d to %d\n", PACKETS_PER_SECOND_MIN,
+                    PACKETS_PER_SECOND_MAX);
+            return false;
+        }
+        config->peer_packets_per_second = number;   /* else the preset of the channel the peer sends */
+    }
     if (take_option(&argc, argv, "--mode", &text)) {
         if (strcmp(text, "classical") == 0) {
             config->mode = MODE_CLASSICAL;
@@ -297,11 +309,12 @@ static void report_stats(void)
             (unsigned long long)rx->delivered_bytes, (unsigned long long)rx->bootstrap_packets,
             (unsigned long long)rx->era_packets);
     fprintf(stderr, "  blocks: %llu delivered, %llu recovered, %llu lost; %llu runs, %llu rejoins, "
-                    "%llu key objects, %llu eras keyed, %llu stall alarms\n",
+                    "%llu key objects, %llu eras keyed (%llu retired), %llu stall alarms (%llu for silence)\n",
             (unsigned long long)rx->delivered_blocks, (unsigned long long)rx->recovered_blocks,
             (unsigned long long)rx->lost_blocks, (unsigned long long)rx->runs, (unsigned long long)rx->rejoin,
             (unsigned long long)rx->key_objects, (unsigned long long)rx->eras_keyed,
-            (unsigned long long)rx->stall_alarms);
+            (unsigned long long)rx->era_keys_retired, (unsigned long long)rx->stall_alarms,
+            (unsigned long long)rx->silence_alarms);
     fprintf(stderr, "  dropped: %llu late, %llu repeated, %llu not ready, %llu old run, %llu untried, "
                     "%llu data symbols under K0 or in a key row\n",
             (unsigned long long)rx->late, (unsigned long long)rx->repeated, (unsigned long long)rx->not_ready,

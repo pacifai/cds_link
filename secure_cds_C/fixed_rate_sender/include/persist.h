@@ -21,11 +21,14 @@
 int persist_read_u64(const char *path, uint64_t *value);
 
 /**
- * Writes the value atomically.
+ * Writes the value atomically: a temporary file, flushed, renamed into
+ * place, then the directory flushed.
  *
  * @param path   the file
  * @param value  the value
- * @return 0, or an errno value
+ * @return 0 once the file holds the new value (a failure to flush the
+ *         directory afterwards is not reported: the write is in place),
+ *         or an errno value if it does not
  */
 int persist_write_u64(const char *path, uint64_t value);
 

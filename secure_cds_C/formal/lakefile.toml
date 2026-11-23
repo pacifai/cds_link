@@ -1,0 +1,5 @@
+name = "cdslink"
+defaultTargets = ["CdsLink"]
+
+[[lean_lib]]
+name = "CdsLink"

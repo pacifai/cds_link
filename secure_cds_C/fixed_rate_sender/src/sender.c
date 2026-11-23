@@ -60,6 +60,7 @@
 #include "block.h"
 #include "bytes.h"
 #include "constants.h"
+#include "gf256.h"
 #include "platform.h"
 #include "sender.h"
 #include "session.h"
@@ -385,8 +386,9 @@ static void *sender_thread(void *sender_arg)
             continue;
         }
 
-        /* A one-way sender carries on whatever the network reports. */
-        if (send(sender->socket_fd, sender->packet, sender->channel->packet_bytes, 0)
+        /* A one-way sender carries on whatever the network reports.  MSG_DONTWAIT: a full socket
+         * buffer costs this tick's packet, never a wait on the paced thread. */
+        if (send(sender->socket_fd, sender->packet, sender->channel->packet_bytes, MSG_DONTWAIT)
             != (ssize_t)sender->channel->packet_bytes) {
             sender->stats.send_errors++;
         }
@@ -481,10 +483,18 @@ int sender_start(sender_t *sender, const sender_config_t *config)
         sched_yield();
     }
 
-    /* Lock the memory the sender thread uses, so sending never waits for a page fault. */
+    /* Lock the memory the sender thread uses, so sending never waits for a page fault: the sender
+     * itself, the era snapshot box it reads at every era start, and the GF(2^8) tables the erasure
+     * code reads at every source tick. */
     int memory_error = lock_memory(sender, sizeof *sender, sender->thread);
     if (memory_error == 0) {
-        memory_error = lock_region(config->box, sizeof *config->box);   /* read at every era start */
+        memory_error = lock_region(config->box, sizeof *config->box);
+    }
+    if (memory_error == 0) {
+        memory_error = lock_region(GF_EXP, sizeof GF_EXP);
+    }
+    if (memory_error == 0) {
+        memory_error = lock_region(GF_LOG, sizeof GF_LOG);
     }
 
     /* Report what was obtained. */

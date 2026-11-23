@@ -76,5 +76,10 @@ int persist_write_u64(const char *path, uint64_t value)
         unlink(tmp);
         return err;
     }
-    return sync_directory(path);
+    /* The file now holds the new value.  Flushing the directory only makes the rename survive a
+     * power loss in the next moments; a filesystem that cannot flush a directory (some network and
+     * overlay filesystems) must not make a successful write look like a failure, which would stop
+     * the transmit thread at the old reserve for good. */
+    (void)sync_directory(path);
+    return 0;
 }

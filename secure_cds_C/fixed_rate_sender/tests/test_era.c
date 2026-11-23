@@ -5,6 +5,8 @@
  * carries them: as carousel fragments reassembled by keyframe.c.
  */
 
+#include <math.h>
+
 #include "test_main.h"
 
 #include "bytes.h"
@@ -36,15 +38,34 @@ static bool prepare(engine_t *e, uint64_t era, era_snapshot_t *out)
     return engine_prepare(e, era, kg, en, out);
 }
 
-/* The two ends' identities: A sends the backward channel (the enclave), B the forward one. */
-static uint8_t A_SK[32], A_PK[32], B_SK[32], B_PK[32];
+/* The two ends' identities: A sends the backward channel (the enclave), B the forward one.  ID_A and
+ * ID_B are each end's view: its own secrets and the other's public keys, X25519 and ML-KEM. */
+static uint8_t             A_SK[32], A_PK[32], B_SK[32], B_PK[32];
+static exchange_identity_t ID_A, ID_B;
 
 static void make_identities(void)
 {
+    static bool made;
+    if (made) {
+        return;
+    }
+    made = true;
     fill_pattern(A_SK, 32, 9001);
     fill_pattern(B_SK, 32, 9002);
     x25519_base(A_PK, A_SK);
     x25519_base(B_PK, B_SK);
+    uint8_t d[32], z[32];
+    static uint8_t a_ek[MLKEM768_EK_BYTES], b_ek[MLKEM768_EK_BYTES];
+    fill_pattern(d, 32, 9003); fill_pattern(z, 32, 9004);
+    CHECK(mlkem768_keygen(d, z, a_ek, ID_A.own_kem_dk));
+    fill_pattern(d, 32, 9005); fill_pattern(z, 32, 9006);
+    CHECK(mlkem768_keygen(d, z, b_ek, ID_B.own_kem_dk));
+    memcpy(ID_A.own_sk, A_SK, 32);
+    memcpy(ID_A.peer_pk, B_PK, 32);
+    memcpy(ID_A.peer_kem_ek, b_ek, sizeof b_ek);
+    memcpy(ID_B.own_sk, B_SK, 32);
+    memcpy(ID_B.peer_pk, A_PK, 32);
+    memcpy(ID_B.peer_kem_ek, a_ek, sizeof a_ek);
 }
 
 static void make_keys(run_keys_t *keys, uint32_t seed)
@@ -97,10 +118,54 @@ static bool is_zero(const uint8_t *p, size_t n)
 static void test_carousel_fragments(void)
 {
     CHECK_EQ(era_carousel_fragments(&CHANNEL_FORWARD, MODE_CLASSICAL), 3);
-    CHECK_EQ(era_carousel_fragments(&CHANNEL_FORWARD, MODE_PQ), 6);
+    CHECK_EQ(era_carousel_fragments(&CHANNEL_FORWARD, MODE_PQ), 9);
     CHECK_EQ(era_carousel_fragments(&CHANNEL_BACKWARD, MODE_CLASSICAL), 3);
-    CHECK_EQ(era_carousel_fragments(&CHANNEL_BACKWARD, MODE_PQ), 19);
+    CHECK_EQ(era_carousel_fragments(&CHANNEL_BACKWARD, MODE_PQ), 36);
     CHECK(era_carousel_fragments(&CHANNEL_BACKWARD, MODE_PQ) <= CAROUSEL_FRAGS_MAX);
+}
+
+/** @return era_blocks of `preset` at `pps`, or 0 if refused */
+static unsigned blocks_at(const channel_t *preset, long pps)
+{
+    channel_t c;
+    return era_channel_at_rate(preset, pps, &c) ? c.era_blocks : 0;
+}
+
+/**
+ * Eras at other rates (PROTOCOL.md 3.1): the preset's length in seconds, rounded half up, never
+ * below two carousel passes in the more demanding mode (18 blocks forward, 36 backward).  The
+ * same values are checked against the Python's era_blocks_at_rate (TestProtocolConfig).
+ */
+static void test_eras_at_other_rates(void)
+{
+    CHECK_EQ(blocks_at(&CHANNEL_FORWARD, 2000), 90);       /* the presets are unchanged */
+    CHECK_EQ(blocks_at(&CHANNEL_BACKWARD, 500), 40);
+    CHECK_EQ(blocks_at(&CHANNEL_FORWARD, 1000), 45);
+    CHECK_EQ(blocks_at(&CHANNEL_FORWARD, 4000), 180);
+    CHECK_EQ(blocks_at(&CHANNEL_FORWARD, 8000), 360);
+    CHECK_EQ(blocks_at(&CHANNEL_FORWARD, 16000), 720);
+    CHECK_EQ(blocks_at(&CHANNEL_FORWARD, 3333), 150);      /* 149.985 */
+    CHECK_EQ(blocks_at(&CHANNEL_FORWARD, 500), 23);        /* 22.5: half up, not to even */
+    CHECK_EQ(blocks_at(&CHANNEL_FORWARD, 100), 18);        /* 4.5, raised to two pq passes */
+    CHECK_EQ(blocks_at(&CHANNEL_BACKWARD, 1000), 80);
+    CHECK_EQ(blocks_at(&CHANNEL_BACKWARD, 449), 36);       /* 35.92 */
+    CHECK_EQ(blocks_at(&CHANNEL_BACKWARD, 250), 36);       /* 20, raised to two pq passes */
+    CHECK_EQ(blocks_at(&CHANNEL_FORWARD, 1456000), 65520);
+    CHECK_EQ(blocks_at(&CHANNEL_FORWARD, 1457000), 0);     /* would not fit era_blocks */
+
+    /* The era's length in seconds stays the preset's, within one block. */
+    const long rates[] = {1000, 2000, 5000, 8000, 20000, 100000};
+    for (size_t i = 0; i < sizeof rates / sizeof rates[0]; i++) {
+        double era_s = (double)blocks_at(&CHANNEL_FORWARD, rates[i]) * CHANNEL_FORWARD.m / (double)rates[i];
+        CHECK(fabs(era_s - 0.99) <= (double)CHANNEL_FORWARD.m / (double)rates[i]);
+    }
+    /* Everything else is the preset's. */
+    channel_t c;
+    CHECK(era_channel_at_rate(&CHANNEL_BACKWARD, 2000, &c));
+    CHECK_EQ(c.packet_bytes, CHANNEL_BACKWARD.packet_bytes);
+    CHECK_EQ(c.k, CHANNEL_BACKWARD.k);
+    CHECK_EQ(c.key_rows_pq, CHANNEL_BACKWARD.key_rows_pq);
+    CHECK_EQ(c.interval_us, CHANNEL_BACKWARD.interval_us);
 }
 
 /** With no peer key, an era is under K0 and the carousel holds only EK(g). */
@@ -111,7 +176,7 @@ static void test_first_era_without_peer_key(void)
         engine_t  e;
         run_keys_t keys;
         make_keys(&keys, 10);
-        engine_init(&e, modes[mi], &CHANNEL_FORWARD, &keys, A_SK, B_PK);
+        engine_init(&e, modes[mi], &CHANNEL_FORWARD, &keys, &ID_A);
         era_snapshot_t s;
         CHECK(prepare(&e, 1000, &s));
         CHECK_EQ(s.era, 1000);
@@ -142,8 +207,8 @@ static void test_two_engines_agree_on_era_keys(void)
         run_keys_t ka, kb;
         make_keys(&ka, 20);
         make_keys(&kb, 30);
-        engine_init(&a, modes[mi], &CHANNEL_BACKWARD, &ka, A_SK, B_PK);
-        engine_init(&b, modes[mi], &CHANNEL_FORWARD, &kb, B_SK, A_PK);
+        engine_init(&a, modes[mi], &CHANNEL_BACKWARD, &ka, &ID_A);
+        engine_init(&b, modes[mi], &CHANNEL_FORWARD, &kb, &ID_B);
 
         /* A's era 500: EK(500) for the channel A receives (forward). */
         era_snapshot_t sa, sb0, sb1, sb2;
@@ -200,7 +265,7 @@ static void test_newest_peer_ek_wins(void)
     engine_t e;
     run_keys_t k;
     make_keys(&k, 40);
-    engine_init(&e, MODE_CLASSICAL, &CHANNEL_FORWARD, &k, A_SK, B_PK);
+    engine_init(&e, MODE_CLASSICAL, &CHANNEL_FORWARD, &k, &ID_A);
     uint8_t ek1[32], ek2[32], ek3[32];
     fill_pattern(ek1, 32, 1); fill_pattern(ek2, 32, 2); fill_pattern(ek3, 32, 3);
     engine_on_peer_ek(&e, k.run_id, 5, ek1, 32);
@@ -223,8 +288,8 @@ static void test_ct_for_unknown_key_is_dropped(void)
         run_keys_t ka, kb;
         make_keys(&ka, 50);
         make_keys(&kb, 60);
-        engine_init(&a, modes[mi], &CHANNEL_BACKWARD, &ka, A_SK, B_PK);
-        engine_init(&b, modes[mi], &CHANNEL_FORWARD, &kb, B_SK, A_PK);
+        engine_init(&a, modes[mi], &CHANNEL_BACKWARD, &ka, &ID_A);
+        engine_init(&b, modes[mi], &CHANNEL_FORWARD, &kb, &ID_B);
         era_snapshot_t s;
         CHECK(prepare(&a, 100, &s));
         uint8_t ek[REASM_BYTES]; size_t eklen; uint64_t j;
@@ -260,8 +325,8 @@ static void test_era_key_is_bound_to_the_run(void)
     make_keys(&ka, 70);
     make_keys(&kb, 80);
     make_keys(&other, 90);
-    engine_init(&a, MODE_CLASSICAL, &CHANNEL_BACKWARD, &ka, A_SK, B_PK);
-    engine_init(&b, MODE_CLASSICAL, &CHANNEL_FORWARD, &kb, B_SK, A_PK);
+    engine_init(&a, MODE_CLASSICAL, &CHANNEL_BACKWARD, &ka, &ID_A);
+    engine_init(&b, MODE_CLASSICAL, &CHANNEL_FORWARD, &kb, &ID_B);
     era_snapshot_t s;
     CHECK(prepare(&a, 3, &s));
     uint8_t ek[REASM_BYTES]; size_t eklen; uint64_t j;
@@ -286,8 +351,8 @@ static void test_skipped_era_falls_back_to_k0(void)
     run_keys_t ka, kb;
     make_keys(&ka, 110);
     make_keys(&kb, 120);
-    engine_init(&a, MODE_CLASSICAL, &CHANNEL_BACKWARD, &ka, A_SK, B_PK);
-    engine_init(&b, MODE_CLASSICAL, &CHANNEL_FORWARD, &kb, B_SK, A_PK);
+    engine_init(&a, MODE_CLASSICAL, &CHANNEL_BACKWARD, &ka, &ID_A);
+    engine_init(&b, MODE_CLASSICAL, &CHANNEL_FORWARD, &kb, &ID_B);
     era_snapshot_t s;
     CHECK(prepare(&a, 1, &s));
     uint8_t ek[REASM_BYTES]; size_t eklen; uint64_t j;
@@ -316,7 +381,7 @@ static void test_stale_and_new_run_eks(void)
     make_keys(&k, 140);
     make_keys(&peer_run1, 150);
     make_keys(&peer_run2, 160);
-    engine_init(&e, MODE_CLASSICAL, &CHANNEL_FORWARD, &k, B_SK, A_PK);
+    engine_init(&e, MODE_CLASSICAL, &CHANNEL_FORWARD, &k, &ID_B);
     era_snapshot_t s;
     uint8_t ek[32];
     x25519_base(ek, A_SK);                                    /* any valid point will do */
@@ -342,7 +407,7 @@ static void test_wipe_and_bounds(void)
     engine_t e;
     run_keys_t k;
     make_keys(&k, 130);
-    engine_init(&e, MODE_PQ, &CHANNEL_BACKWARD, &k, A_SK, B_PK);
+    engine_init(&e, MODE_PQ, &CHANNEL_BACKWARD, &k, &ID_A);
     era_snapshot_t s;
     uint8_t ek[REASM_BYTES]; size_t eklen; uint64_t j;
     CHECK(prepare(&e, 1, &s));
@@ -362,6 +427,7 @@ static void test_wipe_and_bounds(void)
 static const test_case_t tests[] = {
     TEST(test_stale_and_new_run_eks),
     TEST(test_carousel_fragments),
+    TEST(test_eras_at_other_rates),
     TEST(test_first_era_without_peer_key),
     TEST(test_two_engines_agree_on_era_keys),
     TEST(test_newest_peer_ek_wins),

@@ -136,6 +136,13 @@ def aead_decrypts():
         L.ChaCha20Poly1305 = real
 
 
+def identity_public(sk):
+    """The public half of an identity secret: the X25519 public key, and in quantum-safe mode the
+    static ML-KEM ek, which FIPS 203 stores inside the dk (dk = dk_PKE || ek || H(ek) || z)."""
+    x_pk = X25519PrivateKey.from_private_bytes(L._x_part(sk)).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    return (x_pk, sk[1][1152:1152 + 1184]) if isinstance(sk, tuple) else x_pk
+
+
 def current_ek(peer):
     """The EK the peer is publishing this era, reassembled from its carousel."""
     parts = {}
@@ -150,16 +157,16 @@ class Sim:
     """Deterministic offline simulator: drives both peers' packet generators and receivers
     directly (no sockets, no threads).  Forward:backward packet ratio 4:1 reflects the
     asymmetric link; with a VirtualClock that ratio keeps both channels exactly on schedule
-    (4 x 0.5 ms forward = one 2 ms backward interval).  Eras are short: forward 12 blocks
-    (264 packets), backward 10 blocks of 512-byte packets (120 packets); both hold two carousel
+    (4 x 0.5 ms forward = one 2 ms backward interval).  Eras are short: forward 18 blocks
+    (396 packets), backward 16 blocks of 512-byte packets (192 packets); both hold two carousel
     passes in either mode.  The rate-plausibility filter and the wall-clock loss timeout are
     disabled because packets are produced faster than real time; each has its own scenario."""
 
     def __init__(self, mode, seed=1, fwd_kw=None, bwd_kw=None, clock=None):
         self.mode, self.clock = mode, clock
         self.got_e, self.got_x = bytearray(), bytearray()
-        fwd = L.forward_config(**{**dict(era_blocks=12, loss_timeout_blocks=1e9), **(fwd_kw or {})})
-        bwd = L.backward_config(**{**dict(packet_size=512, era_blocks=10, loss_timeout_blocks=1e9),
+        fwd = L.forward_config(**{**dict(era_blocks=18, loss_timeout_blocks=1e9), **(fwd_kw or {})})
+        bwd = L.backward_config(**{**dict(packet_size=512, era_blocks=16, loss_timeout_blocks=1e9),
                                    **(bwd_kw or {})})
         self.enclave, self.external, self.psk = L.make_link(mode, fwd, bwd, on_enclave_data=self.got_e.extend,
                                                               on_external_data=self.got_x.extend)
@@ -582,8 +589,8 @@ def scenario_results(mode):
     # binds the sender's identity (the external's secret key), which the thief of the ENCLAVE's key does
     # not hold: the enclave derives another key and the thief's data never opens.
     ek_enc = current_ek(enc)
-    mal_sk, _ = L.Exchange.generate_identity()
-    enc_pk = X25519PrivateKey.from_private_bytes(enc._static_sk).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    mal_sk, _ = L.Exchange.generate_identity(mode)
+    enc_pk = identity_public(enc._static_sk)
     ct_thief, ss_thief = enc.exchange.encaps(ek_enc, mal_sk, enc_pk)
     g_fake = (key_row_above(enc, ext.scfg.m) // ext.scfg.m) // ext.scfg.era_blocks + 1
     for frag in ext._fragments(L.K_CT, g_fake, enc._era.to_bytes(8, "big") + ct_thief):
@@ -722,36 +729,103 @@ def scenario_results(mode):
         q = sim.fwd(1)[0]
         if pos(ext.scfg, q)[0] == g and pos(ext.scfg, q)[2] >= ext.key_rows:
             p = q
-    root = L.derive_root(sim.psk, ext.run_id, enc.static_ss)   # PSK leaked; the static X25519 solved
+    # PSK leaked; the static X25519 secret solved from the public keys.  In quantum-safe mode that is
+    # not the static secret (the pair secret is mixed in): the attacker's root is wrong from the start.
+    x_static = L.x25519(L._x_part(enc._static_sk), L._x_part(enc._peer_static_pk))
+    root = L.derive_root(sim.psk, ext.run_id, x_static)
+    real_root = L.derive_root(sim.psk, ext.run_id, enc.static_ss)
     ee = L.x25519(dk[0], ct[8:40])                             # every X25519 term solved: the era's fresh x EK ...
-    es = L.x25519(enc._static_sk, ct[8:40])                    # ... fresh x the receiver's identity ...
-    se = L.x25519(dk[0], enc._peer_static_pk)                  # ... and the sender's identity x EK
+    es = L.x25519(L._x_part(enc._static_sk), ct[8:40])         # ... fresh x the receiver's identity ...
+    se = L.x25519(dk[0], L._x_part(enc._peer_static_pk))       # ... and the sender's identity x EK
     broken = open_packet(L.packet_key(root, L.era_secret(ee, es, se)), p) is not None
     if mode == "classical":
         rec("Quantum adversary + leaked pre-shared key", "GAP" if broken else "FAIL",
             "with every X25519 secret solvable, root and the era secret follow from the CT: a classical-mode data packet "
             "decrypts (expected: needs the quantum-safe mode)")
     else:
-        full = L.packet_key(root, L.era_secret(ee, es, se, L.kem().decaps(dk[1], ct[40:])))
+        kem_ee = L.kem().decaps(dk[1], ct[40:40 + 1088])
+        kem_es = L.kem().decaps(enc._static_sk[1], ct[40 + 1088:])
+        also_kem = open_packet(L.packet_key(root, L.era_secret(ee, es, se, kem_ee, kem_es, dk[2])), p) is not None
+        full = L.packet_key(real_root, L.era_secret(ee, es, se, kem_ee, kem_es, dk[2]))
         sanity = open_packet(full, p) is not None
-        rec("Quantum adversary + leaked pre-shared key", "PASS" if not broken and sanity else "FAIL",
-            "every X25519 secret handed to the attacker: the era key still needs the ML-KEM shared secret, the packet "
-            "does not decrypt (and does with it, so the attempt was otherwise right)")
+        rec("Quantum adversary + leaked pre-shared key", "PASS" if not broken and not also_kem and sanity else "FAIL",
+            "every X25519 secret handed to the attacker: the era key still needs the ML-KEM shared secrets and the root "
+            "the pair secret; the packet does not decrypt even with the ML-KEM secrets (and does with both, so the "
+            "attempt was otherwise right)")
+
+    # 22. Quantum adversary + leaked pre-shared key, active: posing as either end ------
+    # The attacker holds the whole PSK and every X25519 secret (a quantum computer recovers both
+    # identities' from their public keys), but neither end's static ML-KEM key: it uses its own.
+    sim = Sim(mode, seed=33); enc, ext = sim.enclave, sim.external
+    ext.feed(os.urandom(1_000_000))
+    sim.run_until(sim.both_keyed, 1200)
+    X, pq = ext.exchange, mode == "pq"
+    mal_sk, _ = L.Exchange.generate_identity(mode)
+    stolen = (lambda real: (L._x_part(real), mal_sk[1])) if pq else (lambda real: real)
+    enc_pub, ext_pub = identity_public(enc._static_sk), identity_public(ext._static_sk)
+    # The attacker's root: the PSK and the X25519 static secret.  Classically that IS the root; in
+    # quantum-safe mode the pair secret is missing, so its K0 is wrong and it cannot seal or open a key
+    # row at all.  The scenario hands its frames straight to the reassemblers regardless, to show that
+    # the era secrets' ML-KEM identity terms stop it as well.
+    x_static = L.x25519(L._x_part(enc._static_sk), L._x_part(enc._peer_static_pk))
+    root = L.derive_root(sim.psk, ext.run_id, x_static)
+    k0_known = L.packet_key(root, L.ZERO32) == ext.K0
+    real_root = L.derive_root(sim.psk, ext.run_id, enc.static_ss)
+    # (a) Posing as the external to the enclave: a CT to the enclave's current EK for a later era.
+    ct_a, ss_a = X.encaps(current_ek(enc), stolen(ext._static_sk), enc_pub)
+    g_a = ext._era + 2
+    for frag in ext._fragments(L.K_CT, g_a, enc._era.to_bytes(8, "big") + ct_a):
+        enc._key_frame(frag, 0.0)
+    impersonated = enc._rx_keys.get(g_a) in (L.packet_key(root, ss_a), L.packet_key(real_root, ss_a))
+    # (b) Posing as the enclave to the external: a substituted EK, newer than any real one, carried in
+    #     a key row (the attacker holds K0); the external encapsulates to it at its next era start.
+    j_b = enc._era + 10_000
+    ek_b, dk_b = X.keygen(ext_pub)
+    for frag in enc._fragments(L.K_EK, j_b, ek_b):
+        ext._key_frame(frag, 0.0)
+    took = ext._peer_ek is not None and ext._peer_ek[0] == j_b
+    made = lambda: ext._ct_cur is not None and int.from_bytes(ext._ct_cur[1][:8], "big") == j_b
+    sim.run_until(made, 1200)
+    read = sanity_b = False
+    if made():
+        g_b, ct_b = ext._ct_cur[0], ext._ct_cur[1][8:]
+        p = None
+        while p is None:
+            q = sim.fwd(1)[0]
+            if pos(ext.scfg, q)[0] == g_b and pos(ext.scfg, q)[2] >= ext.key_rows:
+                p = q
+        ss_b = X.decaps(dk_b, ct_b, stolen(enc._static_sk), ext_pub)
+        read = ss_b is not None and (open_packet(L.packet_key(root, ss_b), p) is not None
+                                     or open_packet(L.packet_key(real_root, ss_b), p) is not None)
+        real = X.decaps(dk_b, ct_b, enc._static_sk, ext_pub)       # with the enclave's own ML-KEM key and root
+        sanity_b = real is not None and open_packet(L.packet_key(real_root, real), p) is not None
+    if mode == "classical":
+        rec("Quantum adversary + leaked pre-shared key (active)", "GAP" if k0_known and impersonated and read else "FAIL",
+            "with the PSK and every X25519 secret the attacker holds K0 and poses as either end: its CT keys an era of "
+            "the enclave and it reads the external's data sealed to its substituted EK (expected: needs the quantum-safe mode)")
+    else:
+        rec("Quantum adversary + leaked pre-shared key (active)",
+            "PASS" if not k0_known and took and not impersonated and not read and sanity_b else "FAIL",
+            "the PSK and every X25519 secret held, but no key file: K0 needs the pair secret, so no key row can be "
+            "forged; and even with its frames handed straight to the reassemblers, its CT gives the enclave a different "
+            "era key and the external, which took its substituted EK, seals data it cannot read (it can with the "
+            "enclave's keys, so the attempt was otherwise right): reading, injecting or altering needs an identity key")
     return R
 
 
 # ----------------------------------------------------------------------------- live scenarios
-def live_attack(mode, seconds=3.0):
+def live_attack(mode, seconds=6.0):
     """Sockets + real time: random drop/corrupt within the repair budget on both directions, with
     random forgeries, far-future spoofs of the real run id, unknown run ids and within-run replays
     injected.  Requires intact data and an era key in both directions."""
     rng = random.Random(7)
     got_e, got_x = bytearray(), bytearray()
     # Eras short enough for several exchanges in a few seconds, but long enough that a CT made to a
-    # key reaches its owner while the key is still held (PROTOCOL.md 4.3): the external's own era
-    # (forward, 24 blocks = 264 ms) covers the backward carousel (pq: 10 blocks = 240 ms) plus the key's age.
-    fwd = L.forward_config(era_blocks=24)
-    bwd = L.backward_config(era_blocks=20)
+    # key reaches its owner while the key is still held (PROTOCOL.md 4.1): the external's own era
+    # (forward, 48 blocks = 528 ms) covers the backward carousel (pq: 18 blocks = 432 ms) plus the
+    # key's age; the backward era (40 blocks) holds two pq carousel passes.
+    fwd = L.forward_config(era_blocks=48)
+    bwd = L.backward_config(era_blocks=40)
     enclave, external, psk = L.make_link(mode, fwd, bwd, on_enclave_data=got_e.extend, on_external_data=got_x.extend)
     atk, budget = collections.Counter(), {}
     hist = {fwd.packet_size: collections.deque(maxlen=256), bwd.packet_size: collections.deque(maxlen=256)}
@@ -883,8 +957,8 @@ def microbench(mode):
     # per-era key exchange: one key generation, one encapsulation and one decapsulation per end per era
     X = L.Exchange(mode)
     reps = 20 if mode == "classical" else 10
-    t = time.perf_counter(); pairs = [X.keygen() for _ in range(reps)]; kg_us = (time.perf_counter() - t) / reps * 1e6
-    s_sk, s_pk = L.Exchange.generate_identity(); r_sk, r_pk = L.Exchange.generate_identity()
+    s_sk, s_pk = L.Exchange.generate_identity(mode); r_sk, r_pk = L.Exchange.generate_identity(mode)
+    t = time.perf_counter(); pairs = [X.keygen(s_pk) for _ in range(reps)]; kg_us = (time.perf_counter() - t) / reps * 1e6
     t = time.perf_counter(); encs = [X.encaps(ek, s_sk, r_pk) for ek, _ in pairs]; en_us = (time.perf_counter() - t) / reps * 1e6
     t = time.perf_counter(); sss = [X.decaps(dk, ct, r_sk, s_pk) for (_, dk), (ct, _) in zip(pairs, encs)]; de_us = (time.perf_counter() - t) / reps * 1e6
     assert all(ss == enc_ss for ss, (_, enc_ss) in zip(sss, encs))
@@ -907,7 +981,7 @@ def live_sweep(mode, seconds=1.5):
     best = None
     for pps in (1000, 2000, 4000, 6000):
         got_e, got_x = [0], [0]
-        fwd = L.forward_config(interval=1.0 / pps, era_blocks=max(12, int(pps / 22)))      # ~1 s eras, room for the pq carousel
+        fwd = L.forward_config(interval=1.0 / pps)      # eras keep the preset's 0.99 s (era_blocks_at_rate)
         bwd = L.backward_config()
         enclave, external, _ = L.make_link(mode, fwd, bwd, on_enclave_data=lambda b: got_e.__setitem__(0, got_e[0] + len(b)),
                                            on_external_data=lambda b: got_x.__setitem__(0, got_x[0] + len(b)))

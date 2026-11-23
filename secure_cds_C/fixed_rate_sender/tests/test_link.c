@@ -533,7 +533,7 @@ static received_t *new_received(size_t total)
         exit(2);
     }
     identity_t id;
-    session_identity((const uint8_t *)PASSPHRASE, strlen(PASSPHRASE), ROLE_ENCLAVE, &id);
+    session_identity((const uint8_t *)PASSPHRASE, strlen(PASSPHRASE), ROLE_ENCLAVE, MODE_CLASSICAL, &id);
     memcpy(r->psk, id.psk, 32);
     memcpy(r->static_ss, id.static_ss, 32);
     r->key_rows = channel_key_rows(CH, MODE_CLASSICAL);
@@ -919,6 +919,7 @@ typedef struct {
     struct sockaddr_in to;                    /* the receiving peer                            */
     const channel_t   *ch;
     unsigned           key_rows;
+    link_mode_t        mode;                  /* the peers' mode: the relay derives K0 as they do   */
     attack_t           attack;
     atomic_bool        stop;
     uint64_t           prng;
@@ -971,7 +972,7 @@ static void relay_watch_keys(relay_t *r, const uint8_t *packet)
     if (!r->have_run || memcmp(h.run_id, r->run_id, RUN_ID_BYTES) != 0) {
         identity_t id;
         role_t     receiver = r->ch == &CHANNEL_FORWARD ? ROLE_ENCLAVE : ROLE_EXTERNAL;
-        session_identity((const uint8_t *)PASSPHRASE, strlen(PASSPHRASE), receiver, &id);
+        session_identity((const uint8_t *)PASSPHRASE, strlen(PASSPHRASE), receiver, r->mode, &id);
         run_keys_derive(id.psk, id.static_ss, h.run_id, &r->keys);
         memcpy(r->run_id, h.run_id, RUN_ID_BYTES);
         r->have_run    = 1;
@@ -1117,6 +1118,7 @@ typedef struct {
     int         out_fd;
     int         err_fd;          /* the receiving peer's standard error, for its alarms       */
     unsigned    stall_alarms;    /* "ALARM stall" lines the receiving peer printed            */
+    unsigned    silence_alarms;  /* of those, the ones raised for silence (no datagram at all) */
     uint8_t    *out;             /* what the receiving peer wrote                             */
     size_t      out_len;
     int         sender_status, receiver_status;
@@ -1197,7 +1199,8 @@ static int e2e_send(e2e_t *e, size_t total, size_t base, long pace_us, const att
         r->to.sin_port        = htons(e->recv_port);
         r->to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         r->ch       = ch;
-        r->key_rows = channel_key_rows(ch, strcmp(e->mode != NULL ? e->mode : "classical", "pq") == 0 ? MODE_PQ : MODE_CLASSICAL);
+        r->mode     = strcmp(e->mode != NULL ? e->mode : "classical", "pq") == 0 ? MODE_PQ : MODE_CLASSICAL;
+        r->key_rows = channel_key_rows(ch, r->mode);
         r->attack   = *attack;
         r->prng     = UINT64_C(0x9E3779B97F4A7C15);
         if (r->in_fd < 0 || r->out_fd < 0 || pthread_create(&relay_tid, NULL, relay_thread, r) != 0) {
@@ -1284,7 +1287,7 @@ static void e2e_close(e2e_t *e)
     close(e->out_fd);
 
     /* Its standard error: the alarms it raised (the start-up report and warnings are there too). */
-    e->stall_alarms = 0;
+    e->stall_alarms = e->silence_alarms = 0;
     off_t err_size = lseek(e->err_fd, 0, SEEK_END);
     if (err_size > 0) {
         char *err = malloc((size_t)err_size + 1);
@@ -1294,6 +1297,9 @@ static void e2e_close(e2e_t *e)
             err[got > 0 ? got : 0] = '\0';
             for (const char *p = err; (p = strstr(p, "ALARM stall")) != NULL; p++) {
                 e->stall_alarms++;
+                if (strncmp(p, "ALARM stall: nothing received", 29) == 0) {
+                    e->silence_alarms++;
+                }
             }
             free(err);
         }
@@ -1481,6 +1487,54 @@ static void test_wrong_passphrase_delivers_nothing(void)
     row(e.stall_alarms >= 1, "The receiving peer, flooded with packets it could never authenticate, raised %u stall "
         "alarm(s) (want: at least 1 within %ld s: the check runs on every datagram, by packet count).",
         e.stall_alarms, e.sender_max_s);
+    free_e2e(&e);
+}
+
+/**
+ * The silence alarm (PROTOCOL.md 5.6): the sending peer is frozen for longer
+ * than STALL_ERAS eras of its channel, and the receiving peer, with no packet
+ * to prompt it, reports the silence from its receive loop's poll timeouts.
+ */
+static void test_silence_raises_stall_alarm(void)
+{
+    enum { RUN_MS = 1500, SILENCE_MS = 4500 };
+    e2e_t e;
+    memset(&e, 0, sizeof e);
+    if (e2e_open(&e, ROLE_ENCLAVE, PASSPHRASE, "classical", NULL) != 0) {
+        checks_failed++;
+        note("The receiving peer could not be run.");
+        return;
+    }
+    /* The sending peer, fed nothing: key rows and decoys at the forward rate. */
+    peer_spec_t spec = { .role = ROLE_EXTERNAL, .passphrase = PASSPHRASE, .mode = "classical", .listen = e.send_port,
+                         .dest = e.recv_port, .pps = E2E_FWD_PPS, .stdin_fd = -1, .stdout_fd = -1 };
+    pid_t sender = spawn_peer(&spec);
+    if (sender < 0) {
+        checks_failed++;
+        note("The sending peer could not be run.");
+        e2e_close(&e);
+        free_e2e(&e);
+        return;
+    }
+    sleep_ms(RUN_MS);                        /* the receiver adopts the run and hears its key rows */
+    kill(sender, SIGSTOP);
+    sleep_ms(SILENCE_MS);                    /* more than STALL_ERAS eras at the forward preset (about 3 s) */
+    kill(sender, SIGCONT);
+    sleep_ms(300);
+    kill(sender, SIGINT);
+    int status;
+    waitpid(sender, &status, 0);
+    e2e_close(&e);
+
+    section("The stall alarm on silence (PROTOCOL.md 5.6)");
+    row(WIFEXITED(e.receiver_status) && WEXITSTATUS(e.receiver_status) == 0,
+        "The receiving peer exited with status %d on SIGINT (want: 0).",
+        WIFEXITED(e.receiver_status) ? WEXITSTATUS(e.receiver_status) : -1);
+    row(e.silence_alarms >= 1, "The receiving peer raised %u silence alarm(s) while its peer was frozen for %d ms "
+        "(want: at least 1: %d eras of the forward channel are about 3 s).", e.silence_alarms, SILENCE_MS, STALL_ERAS);
+    row(e.silence_alarms <= 2, "It raised %u silence alarm(s) in all (want: at most 2: one per %d eras of silence).",
+        e.silence_alarms, STALL_ERAS);
+    row(e.out_len == 0, "The receiving peer wrote %zu bytes (want: 0: the sender had nothing to send).", e.out_len);
     free_e2e(&e);
 }
 
@@ -1728,6 +1782,9 @@ static const link_test_t tests[] = {
       "three eras the data rows leave K0 for fresh era keys (the exchange ran over the reverse channel)." },
     { TEST(test_wrong_passphrase_delivers_nothing),
       "A receiving peer holding a different passphrase authenticates nothing and writes nothing." },
+    { TEST(test_silence_raises_stall_alarm),
+      "A peer whose counterpart falls silent raises the stall alarm from its receive loop's\n"
+      "poll timeouts, without a packet to prompt it." },
     { TEST(test_adversary_within_budget),
       "With a relay dropping, tampering, duplicating, reordering, replaying and forging packets\n"
       "and injecting junk and made-up run ids, the stream still arrives intact and nothing injected is delivered." },
