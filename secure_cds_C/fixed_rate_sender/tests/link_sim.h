@@ -100,6 +100,10 @@ static inline bool sim_wire_open(const uint8_t key[32], const uint8_t *packet, s
 #define stderr    sim_stderr
 #define fwrite    sim_fwrite
 #define wire_open sim_wire_open
+/* receiver.c opens with its own #define _DEFAULT_SOURCE; glibc's <features.h> has already set it to 1
+ * (under _GNU_SOURCE), and two different definitions draw a warning.  The system headers are read
+ * by now, so the macro has done its work: drop it and let receiver.c define it afresh. */
+#undef _DEFAULT_SOURCE
 #include "../src/receiver.c"
 #undef wire_open
 #undef fwrite
