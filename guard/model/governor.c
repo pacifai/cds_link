@@ -1,0 +1,275 @@
+/*
+ * governor.c -- the accelerator guard's policy (SPEC/PROTOCOL-guard.md
+ * section 6; datapath.h): the two classes of outbound traffic, the release
+ * clock and bucket, the inbound allow-list, and the sealing and restoring of
+ * records.
+ *
+ * Outbound, every TLP from the accelerator is held and released only on the
+ * governor's clock, in the order it came:
+ *
+ *   sealed     a write into the sealed window is turned into records of one
+ *              fixed size, written at the window's next addresses whatever
+ *              address the accelerator chose, and encrypted under a key the
+ *              host does not hold.  Released as fast as the tunnel takes them.
+ *   readable   anything else is charged to the bucket in full, header
+ *              included, plus READABLE_TLP_CHARGE_BYTES for its place among
+ *              the sealed records.  It waits until the bucket covers it, and
+ *              everything behind it waits too, so order is never changed.
+ *
+ * The bucket gains readable_bytes_per_era / release_intervals_per_era bytes
+ * per interval, less RELEASE_PATTERN_CHARGE_BYTES for what the interval's
+ * counts can say, and holds at most burst_bytes.  So over any T intervals,
+ * what the host can learn from the accelerator through this guard is at most
+ *     burst_bytes + T x readable_bytes_per_era / release_intervals_per_era
+ * bytes (guard_constants.h, section 5, has the accounting).  The bucket and
+ * the clock outlive runs: a restart does not refill them.
+ */
+
+#include <string.h>
+
+#include "bytes.h"
+#include "datapath.h"
+#include "kdf.h"
+
+enum { CLASS_READABLE = 0, CLASS_SEALED = 1, HELD_PREFIX_BYTES = 4 };
+
+/* Whether [address, address + span) lies inside [base, base + bytes). */
+static bool in_range(uint64_t address, uint64_t span, uint64_t base, uint64_t bytes)
+{
+    return address >= base && span <= bytes && address - base <= bytes - span;
+}
+
+void gov_restart(datapath_t *dp)
+{
+    governor_t *g = &dp->gov;
+    byteq_clear(&g->held);
+    secure_zero(&g->seal, sizeof g->seal);
+    secure_zero(&g->unseal, sizeof g->unseal);
+    g->seal_sequence  = 0;
+    g->unseal_refused = false;
+    g->unseal_wanted  = false;
+    g->loaded         = false;                 /* one policy per run; the bucket and the clock stay as they are */
+}
+
+bool gov_active(const datapath_t *dp)
+{
+    return dp->cfg.role == HELLO_ROLE_ACCELERATOR && dp->gov.loaded && dp->gov.policy.profile == POLICY_GUARDED;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Outbound                                                                 */
+/* ------------------------------------------------------------------------ */
+
+static void hold(governor_t *g, uint8_t class, const uint8_t *tlp, size_t length)
+{
+    uint8_t prefix[HELD_PREFIX_BYTES] = { class, 0, (uint8_t)(length >> 8), (uint8_t)length };
+    byteq_put(&g->held, prefix, sizeof prefix);
+    byteq_put(&g->held, tlp, length);
+}
+
+/* Seals `length` bytes the accelerator wrote at `offset` of the window into one record, as a write TLP. */
+static unsigned seal_record(governor_t *g, uint64_t offset, const uint8_t *data, unsigned length,
+                            uint8_t out[TLP_BYTES_MAX])
+{
+    uint8_t record[SEAL_RECORD_BYTES];
+    uint8_t inner[SEAL_INNER_BYTES];
+    uint8_t nonce[KDF_NONCE_BYTES];
+
+    memset(inner, 0, sizeof inner);
+    store_u64_be(inner, offset);
+    store_u32_be(inner + 8, length);
+    memcpy(inner + SEAL_INNER_HEADER, data, length);
+
+    memcpy(record, g->seal_run_id, 32);
+    store_u64_be(record + 32, g->seal_sequence);
+    kdf10_nonce(g->seal.salt, g->seal_sequence, nonce);
+    aes256gcm_seal(&g->seal.key, nonce, record, SEAL_CLEAR_BYTES, inner, sizeof inner,
+                   record + SEAL_CLEAR_BYTES, record + SEAL_RECORD_BYTES - CELL_TAG_BYTES);
+    secure_zero(inner, sizeof inner);
+
+    uint64_t places  = g->policy.sealed_bytes / SEAL_RECORD_BYTES;
+    uint64_t address = g->policy.sealed_base + (g->seal_position % places) * SEAL_RECORD_BYTES;
+    g->seal_sequence++;
+    g->seal_position++;
+    return tlp_build_mwr(out, g->policy.sealed_requester, 0, address, record, SEAL_RECORD_BYTES);
+}
+
+bool gov_submit(datapath_t *dp, const uint8_t *tlp, const tlp_info_t *info)
+{
+    governor_t     *g = &dp->gov;
+    const policy_t *p = &g->policy;
+
+    bool sealed = info->kind == TLP_MWR && g->seal.valid && p->sealed_bytes >= SEAL_RECORD_BYTES
+               && in_range(info->address, info->payload_bytes, p->sealed_base, p->sealed_bytes);
+    if (!sealed) {
+        /* The default class: a byte the guard did not encrypt itself is a byte it counts. */
+        if (byteq_room(&g->held) < HELD_PREFIX_BYTES + info->total_bytes) {
+            return false;
+        }
+        hold(g, CLASS_READABLE, tlp, info->total_bytes);
+        return true;
+    }
+
+    unsigned records = (info->payload_bytes + SEAL_DATA_MAX - 1) / SEAL_DATA_MAX;
+    if (byteq_room(&g->held) < records * (size_t)(HELD_PREFIX_BYTES + 16 + SEAL_RECORD_BYTES)) {
+        return false;
+    }
+    const uint8_t *data = tlp + info->header_bytes;
+    for (unsigned done = 0; done < info->payload_bytes; ) {
+        uint8_t  record_tlp[TLP_BYTES_MAX];
+        unsigned part = info->payload_bytes - done < SEAL_DATA_MAX ? info->payload_bytes - done : SEAL_DATA_MAX;
+        unsigned n    = seal_record(g, info->address - p->sealed_base + done, data + done, part, record_tlp);
+        hold(g, CLASS_SEALED, record_tlp, n);
+        done += part;
+    }
+    return true;
+}
+
+void gov_tick(datapath_t *dp)
+{
+    governor_t *g = &dp->gov;
+
+    if (g->interval_cells == 0 || ++g->into_interval < g->interval_cells) {
+        return;
+    }
+    g->into_interval = 0;
+
+    /* A release interval begins.  The bucket is refilled whether or not anything waits. */
+    uint32_t burst = g->policy.burst_bytes;
+    g->tokens = g->tokens + g->refill > burst ? burst : g->tokens + g->refill;
+
+    unsigned sealed = 0, readable = 0;
+    while (g->held.used != 0 && gov_active(dp)) {
+        uint8_t prefix[HELD_PREFIX_BYTES];
+        uint8_t tlp[TLP_BYTES_MAX];
+        byteq_peek(&g->held, 0, prefix, sizeof prefix);
+        size_t length = (size_t)prefix[2] << 8 | prefix[3];
+
+        if (byteq_room(&dp->to_tunnel) < length) {
+            break;                                           /* the tunnel is backed up: next interval */
+        }
+        if (prefix[0] == CLASS_SEALED) {
+            if (sealed == SEALED_PER_INTERVAL_MAX) {
+                break;
+            }
+            sealed++;
+            dp->n.sealed_records++;
+            dp->n.sealed_bytes += length;
+        } else {
+            size_t cost = length + READABLE_TLP_CHARGE_BYTES;
+            if (cost > g->tokens || readable == READABLE_PER_INTERVAL_MAX) {
+                dp->n.cap_waits++;
+                dp->alarms |= ALARM_CAP;
+                break;                                       /* and everything behind it: order is kept */
+            }
+            g->tokens -= (uint32_t)cost;
+            readable++;
+            dp->n.readable_tlps++;
+            dp->n.readable_bytes += length;
+        }
+        byteq_peek(&g->held, HELD_PREFIX_BYTES, tlp, length);
+        byteq_drop(&g->held, HELD_PREFIX_BYTES + length);
+        byteq_put(&dp->to_tunnel, tlp, length);
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* Inbound                                                                  */
+/* ------------------------------------------------------------------------ */
+
+/* Whether one allow-list row lets this TLP through. */
+static bool allowed(const policy_t *p, const tlp_info_t *t)
+{
+    for (uint32_t i = 0; i < p->allow_count; i++) {
+        if ((p->allow[i].kinds & (uint32_t)t->kind) == 0) {
+            continue;
+        }
+        bool addressed = t->kind == TLP_MRD || t->kind == TLP_MWR || t->kind == TLP_IO;
+        if (addressed && p->allow[i].bytes != 0) {
+            uint64_t span = t->kind == TLP_IO ? 4 : 4 * (uint64_t)t->length_words;
+            if (!in_range(t->address, span, p->allow[i].base, p->allow[i].bytes)) {
+                continue;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+/* A write into the unseal window: a sealed record offered for restore. */
+static gov_verdict_t restore(datapath_t *dp, const uint8_t *tlp, const tlp_info_t *info,
+                             uint8_t out[TLP_BYTES_MAX], size_t *out_len)
+{
+    governor_t       *g      = &dp->gov;
+    const uint8_t    *record = tlp + info->header_bytes;
+    const key_slot_t *key    = NULL;
+    uint8_t           inner[SEAL_INNER_BYTES];
+    uint8_t           nonce[KDF_NONCE_BYTES];
+    bool              ok     = info->payload_bytes == SEAL_RECORD_BYTES;
+
+    if (ok) {
+        if (g->seal.valid && memcmp(record, g->seal_run_id, 32) == 0) {
+            key = &g->seal;                                  /* a record of this run */
+        } else if (memcmp(record, g->unseal_run_id, 32) == 0 && (g->unseal.valid || g->unseal_refused)) {
+            key = g->unseal.valid ? &g->unseal : NULL;       /* of the run asked for last */
+            ok  = key != NULL;
+        } else {
+            memcpy(g->unseal_wanted_run_id, record, 32);     /* of another run: firmware must derive its key */
+            g->unseal_wanted = true;
+            return GOV_WAIT;
+        }
+    }
+    if (ok) {
+        kdf10_nonce(key->salt, load_u64_be(record + 32), nonce);
+        ok = aes256gcm_open(&key->key, nonce, record, SEAL_CLEAR_BYTES, record + SEAL_CLEAR_BYTES, sizeof inner,
+                            record + SEAL_RECORD_BYTES - CELL_TAG_BYTES, inner);
+    }
+    if (ok) {
+        uint64_t offset = load_u64_be(inner);
+        uint32_t length = load_u32_be(inner + 8);
+        uint64_t target = g->policy.restore_base + offset;
+        ok = length >= 4 && length <= SEAL_DATA_MAX && length % 4 == 0 && (offset & 3) == 0 && target >= offset;
+        if (ok) {
+            *out_len = tlp_build_mwr(out, info->requester_id, info->tag, target, inner + SEAL_INNER_HEADER, length);
+            ok = *out_len != 0;
+        }
+    }
+    secure_zero(inner, sizeof inner);
+    if (!ok) {
+        dp->n.unseal_failures++;
+        dp->alarms |= ALARM_UNSEAL;
+        return GOV_DROP;
+    }
+    dp->n.unsealed_records++;
+    return GOV_REPLACED;
+}
+
+gov_verdict_t gov_inbound(datapath_t *dp, const uint8_t *tlp, const tlp_info_t *info,
+                          uint8_t out[TLP_BYTES_MAX], size_t *out_len)
+{
+    const policy_t *p = &dp->gov.policy;
+
+    if (!dp->gov.loaded || p->profile != POLICY_GUARDED) {
+        return GOV_PASS;
+    }
+    if (dp->cfg.role == HELLO_ROLE_ACCELERATOR && info->kind == TLP_MWR && p->unseal_bytes != 0
+        && in_range(info->address, info->payload_bytes, p->unseal_base, p->unseal_bytes)) {
+        return restore(dp, tlp, info, out, out_len);
+    }
+    if (allowed(p, info)) {
+        return GOV_PASS;
+    }
+    if (info->non_posted) {
+        /* The requester is waiting for an answer: refuse in the accelerator's place.  The refusal
+         * is the guard's own, fixed by the request and the policy, so it bypasses the governor. */
+        uint8_t refusal[12];
+        if (byteq_room(&dp->to_tunnel) < sizeof refusal) {
+            return GOV_WAIT;
+        }
+        tlp_build_refusal(refusal, 0, info);
+        byteq_put(&dp->to_tunnel, refusal, sizeof refusal);
+    }
+    dp->n.filter_refused++;
+    dp->alarms |= ALARM_FILTER;
+    return GOV_DROP;
+}

@@ -1,29 +1,44 @@
 # Cross-Domain Solution for an SL5 data center
 
-Projects related to the SL5 CDS work at Pacifai: a secure two-way link between a Weights Enclave and the External environment of an [SL5](https://sl5.org/) data center, and an instrument for measuring the covert channels such a link must bound.
+Projects related to the SL5 CDS work at Pacifai: two secure links for an [SL5](https://sl5.org/) data center, and an instrument for measuring the covert channels such links must bound.
 
-The link is two one-way data diodes.  Each sends fixed-size packets at a constant rate, authenticated and encrypted under keys that change about once a second, with losses repaired by erasure coding and never by acknowledgements.  The backward channel's rate is the exfiltration bound.  The only interactions between the threads happen locally through a lock-free mailbox that passes key material from one thread to another.
+**The edge link** (protocol version 9) joins a Weights Enclave to the External environment over Ethernet.  It is two one-way data diodes.  Each sends fixed-size packets at a constant rate, authenticated and encrypted under keys that change about once a second, with losses repaired by erasure coding and never by acknowledgements.  The backward channel's rate is the exfiltration bound.
 
-Start with the slides in [`Overview.pptx`](Overview.pptx), then [`PROTOCOL.md`](PROTOCOL.md) for the protocol and [`secure_cds_C/README.md`](secure_cds_C/README.md) for building and testing.
+**The guard** (protocol version 10) sits in the PCIe link between a host and an accelerator, as a pair of devices: one at the host's root port, one at the accelerator.  Between them every byte travels in sealed cells of one size, one per cell time, under the same once-a-second key schedule.  At the accelerator's side a governor sorts what leaves into sealed output, which the host cannot read, and readable output, which is metered.  What is here is the protocol, a bit-exact C model of the datapath, the control plane as firmware, and `softguard`, which runs the two as a program; there is no hardware design yet.
+
+The two links share their key schedule, their primitives and their conventions, and share no key.
+
+Start with the slides in [`docs/Overview.pptx`](docs/Overview.pptx).  Then, for the edge link, [`SPEC/PROTOCOL-edge.md`](SPEC/PROTOCOL-edge.md); for the guard, [`SPEC/PROTOCOL-guard.md`](SPEC/PROTOCOL-guard.md).  [`docs/BUILDING.md`](docs/BUILDING.md) covers building and testing both.
 
 ## Layout
 
 ```
 cds_link/
 ├── README.md                 this file
-├── Overview.pptx             the slides: approach, threats, measured results
-├── PROTOCOL.md               the protocol both implementations follow (version 9)
-├── cds_link.xcworkspace      the Xcode workspace: the three directories below
-├── secure_cds_py/            the Python implementation, the reference the C is checked against byte for byte
-├── secure_cds_C/             the C implementation, written for an eventual FPGA
-│   ├── Makefile              every build and test target (`make help`)
-│   ├── primitives/           the C cryptography and erasure code, with vendored libraries to check against
-│   ├── fixed_rate_sender/    the C peer, `cdslink`, and its unit, end-to-end, interop and scaling tests
-│   └── formal/               Lean 4 proofs of the protocol's properties
-└── timing_channel/           a testbed that measures how much a network covert channel can carry
+├── Makefile                  every build and test target (`make help`)
+├── SPEC/
+│   ├── PROTOCOL-edge.md      the edge link's protocol (version 9)
+│   ├── PROTOCOL-guard.md     the guard's protocol (version 10)
+│   └── REGISTERS.md          the guard's register map: all that its firmware may do to its datapath
+├── core/                     shared by both links: C11, no allocation
+│   ├── primitives/           cryptography, erasure code and key derivations, with vendored libraries to check against
+│   ├── include/, src/        the era exchange, long-term identities, the once-per-era key schedule
+├── edge/                     the edge link's C peer, `cdslink`, and its tests
+├── guard/                    the guard
+│   ├── model/                the bit-exact C model of the datapath: what will be hardware
+│   ├── fw/                   the control plane: what will be firmware
+│   ├── softguard/            the two as one program: a guard with no hardware
+│   └── tests/                unit tests, a guard pair in one process, the threat suite, a two-process demo
+├── ref/                      the Python references the C is checked against byte for byte
+├── formal/                   Lean 4 proofs of both protocols' properties
+├── tools/                    rcalc.py (the guard's budgets), guard_keygen (key files), tlp.py (TLP streams)
+├── timing_channel/           a testbed that measures how much a network covert channel can carry
+├── docs/                     the slides, and the build and test guide
+├── cds_link.xcworkspace      the Xcode workspace
+└── secure_cds_C.xcodeproj    the Xcode project: the folders above, and schemes all, test, guard and proofs that run `make`
 ```
 
 Each directory's README lists its own files.
 
 ---
-*Much of this code is Claude generated from the author's designs, and has been checked by the author.*
+*Much of this code is Claude generated from the author's designs.  The edge link, the primitives it uses and its proofs have been checked by the author.  The guard (`guard/`, `formal/CdsLink/Guard/`, `ref/guard_ref.py`, `tools/`, and the version-10 additions under `core/`) is new and has not been yet.*

@@ -2,7 +2,7 @@
 
 A controlled sender/receiver pair for **measuring how much data a network covert channel can carry**, so you can quantify your own exfiltration risk and size defenses against it. The client encodes a known random payload across a configurable set of covert dimensions, scales the rate to find the breaking point, and reports per-dimension survival plus the aggregate throughput a path sustains. The server decodes to a file for independent verification.
 
-In this repository it sizes the question the secure link in [../secure_cds_C](../secure_cds_C) answers with fixed-size packets at a constant rate: how much a sender can leak through the timing and shape of its traffic.
+In this repository it sizes the question the secure link in [../edge](../edge) answers with fixed-size packets at a constant rate: how much a sender can leak through the timing and shape of its traffic.
 
 `python3 selftest.py` checks the coder, the dimension toggles and the scoring offline, with no network.
 

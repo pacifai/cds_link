@@ -1,0 +1,185 @@
+--- On the tunnel hop: an interposer between the two guards
+
+  PASS  Reading the traffic
+        256 cells recorded while 497 kB of one repeated 4 kB write crossed each way: the write's
+        bytes appear in none of them, and no two cells begin alike
+
+  PASS  Watching cell size and volume
+        idle 512 cells, busy 512 cells (488 of them carrying data) in the same 512 cell times: every
+        cell is 4108 bytes with the same header, and the one bit that varies, the key epoch, flips 8
+        times in both: an observer cannot tell a busy link from an idle one
+
+  PASS  Send rate independent of data
+        idle 1280 cells, busy 1280, in 1280 cell times (ratio 1.000): one cell per cell time
+        whatever the load; the link clock does the pacing
+
+  PASS  Injecting random cells
+        7 cells injected over 24 eras.  14 cells refused; the tag alarm ended the run 7 times, and
+        each time the pair started a new one (8 runs).  Delivered meanwhile: 2568 + 2554 writes,
+        every one intact and in order; 42 lost with the runs that ended.  Link up and data intact
+        once it stopped.
+
+  PASS  Forging with a genuine header
+        7 cells forged with a genuine cell header over 24 eras.  14 cells refused; the tag alarm
+        ended the run 7 times, and each time the pair started a new one (8 runs).  Delivered
+        meanwhile: 2568 + 2554 writes, every one intact and in order; 42 lost with the runs that
+        ended.  Link up and data intact once it stopped.
+
+  PASS  Corrupting cells
+        7 cells altered by one bit over 24 eras.  14 cells refused; the tag alarm ended the run 7
+        times, and each time the pair started a new one (8 runs).  Delivered meanwhile: 2568 + 2554
+        writes, every one intact and in order; 42 lost with the runs that ended.  Link up and data
+        intact once it stopped.
+
+  PASS  Dropping cells
+        7 cells dropped over 24 eras.  14 cells refused; the tag alarm ended the run 7 times, and
+        each time the pair started a new one (8 runs).  Delivered meanwhile: 2554 + 2552 writes,
+        every one intact and in order; 58 lost with the runs that ended.  Link up and data intact
+        once it stopped.
+
+  PASS  Replaying cells
+        7 cells repeated over 24 eras.  14 cells refused; the tag alarm ended the run 7 times, and
+        each time the pair started a new one (8 runs).  Delivered meanwhile: 2568 + 2554 writes,
+        every one intact and in order; 42 lost with the runs that ended.  Link up and data intact
+        once it stopped.
+
+  PASS  Reordering cells
+        7 cells swapped with the next over 24 eras.  21 cells refused; the tag alarm ended the run 7
+        times, and each time the pair started a new one (8 runs).  Delivered meanwhile: 2554 + 2552
+        writes, every one intact and in order; 58 lost with the runs that ended.  Link up and data
+        intact once it stopped.
+
+  PASS  Dropping the cells before a key change
+        the last two cells before each of 9 key changes dropped, with one write filling each cell so
+        that the framing has no gap to see: every time, the first cell under the new key failed its
+        tag (the counter is the cell's position in the run and does not restart with a key), the run
+        ended and a new one began; 1140 writes delivered meanwhile, all intact and in order, none
+        skipped silently.  Before this was fixed, these writes were deleted without an alarm
+
+  PASS  Delaying the stream
+        one direction held back for two eras and released in a burst of 128 cells: every cell still
+        opened (order is all the receiver needs), data intact, no run ended; the other direction's
+        next key could not be confirmed meanwhile and its sender raised the stall alarm x1, within
+        its grace of 3 eras (a longer hold fails closed: see `Late key`)
+
+  PASS  Replaying a recorded earlier run
+        a whole earlier run of the host (3 HELLOs, 226 sealed cells) played back at the accelerator
+        guard in a later run: the old HELLO made it start over (1 restart: a denial of service, as
+        cutting the link is) under a fresh nonce of its own, so the old run's keys did not recur: 0
+        of the 226 sealed cells opened, no run was keyed from the recording, 0 of its writes were
+        delivered again; link up and data intact afterwards
+
+  PASS  Injecting HELLOs  [new]
+        30 forged HELLOs (three made-up nonces, each used ten times), each just after the link came
+        up: each ended the run (HELLOs are not authenticated: a denial of service open to anyone on
+        the hop, who could as well alter one cell), and each time the host guard answered from a
+        fresh nonce of its own: 0 of the 30 bootstrap keys it derived repeated; 372 + 419 writes
+        still delivered between them, all intact; link up within two short eras once it stopped
+
+  PASS  Reflecting cells at their sender  [new]
+        a host guard's own sealed cell sent back to it: refused (each direction has its own root,
+        key and header flag), tag alarm, new run; nothing delivered from it
+
+  PASS  Live attack, both directions
+        both directions under interference for 200 eras (injected 17, forged 21, altered 22, dropped
+        11, repeated 19): 88 runs; 19668 + 19604 writes delivered, every one intact and in order, 0
+        altered, repeated or misplaced; 432 lost with the runs that ended; link up and data intact
+        once it stopped
+
+--- With keys: stolen secrets, a copied guard, a quantum computer
+
+  PASS  Recording now, decrypting later
+        a run recorded from its first HELLO (67 cells of the host's); four eras later every
+        long-term secret of both guards is stolen: the thief derives the bootstrap key and opens 31
+        of 31 bootstrap cells (public keys and filler), and 0 of the 31 cells sealed under the first
+        era key; that key is in neither guard's memory any more (the right key opens them, so the
+        attempt was otherwise right)
+
+  PASS  Breaking into a guard
+        the accelerator guard's whole state copied at era 2 (long-term secrets, roots, 6 key slots
+        and decapsulation keys); three eras later none of them opens a data cell: the cell's key
+        came from a key pair made after the copy (3 of the copy's decapsulation keys accept the
+        later CT and yield a different key)
+
+  PASS  Stealing the pre-shared key (decrypt)
+        with the pre-shared key alone, 130 attempts on 65 recorded cells, bootstrap and era-keyed,
+        all fail: every key also needs the static secret (the two identities and the pair secret);
+        with it the bootstrap cells open (32), so the attempts were otherwise right
+
+  PASS  Stealing the pre-shared key (impersonate)
+        an impostor accelerator guard holding the pre-shared key and no identity: its HELLO is
+        answered (HELLOs are not authenticated), but none of its cells opens at the host guard (0
+        over 30 runs), no era is keyed, no TLP passes either way; the host guard raises the stall
+        alarm and starts over every 4 short eras
+
+  PASS  Stolen identity key + pre-shared key
+        a thief holding the host guard's own key file poses as the accelerator guard to it: the
+        bootstrap key follows from that file, so a run opens and control cells are exchanged (up to
+        32 opened in a run), but every era key also needs the accelerator guard's identity secrets:
+        the thief's CT gives the host guard a different key than the thief has, the first cell under
+        it fails, and the run ends (52 runs, a denial of service); no era is keyed both ways, no TLP
+        is read or injected
+
+  PASS  Quantum adversary + leaked pre-shared key
+        the pre-shared key and every X25519 secret handed to the attacker: the bootstrap key still
+        needs the pair secret (0 of 35 bootstrap cells open); and with the run's root handed over as
+        well, the key of era 2 still needs the three ML-KEM secrets: the cell does not open with the
+        X25519 terms alone, and does with both (so the attempt was otherwise right)
+
+  PASS  Quantum adversary + leaked pre-shared key (active)
+        the pre-shared key and every X25519 secret held (the accelerator guard's real X25519
+        identity included), but no key file: the bootstrap key needs the pair secret, so not one
+        forged cell opens at the host guard (0 over 30 runs); no era is keyed, no TLP passes:
+        reading, injecting or altering needs a guard's key file
+
+  PASS  Peer restart
+        the accelerator guard restarted: the host guard saw its new HELLO, ended its own run and
+        joined the new one (both nonces fresh); both directions under era keys again after 37 cell
+        times (two short eras), 4 writes in flight lost with the old run, then data intact both ways
+
+--- At the ends: the guards' own firmware, the host, the accelerator
+
+  PASS  Late key  [new]
+        the peer stops confirming keys: stall alarm at the first era boundary missed, the current
+        key kept for its grace of 2 eras and no longer (191 cells under it, limit 192), then the
+        sender fails closed: no data, HELLO only; the pair relinks when the peer answers again
+
+  PASS  Firmware that never replaces a key  [new]
+        both control planes hung with the link up: each datapath went on sealing under its key for
+        exactly 192 cells ((1 + grace) eras), then wiped it itself and stopped carrying data: the
+        key limit does not depend on firmware; alarm raised, new run once firmware returned
+
+  PASS  Data before era keys  [new]
+        under the bootstrap key 8 of 8 TLPs offered were refused and no DATA cell was sent; a DATA
+        cell sealed under the real bootstrap key, as a faulty guard might send, was refused by the
+        receiving datapath (protocol alarm, run ended, nothing delivered): application data needs an
+        era key at both ends
+
+  PASS  Host reads protected memory  [new]
+        the host reads and writes six ranges outside the allow-list (restore target, sealed window,
+        low memory, either side of the permitted range, above 4 GiB): none of the 12 requests
+        reaches the accelerator; each read is answered Unsupported Request by the guard (6), each
+        write dropped; filter alarm; the one read inside the permitted range passes
+
+  PASS  Accelerator floods readable output  [new]
+        an accelerator offering all the readable output it can for 60 eras (1954 TLPs: completions,
+        interrupts, writes outside the window): 1101 TLPs left, 384519 bytes with their charges,
+        against a bound of 384780 bytes (cap 6400 bytes per era, less the release pattern's charge);
+        the bound held at every cell time and was 99 % used; cap alarm raised; the rest waits in
+        order
+
+  PASS  Signalling through sealed traffic  [new]
+        an accelerator spelling out secret bits in the sizes, addresses, requester ids and tags of
+        24 writes into the sealed window, against 24 writes spelling zeros: the host sees the same
+        thing both times, 24 records of 4096 bytes at the window's next addresses, one requester id,
+        tag 0, arriving at the same cell times (the two views hash alike); the data appears in
+        neither; what remains is how many records each release interval carries, which the cap is
+        charged for
+
+  PASS  Tampering with sealed records  [new]
+        the host offers 7 records for restore: six it altered (a data bit, the sequence number, a
+        body spliced from another record, the tag, the run id, one made up) and one genuine; the six
+        are refused and nothing of them reaches the accelerator; the genuine one is restored to the
+        offset it was sealed from
+
+  -> 30 scenarios, 0 unexpected failures, 0 documented gaps

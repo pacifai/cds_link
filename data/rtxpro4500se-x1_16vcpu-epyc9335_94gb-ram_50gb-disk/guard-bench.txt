@@ -1,0 +1,91 @@
+== 1. The cipher: AES-256-GCM over one cell (4,096 bytes sealed, 12 bytes of associated data)
+                                          seal      open   one core    engines for    engines for
+  implementation                            µs        µs     Gbit/s   PCIe 5.0 x16   PCIe 6.0 x16
+  the model (reference, table S-box)    123.54    132.20       0.26           3915           7346
+  OpenSSL (hardware AES, this machine)      0.35      0.32      99.20             10             19
+
+  Engines: how many cores, or cipher engines of that speed, one guard needs to seal one direction
+  and open the other at the link's full rate.  Hardware AES-GCM cores in FPGAs and ASICs run tens to
+  hundreds of Gbit/s each.
+
+== 2. The control plane: one era's key exchange, per guard (a key pair made, a CT made, a CT opened)
+                                                 key pair     encaps     decaps      total       share of
+  exchange                                             ms         ms         ms         ms      a 1 s era
+  guard: X25519 + ML-KEM-1024 (this model's C)       1.11       3.10       2.32       6.53          0.65 %
+  edge link: X25519 + ML-KEM-768 (same code)         0.90       2.84       2.10       5.84          0.58 %
+
+  Most of the time is X25519 (the in-house code is slow: about 0.5 ms an operation).  An embedded core
+  ten times slower than this one would still spend a few per cent of each era on it.
+
+== 3. The whole model: a guard pair in one process (datapath model and firmware, reference cipher)
+  power-on (identities from a passphrase)       7.2 ms
+  bring-up, power-on to link up                91.7 ms on this machine; 131 cell times (two short eras of 64 cell times)
+  saturated both ways                          1807 cells a second each way (1000 cell times in 0.55 s)
+                                               58.8 Mbit/s of TLPs each way
+
+  That is softguard's ceiling on this machine: the reference cipher, not the protocol, sets it.
+
+== 4. Memory: what one guard holds
+  datapath (model/)    3217544 bytes, of which three TLP queues of 1024 KiB
+  one key slot             264 bytes (an expanded AES-256 key, its hash key, nonce salt, flags)
+  control plane          43608 bytes, of which 24320 bytes the schedule (key pairs kept for 3 eras)
+
+  The queues are what a hardware guard needs as buffer: RX_WINDOW_BYTES = 256 KiB of receive window
+  covers the round trip of credit across the tunnel.
+./tests/bench_guard_logic 
+
+Guard benchmark, logic build: the cipher is replaced by a copy; use this build for nothing else
+
+== 5. The datapath model's work per cell, the cipher replaced by a copy (includes making the TLPs fed in)
+  workload                                                    ns a cell
+  idle: FILL both ways                                             2778
+  256-byte writes, one way, saturating (16 writes a cell)          8249
+  4 KB writes, both ways, saturating                               8313
+  guarded: 256-byte completions through the governor               3920
+
+  For scale, a cell time is 65.3 ns at PCIe 5.0 x16 and 34.8 ns at 6.0.
+  Most of this is the model copying and wiping 4 KB buffers (the wipes byte by byte, so the compiler cannot
+  drop them), which a hardware datapath does not do: it streams a cell through in 64 clocks of a 512-bit bus.
+  What the figures do show: the per-cell work is small and fixed, and the governor adds little to it.
+
+== 6. The throughput ratio R measured on the model (tunnel against plain link, same TLPs)
+  R: payload bytes per wire byte on the tunnel, over the same on a plain link (a ratio, no unit)
+                                       R         R            R
+  accelerator's payload, bytes  measured     rcalc    flit mode
+  256                             1.0194    1.0194       0.9922
+  512                             1.0053    1.0053       0.9922
+  1024                            0.9979    0.9979       0.9922
+  2048                            0.9941    0.9941       0.9922
+  4096                            0.9922    0.9922       0.9922
+
+  Measured from the bytes delivered at the far side over the cells sent, so it includes how TLPs actually
+  pack: they straddle cells, and every cell is full when the sender has enough waiting.  rcalc assumes
+  the same; agreement to the third place is the check.  Firmware adds three control cells per era.
+
+  The same as payload throughput, one direction, Gbit/s of TLP payload (DLLPs not counted)
+                                 PCIe 5.0 x16                    PCIe 6.0 x16                 
+  accelerator's payload, bytes      plain   tunnel  end to end      plain   tunnel  end to end
+  256                               460.9    469.8       460.9      888.5    881.5       881.5
+  512                               481.5    484.1       481.5      915.4    908.3       908.3
+  1024                              492.6    491.5       491.5      929.5    922.2       922.2
+  2048                              498.3    495.3       495.3      936.7    929.4       929.4
+  4096                              501.2    497.3       497.3      940.3    933.0       933.0
+
+  R above 1 is not a faster link.  Below PCIe 6 each TLP on a plain hop pays 8 bytes of framing; the
+  tunnel pays it once per cell and packs the inner TLPs back to back, so at small payloads it carries
+  more payload per wire byte than a plain hop does.  But the plain hops on either side still carry
+  every TLP with its own framing, so end to end the guarded link runs at the plain hop's rate whenever
+  R > 1, and at R times it otherwise.  In flit mode both pay framing per flit and R is the cell's own
+  efficiency, 4,076 / 4,108.
+
+== 7. Latency through a guard pair, from offered to delivered, in cell times (1 KB writes, one way)
+  load        min    p50    p99    max   PCIe 5.0: p50 / max   PCIe 6.0: p50 / max
+  (of cap.)                (cell times)
+      10 %      1      1      1      2   65 / 131 ns           35 / 70 ns
+      50 %      1      1      2      3   65 / 196 ns           35 / 104 ns
+      90 %      1      2      4      7   131 / 457 ns          70 / 244 ns
+      99 %      1      5     40     49   327 / 3201 ns         174 / 1706 ns
+
+  1 cell time = offered and carried in the same cell.  The spread at light load is the wait for the next
+  cell boundary and a write straddling two cells; under heavy load it is queueing, as on any link near
+  capacity.  Not included: SerDes, the guards' cipher pipelines, the two plain hops.

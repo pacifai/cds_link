@@ -1,0 +1,23 @@
+# core
+## What the two links share
+
+The edge link ([../edge](../edge), protocol version 9) and the guard ([../guard](../guard), version 10) manage keys the same way: long-term identities, a root per run, and once per era a fresh exchange per direction, driven by that direction's receiver.  The code for that is here, used by both.  It is C11 with no allocation and no system calls, except that `session.c` reads key files.
+
+```
+core/
+├── primitives/           the cryptography, the erasure code and the named key derivations (its own README)
+├── include/, src/
+│   ├── exchange.[ch]     the era exchange: the receiver's EK, the sender's CT, the era secret
+│   ├── session.[ch]      one end's long-term secrets, from a passphrase (testing) or from key files
+│   └── schedule.[ch]     the once-per-era steps: a fresh key pair, the reply to the peer's, what to keep and for how long
+```
+
+| Module | Edge link | Guard |
+|---|---|---|
+| `exchange` | modes `classical` (X25519) and `pq` (X25519 + ML-KEM-768), "udp-link/v9" labels | mode `pq1024` (X25519 + ML-KEM-1024), "cds-link/v10" labels |
+| `session` | roles `enclave` and `external`; one run's root and `K0` | roles `host` and `accelerator`; its roots are per direction and derived by its control plane |
+| `schedule` | driven by [edge/src/era.c](../edge/src/era.c), which adds the carousel of key rows | driven by [guard/fw/fw.c](../guard/fw/fw.c), which sends each object in one control cell |
+
+`schedule` deals in era secrets, not keys: turning a secret into a key takes a root and a label, which differ between the links.  It was `era.c`'s once-per-era half before the guard needed it; `era.c` is now a wrapper around it and behaves as before.
+
+Tests: the edge link's modes in [../edge/tests](../edge/tests) (`test_exchange`, `test_session`, `test_era`), the guard's in [../guard/tests/test_keys.c](../guard/tests/test_keys.c); both against vectors from the Python references in [../ref](../ref).

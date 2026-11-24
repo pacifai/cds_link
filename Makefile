@@ -1,0 +1,156 @@
+# Makefile -- every build and test target in this repository, from one place.
+#
+#   make help        this list
+#   make             build everything: core/primitives/libcrypto.a, edge/cdslink (the edge link),
+#                    guard/softguard/softguard (the guard) and tools/guard_keygen
+#
+# Both links
+#   make test        every test suite, in order: the primitives (13 programs), the edge link's unit
+#                    tests (9 programs), the guard's (6 programs), then the edge link's end-to-end
+#                    tests (two real peers over loopback)
+#   make unit        the same without the end-to-end tests: no network, no real-time priority needed
+#   make asan        the sanitizer builds (AddressSanitizer + UndefinedBehaviorSanitizer): the
+#                    primitives' Reed-Solomon, AEAD and ML-KEM tests, every edge and guard unit test,
+#                    the guard's threat suite
+#   make longtest    the primitives tests over far more inputs (about a minute)
+#   make crosscheck  core/primitives/src against the vendored third-party libraries
+#   make libtest     the primitives suite against the third-party libraries (BACKEND=lib)
+#   make bench       microseconds per primitive operation
+#   make vectors     regenerate core/primitives/tests/vectors/*.h from the Python reference in ref/:
+#                    the edge link's (secure_link.py), then the guard's (guard_ref.py; ACVP=DIR adds
+#                    NIST's ML-KEM-1024 vectors).  Needs numpy, cryptography and kyber-py;
+#                    PYTHON=... selects the interpreter
+#   make clean       remove everything the Makefiles built
+#
+# The edge link (protocol version 9: enclave to outside, over Ethernet)
+#   make link        its end-to-end tests only (need real-time priority; see below)
+#   make tsan        its lock-free mailboxes (stream, ring) under ThreadSanitizer
+#   make interop     the C peer against the Python reference (needs the Python above; see
+#                    edge/tests/interop.sh and the PY variable)
+#   make threats     its threat suite, the counterpart of ref/link_tests.py threats: one scenario per
+#                    adversary capability, both modes, reported PASS, GAP (a documented weakness) or
+#                    FAIL (not part of `make test`; needs real-time priority like `make link`;
+#                    THREATS_ARGS="pq --offline" passes options)
+#   make scale       the live throughput and latency sweep: two C peers over loopback, the forward
+#                    rate stepped up (a measurement, not part of `make test`;
+#                    SCALE_ARGS="--modes pq --pps-list 1000,2000" passes options)
+#   make bench-link  processor time per packet on the link's own paths and per era's key exchange:
+#                    Tables 1 and 3 of docs/Overview.pptx for the C (BENCH_ARGS="pq" picks a mode)
+#
+# The guard (protocol version 10: host to accelerator, over PCIe)
+#   make guard          its unit tests and the guard pair (both guards in one process; a part of
+#                       `make test` and `make unit`)
+#   make guard-threats  its threat suite: 30 scenarios on a guard pair, about a minute, no privileges
+#                       (THREATS_ARGS="Dropping Replaying" runs the scenarios so named)
+#   make guard-demo     two softguard processes over a local TCP port carry TLPs both ways, and the
+#                       Python reference opens the records the C guard sealed
+#   make rcalc          the guard's budgets: throughput ratio, cell time, key usage, the cap
+#   make guard-bench    how fast the guard is: the cipher per cell (against OpenSSL's hardware AES when found),
+#                       one era's key exchange, the whole model, memory; then the datapath's work per cell,
+#                       the throughput ratio measured on the model, and latency in cell times by load
+#                       (about two minutes; BENCH_ARGS=--quick for seconds)
+#
+# Proofs
+#   make proofs      the Lean 4 proofs of both links (formal/): builds them, then prints the axioms behind
+#                    every main theorem (needs Lean 4.36.0 through elan; LAKE=... names lake)
+#
+# A suite runs to completion even when an earlier one failed; the exit status is non-zero if any
+# failed.  Each directory's own Makefile runs its suite alone (core/primitives/README.md,
+# edge/tests/README.md, guard/README.md).
+#
+# The edge link's end-to-end tests run the real peer, whose transmit thread warns, and may miss the
+# timing checks, without real-time priority and locked memory.  On macOS an ordinary user usually
+# has both.  On Linux, run them as root (`sudo make link`) or raise the limits:
+#     ulimit -r 50; ulimit -l unlimited
+
+PRIM = core/primitives
+LINK = edge
+LINK_TESTS = $(LINK)/tests
+GUARD = guard
+PYTHON ?= python3
+LAKE ?= $(shell command -v lake 2>/dev/null || echo $(HOME)/.elan/bin/lake)
+
+# Runs one make target in each listed directory, continuing past failures.
+define run_in
+	@status=0; for d in $(1); do echo "#### $$d: make $(2)"; $(MAKE) -C $$d $(2) || status=1; echo; done; exit $$status
+endef
+
+all:
+	$(MAKE) -C $(PRIM)
+	$(MAKE) -C $(LINK)
+	$(MAKE) -C $(GUARD)
+
+help:
+	@sed -n '2,/^$$/p' Makefile | sed 's/^# \{0,1\}//'
+
+test:
+	@status=0; $(MAKE) -C $(PRIM) test || status=1; echo; $(MAKE) -C $(LINK_TESTS) unit || status=1; echo; \
+	$(MAKE) -C $(GUARD) test || status=1; echo; $(MAKE) -C $(LINK_TESTS) link || status=1; exit $$status
+
+unit:
+	@status=0; $(MAKE) -C $(PRIM) test || status=1; echo; $(MAKE) -C $(LINK_TESTS) unit || status=1; echo; \
+	$(MAKE) -C $(GUARD) test || status=1; exit $$status
+
+link:
+	$(MAKE) -C $(LINK_TESTS) link
+
+longtest:
+	$(MAKE) -C $(PRIM) longtest
+
+crosscheck:
+	$(MAKE) -C $(PRIM) crosscheck
+
+libtest:
+	$(MAKE) -C $(PRIM) test BACKEND=lib
+
+asan:
+	$(call run_in,$(PRIM) $(LINK_TESTS) $(GUARD),asan)
+
+tsan:
+	$(MAKE) -C $(LINK_TESTS) tsan
+
+interop:
+	$(MAKE) -C $(LINK_TESTS) interop
+
+scale:
+	$(MAKE) -C $(LINK_TESTS) scale SCALE_ARGS="$(SCALE_ARGS)"
+
+threats:
+	$(MAKE) -C $(LINK_TESTS) threats THREATS_ARGS="$(THREATS_ARGS)"
+
+guard:
+	$(MAKE) -C $(GUARD) test
+
+guard-threats:
+	$(MAKE) -C $(GUARD) threats THREATS_ARGS="$(THREATS_ARGS)"
+
+guard-demo:
+	$(MAKE) -C $(GUARD) demo
+
+rcalc:
+	$(PYTHON) tools/rcalc.py
+
+guard-bench:
+	$(MAKE) -C $(GUARD) bench BENCH_ARGS="$(BENCH_ARGS)"
+
+proofs:
+	@test -x "$(LAKE)" || { echo "make proofs: no lake at $(LAKE); install elan (formal/README.md) or set LAKE=..."; exit 1; }
+	cd formal && "$(LAKE)" build && "$(LAKE)" env lean scripts/axioms.lean
+
+bench:
+	$(MAKE) -C $(PRIM) bench
+
+bench-link:
+	$(MAKE) -C $(LINK_TESTS) bench-link BENCH_ARGS="$(BENCH_ARGS)"
+
+vectors:
+	$(MAKE) -C $(PRIM) vectors
+	$(MAKE) -C $(PRIM) vectors-v10
+
+clean:
+	$(MAKE) -C $(PRIM) clean
+	$(MAKE) -C $(LINK) clean
+	$(MAKE) -C $(GUARD) clean
+
+.PHONY: all help test unit link longtest crosscheck libtest asan tsan interop scale threats guard guard-threats \
+        guard-demo guard-bench rcalc proofs bench bench-link vectors clean

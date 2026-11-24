@@ -1,0 +1,225 @@
+=== THREAT SUITE - classical mode ===
+One scenario per adversary capability.  PASS: the stated outcome was measured.  GAP: a weakness
+the specification documents.  FAIL: an outcome other than the one stated.
+
+  PASS  Reading the traffic
+        no plaintext on the wire; ciphertext entropy 7.98 bits/byte; forward delivered intact, eras
+        up to 2 of the run under era keys
+
+  PASS  Watching packet size and volume
+        every forward packet 1024 B, every backward 256 B; idle link emits 5315 packets where the
+        busy one emits 5315, key rows in both (194 and 194)
+
+  PASS  Injecting random packets
+        2975 random forgeries: all rejected (2964 bad version, 11 bad reserved bytes, 0 failed
+        tags), none accepted (accepted count equals an attack-free control run); data intact
+
+  PASS  Forging with a genuine header
+        9900 forgeries carrying the real run id and a plausible counter (key, data and repair rows):
+        none accepted, data intact
+
+  PASS  Corrupting packets
+        107 single-bit corruptions (8 %, header bytes included): none accepted; the receiver's
+        accepted (3974), recovered (45) and delivered counts equal a run that dropped those packets
+        instead; FEC rebuilt every block, data intact, no block lost
+
+  PASS  Dropping packets
+        12 % random loss (175 pkts, at most 6 of a block, r=6): intact, no block lost.  Bursts of 9
+        > r: 7 blocks reported lost, no corrupted bytes delivered (141620 of 200000 bytes)
+
+  PASS  Replaying packets
+        every packet sent twice and 40 old packets replayed: delivered exactly once, replays counted
+        late without cryptography
+
+  PASS  Reordering packets
+        24-deep random reordering: data intact, 0 blocks lost
+
+  PASS  Spoofing far-future counters
+        500 spoofs of the real run id 10 million counters ahead: each costs one failed AEAD (0.9 us)
+        and nothing else; no rejoin, window, high-water mark, run and keys untouched (nothing reacts
+        to a counter before authentication)
+
+  PASS  Flooding with unknown run ids
+        220 packets with random run ids above the high-water mark: 10 tried (at most one per 22
+        packets), 210 dropped untried, 1.6 us each, nothing adopted; 200 below the mark: all dropped
+        as old_run, no cryptography
+
+  PASS  Replaying a recorded earlier run
+        300 packets of run A replayed into the live run B: all dropped as old_run before any
+        cryptography, keys and eras untouched, B's data intact
+
+  PASS  Recording now, decrypting later
+        6 data packets of era 2 of the run recorded (readable then); 3 eras later K_g and dk_j are
+        wiped: none of the 12 keys and decapsulations both ends still hold opens them
+
+  PASS  Breaking into a peer
+        receiver state copied at era 2 of the run; 2 eras later the data key is not in the copy and
+        the copy's 3 decapsulation keys do not yield it (fresh key pair since)
+
+  PASS  Stealing the pre-shared key (decrypt)
+        with the pre-shared key alone, 24 attempts on bootstrap (K0) and era-keyed packets all fail;
+        the real keys open them
+
+  PASS  Stealing the pre-shared key (impersonate)
+        a spoofed new run without the identity key is rejected and nothing is adopted; one by the
+        identity holder is adopted
+
+  PASS  Peer restart
+        external restarted with a new run id: adopted within one block, own keys kept; both
+        directions under fresh era keys again within two eras (75 backward blocks lost meanwhile),
+        then data intact both ways
+
+  PASS  Stolen identity key + pre-shared key
+        a thief holding the enclave's identity key and the pre-shared key can start a run the
+        enclave adopts (a denial of service: the window resets), but every era key also needs the
+        external's identity secret, so the thief's CT yields the enclave a different key and the
+        thief's data packet is rejected, none delivered
+
+  PASS  Key rows at public positions
+        key held: 45 blocks' key rows destroyed, FEC repaired them all, data intact, eras keyed on
+        (two more eras of drops included), no alarm; key not held: key rows and repairs of 473
+        blocks destroyed, 0 era keys, 4440 packets unreadable, nothing delivered, stall alarm x1;
+        drops stopped: keyed again, data intact
+
+  PASS  Loss detection
+        half-delivered block kept until 44 packets of later blocks had arrived (LOSS_TIMEOUT_BLOCKS
+        blocks' worth: the C receiver has no clock in its data path), then given up; the stream
+        carrying on gives up nothing further: delivery does not wait indefinitely
+
+  PASS  Delaying the stream
+        every block held back and released three blocks late in a burst: data intact, 0 blocks lost
+        (the C receiver has no delay alarm: it has no clock in its data path; only silence for
+        STALL_ERAS eras raises an alarm)
+
+  GAP   Quantum adversary + leaked pre-shared key
+        with every X25519 secret solvable, root and the era secret follow from the CT: a
+        classical-mode data packet decrypts (expected: needs the quantum-safe mode)
+
+  GAP   Quantum adversary + leaked pre-shared key (active)
+        with the PSK and every X25519 secret the attacker holds K0 and poses as either end: its CT
+        keys an era of the enclave and it reads the external's data sealed to its substituted EK
+        (expected: needs the quantum-safe mode)
+
+  PASS  Send rate independent of data
+        idle 2882 packets vs busy 2892 (1973 carrying data) in 1.5 s (ratio 1.003)
+
+  PASS  Live attack, both directions
+        drop 790, corrupt 394, forged 659, far-future 657, unknown run 657, replay 657; delivered
+        fwd 300000/300000 bwd 30000/30000 bytes; lost blocks fwd 3 bwd 0; eras keyed fwd 8 bwd 8;
+        runs adopted fwd 1 bwd 1
+
+  -> 24 scenarios, 0 unexpected failures, 2 documented gaps
+
+=== THREAT SUITE - pq mode ===
+
+  PASS  Reading the traffic
+        no plaintext on the wire; ciphertext entropy 7.98 bits/byte; forward delivered intact, eras
+        up to 2 of the run under era keys
+
+  PASS  Watching packet size and volume
+        every forward packet 1024 B, every backward 256 B; idle link emits 5315 packets where the
+        busy one emits 5315, key rows in both (194 and 194)
+
+  PASS  Injecting random packets
+        2975 random forgeries: all rejected (2964 bad version, 11 bad reserved bytes, 0 failed
+        tags), none accepted (accepted count equals an attack-free control run); data intact
+
+  PASS  Forging with a genuine header
+        9900 forgeries carrying the real run id and a plausible counter (key, data and repair rows):
+        none accepted, data intact
+
+  PASS  Corrupting packets
+        107 single-bit corruptions (8 %, header bytes included): none accepted; the receiver's
+        accepted (3974), recovered (45) and delivered counts equal a run that dropped those packets
+        instead; FEC rebuilt every block, data intact, no block lost
+
+  PASS  Dropping packets
+        12 % random loss (175 pkts, at most 6 of a block, r=6): intact, no block lost.  Bursts of 9
+        > r: 7 blocks reported lost, no corrupted bytes delivered (141620 of 200000 bytes)
+
+  PASS  Replaying packets
+        every packet sent twice and 40 old packets replayed: delivered exactly once, replays counted
+        late without cryptography
+
+  PASS  Reordering packets
+        24-deep random reordering: data intact, 0 blocks lost
+
+  PASS  Spoofing far-future counters
+        500 spoofs of the real run id 10 million counters ahead: each costs one failed AEAD (0.7 us)
+        and nothing else; no rejoin, window, high-water mark, run and keys untouched (nothing reacts
+        to a counter before authentication)
+
+  PASS  Flooding with unknown run ids
+        220 packets with random run ids above the high-water mark: 10 tried (at most one per 22
+        packets), 210 dropped untried, 1.6 us each, nothing adopted; 200 below the mark: all dropped
+        as old_run, no cryptography
+
+  PASS  Replaying a recorded earlier run
+        300 packets of run A replayed into the live run B: all dropped as old_run before any
+        cryptography, keys and eras untouched, B's data intact
+
+  PASS  Recording now, decrypting later
+        6 data packets of era 2 of the run recorded (readable then); 3 eras later K_g and dk_j are
+        wiped: none of the 12 keys and decapsulations both ends still hold opens them
+
+  PASS  Breaking into a peer
+        receiver state copied at era 2 of the run; 3 eras later the data key is not in the copy and
+        the copy's 3 decapsulation keys do not yield it (fresh key pair since)
+
+  PASS  Stealing the pre-shared key (decrypt)
+        with the pre-shared key alone, 24 attempts on bootstrap (K0) and era-keyed packets all fail;
+        the real keys open them
+
+  PASS  Stealing the pre-shared key (impersonate)
+        a spoofed new run without the identity key is rejected and nothing is adopted; one by the
+        identity holder is adopted
+
+  PASS  Peer restart
+        external restarted with a new run id: adopted within one block, own keys kept; both
+        directions under fresh era keys again within two eras (75 backward blocks lost meanwhile),
+        then data intact both ways
+
+  PASS  Stolen identity key + pre-shared key
+        a thief holding the enclave's identity key and the pre-shared key can start a run the
+        enclave adopts (a denial of service: the window resets), but every era key also needs the
+        external's identity secret, so the thief's CT yields the enclave a different key and the
+        thief's data packet is rejected, none delivered
+
+  PASS  Key rows at public positions
+        key held: 45 blocks' key rows destroyed, FEC repaired them all, data intact, eras keyed on
+        (two more eras of drops included), no alarm; key not held: key rows and repairs of 473
+        blocks destroyed, 0 era keys, 4440 packets unreadable, nothing delivered, stall alarm x1;
+        drops stopped: keyed again, data intact
+
+  PASS  Loss detection
+        half-delivered block kept until 44 packets of later blocks had arrived (LOSS_TIMEOUT_BLOCKS
+        blocks' worth: the C receiver has no clock in its data path), then given up; the stream
+        carrying on gives up nothing further: delivery does not wait indefinitely
+
+  PASS  Delaying the stream
+        every block held back and released three blocks late in a burst: data intact, 0 blocks lost
+        (the C receiver has no delay alarm: it has no clock in its data path; only silence for
+        STALL_ERAS eras raises an alarm)
+
+  PASS  Quantum adversary + leaked pre-shared key
+        every X25519 secret handed to the attacker: the era key still needs the ML-KEM shared
+        secrets and the root the pair secret; the packet does not decrypt even with the ML-KEM
+        secrets (and does with both, so the attempt was otherwise right)
+
+  PASS  Quantum adversary + leaked pre-shared key (active)
+        the PSK and every X25519 secret held, but no key file: K0 needs the pair secret, so no key
+        row can be forged; and even with its objects handed straight to the engines, its CT gives
+        the enclave a different era key and the external, which took its substituted EK, seals data
+        it cannot read (it can with the enclave's keys, so the attempt was otherwise right):
+        reading, injecting or altering needs an identity key
+
+  PASS  Send rate independent of data
+        idle 2916 packets vs busy 2935 (2009 carrying data) in 1.5 s (ratio 1.007)
+
+  PASS  Live attack, both directions
+        drop 795, corrupt 419, forged 652, far-future 651, unknown run 650, replay 650; delivered
+        fwd 300000/300000 bwd 30000/30000 bytes; lost blocks fwd 2 bwd 0; eras keyed fwd 7 bwd 7;
+        runs adopted fwd 1 bwd 1
+
+  -> 24 scenarios, 0 unexpected failures, 0 documented gaps
+make[1]: Leaving directory '/workspace/cds_link/edge/tests'
