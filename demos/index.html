@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Replay demos | cds_link</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;700&amp;family=Newsreader:opsz,wght@6..72,400&amp;display=swap">
+<link rel="stylesheet" href="shared/demo.css">
+</head>
+<body>
+<header id="cds-masthead"></header>
+<main>
+  <section class="cds-page cds-lead" id="cds-lead">
+    <p class="cds-tag">Replay demos</p>
+    <h1>Secure links under attack</h1>
+    <p class="cds-question">Can an attacker <span class="cds-mark">read, change or sneak data</span> across these links?</p>
+    <p>Each demo replays the project's real code twice, side by side: once untouched, once with an attacker on the wire. Pick an attack and see what gets through.</p>
+    <dl class="cds-verdict-list">
+      <dt><span class="cds-signal" data-outcome="held">Held</span></dt>
+      <dd>Nothing got through.</dd>
+      <dt><span class="cds-signal" data-outcome="contained">Contained</span></dt>
+      <dd>A brief, reported disruption. Nothing leaked.</dd>
+      <dt><span class="cds-signal" data-outcome="gap">Gap</span></dt>
+      <dd>A known weakness, shown openly.</dd>
+    </dl>
+  </section>
+  <div class="cds-page cds-demos">
+    <section class="cds-demo" data-demo="edge" aria-labelledby="demo-edge-h">
+      <p class="cds-num">01 · Protocol version 9</p>
+      <h2 id="demo-edge-h">Edge link</h2>
+      <p>Connects a secure network to the outside world over Ethernet. Every message is encrypted, the same size and sent at a steady rate, so an eavesdropper learns nothing, and lost messages are rebuilt.</p>
+      <a class="cds-demo-link" data-demo="edge" href="edge/index.html">Open the edge link demo</a>
+    </section>
+    <section class="cds-demo" data-demo="guard" aria-labelledby="demo-guard-h">
+      <p class="cds-num">02 · Protocol version 10</p>
+      <h2 id="demo-guard-h">Guard</h2>
+      <p>Sits between a computer and its AI accelerator, such as a GPU holding a model. Traffic is encrypted and looks the same busy or idle, and any tampering resets the link with new keys.</p>
+      <a class="cds-demo-link" data-demo="guard" href="guard/index.html">Open the guard demo</a>
+    </section>
+  </div>
+  <p class="cds-page cds-landing-note">Recorded from the project's code in a simulator and slowed down so you can follow it. Not a speed test.</p>
+</main>
+<script src="shared/demo.js"></script>
+<script src="shared/site.js"></script>
+<script>CDSDemo.landing();</script>
+</body>
+</html>
