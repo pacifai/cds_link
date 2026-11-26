@@ -105,6 +105,7 @@ make                   # softguard/softguard and ../tools/guard_keygen
 make test              # the six unit-test programs (about 15 seconds)
 make threats           # the threat suite: 30 scenarios (about a minute)
 make demo              # two softguard processes over a local TCP port
+make demo-data         # record the runs the replay demo shows, into ../demos/guard/data (about 15 seconds)
 make bench             # speed: the cipher, the key exchange, the datapath, R and throughput, latency (about two minutes)
 make asan              # all the tests under AddressSanitizer + UndefinedBehaviorSanitizer
 make cell              # one test program (or tlp, datapath, governor, keys, pair)

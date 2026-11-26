@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Replay kit fixture, synthetic data | cds_link</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;700&amp;family=Newsreader:opsz,wght@6..72,400&amp;display=swap">
+<link rel="stylesheet" href="../demo.css">
+</head>
+<body>
+<header id="cds-masthead"></header>
+<main>
+  <section class="cds-page cds-lead" id="cds-lead">
+    <p class="cds-tag" id="cds-tag">Replay kit fixture, synthetic data</p>
+    <h1>A test page for the replay kit</h1>
+    <p class="cds-question">Does the kit draw every part of a demo page from <span class="cds-mark">made-up traces</span>?</p>
+    <p>Nothing on this page was recorded. A script made up every trace to exercise the kit, and every figure here means nothing. The page is never bundled or published.</p>
+  </section>
+  <div id="cds-app"></div>
+</main>
+<script src="../demo.js"></script>
+<script src="../site.js"></script>
+<script>
+  /* the fixture sits one folder deeper than a demo page */
+  CDSDemo.site.links = { home: "../../index.html", edge: "../../edge/index.html", guard: "../../guard/index.html" };
+</script>
+<script src="data/index.js"></script>
+<script src="fixture.js"></script>
+</body>
+</html>

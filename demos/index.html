@@ -12,29 +12,24 @@
 <main>
   <section class="cds-page cds-lead" id="cds-lead">
     <p class="cds-tag">Replay demos</p>
-    <h1>Secure links under attack</h1>
-    <p class="cds-question">Can an attacker <span class="cds-mark">read, change or sneak data</span> across these links?</p>
-    <p>Each demo replays the project's real code twice, side by side: once untouched, once with an attacker on the wire. Pick an attack and see what gets through.</p>
-    <dl class="cds-verdict-list">
-      <dt><span class="cds-signal" data-outcome="held">Held</span></dt>
-      <dd>Nothing got through.</dd>
-      <dt><span class="cds-signal" data-outcome="contained">Contained</span></dt>
-      <dd>A brief, reported disruption. Nothing leaked.</dd>
-      <dt><span class="cds-signal" data-outcome="gap">Gap</span></dt>
-      <dd>A known weakness, shown openly.</dd>
-    </dl>
+    <h1>Cross-Domain Solution - secure links under attack</h1>
+    <p class="cds-question">Can an attacker <span class="cds-mark">corrupt data</span> across these links?</p>
+    <p>Both links connect the model-weight enclave of an SL5 data center to something outside it: an external user (edge link) or a host CPU (guard).</p>
+    <p>Two demos replay the project code side-by-side: the left is untouched, and right with an attacker on the wire.
+    
+    <span class="cds-mark">Pick an attack and see what gets through.</i></p>
   </section>
   <div class="cds-page cds-demos">
     <section class="cds-demo" data-demo="edge" aria-labelledby="demo-edge-h">
-      <p class="cds-num">01 · Protocol version 9</p>
+      <p class="cds-num">01 · Enclave ↔ external user</p>
       <h2 id="demo-edge-h">Edge link</h2>
-      <p>Connects a secure network to the outside world over Ethernet. Every message is encrypted, the same size and sent at a steady rate, so an eavesdropper learns nothing, and lost messages are rebuilt.</p>
+      <p>Every packet is encrypted, the same size and sent at a fixed rate, so the link can be neither read nor used covertly. Lost or corrupted packets are rebuilt.</p>
       <a class="cds-demo-link" data-demo="edge" href="edge/index.html">Open the edge link demo</a>
     </section>
     <section class="cds-demo" data-demo="guard" aria-labelledby="demo-guard-h">
-      <p class="cds-num">02 · Protocol version 10</p>
+      <p class="cds-num">02 · Enclave accelerator ↔ host CPU</p>
       <h2 id="demo-guard-h">Guard</h2>
-      <p>Sits between a computer and its AI accelerator, such as a GPU holding a model. Traffic is encrypted and looks the same busy or idle, and any tampering resets the link with new keys.</p>
+      <p>A pair of devices on a (PCIe) link between the host CPU and an accelerator holding model weights. Withstands link tampering, a hostile host, a leaky accelerator and failed firmware.</p>
       <a class="cds-demo-link" data-demo="guard" href="guard/index.html">Open the guard demo</a>
     </section>
   </div>

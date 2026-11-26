@@ -33,7 +33,8 @@ cds_link/
 ├── formal/                  Lean 4 proofs of both protocols' properties
 │   ├── CdsLink/             one file per group of properties; Guard/ holds the guard's
 │   └── scripts/             the axioms check and the K0 key-row demonstration
-├── tools/                   rcalc.py, guard_keygen.c, tlp.py
+├── demos/                   the two replay demos: the kit, the pages and the recorded traces
+├── tools/                   rcalc.py, guard_keygen.c, tlp.py, demo_check.py, demo_bundle.py
 └── secure_cds_C.xcodeproj   the Xcode project: the folders above, and schemes that run `make`
 ```
 
@@ -85,6 +86,9 @@ The guard:
 | `make guard-demo` | two `softguard` processes over a local TCP port: TLPs cross both ways byte for byte, and the Python reference opens the records the C guard sealed (a few seconds; the last step needs `cryptography` and `kyber-py`) |
 | `make rcalc` | the guard's budgets: throughput ratio against a plain link, cell time, how much one key seals per era, what the cap means |
 | `make guard-bench` | how fast the guard is: the cipher per cell (against OpenSSL's hardware AES when its headers are found, by `pkg-config` or in MacPorts' or Homebrew's) and the engines that implies, one era's key exchange, the whole model, memory; then the datapath's work per cell, R measured on the model, latency in cell times by load (about two minutes; `BENCH_ARGS=--quick` for seconds; see [guard/README.md](../guard/README.md)) |
+| `make demo-data` | records the two replay demos: builds `edge/tests/demo_record` and `guard/tests/demo_record` and writes the traces to `demos/edge/data` and `demos/guard/data` (under a minute, no privileges) |
+| `make demo-check` | validates every recorded trace against the trace format in [`demos/README.md`](../demos/README.md#trace-format) (`tools/demo_check.py`) |
+| `make demos` | both of the above, then `demos/dist`: a folder to host and one self-contained page per demo ([`demos/README.md`](../demos/README.md)) |
 | `tools/guard_keygen DIR` | writes the key files of one guard pair: `host.key`, `accelerator.key`, and the PSK's second share to keep apart from them (`softguard` takes `--key-file` and `--share-file`; `--secret` is for tests) |
 
 A suite runs to completion even when an earlier one failed, and the exit status is non-zero if any failed.  Each directory's own Makefile runs its suite alone; see [core/primitives/README.md](../core/primitives/README.md), [edge/tests/README.md](../edge/tests/README.md) and [guard/README.md](../guard/README.md) for what each test checks.  `make interop` and `make vectors` need a Python with `numpy`, `cryptography` and `kyber-py` (`PY=` and `PYTHON=` select the interpreter).

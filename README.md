@@ -10,6 +10,8 @@ The two links share their key schedule, their primitives and their conventions, 
 
 Start with the slides in [`docs/Overview.pptx`](docs/Overview.pptx).  Then, for the edge link, [`SPEC/PROTOCOL-edge.md`](SPEC/PROTOCOL-edge.md); for the guard, [`SPEC/PROTOCOL-guard.md`](SPEC/PROTOCOL-guard.md).  [`docs/BUILDING.md`](docs/BUILDING.md) covers building and testing both.
 
+To watch either link under attack without building anything, open [`demos/edge/index.html`](demos/edge/index.html) or [`demos/guard/index.html`](demos/guard/index.html): each replays recorded runs of the code in this repository, an untouched wire beside an attacked one ([`demos/README.md`](demos/README.md)).
+
 ## Layout
 
 ```
@@ -31,7 +33,9 @@ cds_link/
 │   └── tests/                unit tests, a guard pair in one process, the threat suite, a two-process demo
 ├── ref/                      the Python references the C is checked against byte for byte
 ├── formal/                   Lean 4 proofs of both protocols' properties
-├── tools/                    rcalc.py (the guard's budgets), guard_keygen (key files), tlp.py (TLP streams)
+├── demos/                    replay demos of both links: recorded runs, an untouched wire beside an attacked one
+├── tools/                    rcalc.py (the guard's budgets), guard_keygen (key files), tlp.py (TLP streams),
+│                             demo_check.py and demo_bundle.py (the demos' validator and packager)
 ├── timing_channel/           a testbed that measures how much a network covert channel can carry
 ├── docs/                     the slides, and the build and test guide
 ├── cds_link.xcworkspace      the Xcode workspace

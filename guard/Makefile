@@ -10,6 +10,8 @@
 #                     with the cipher replaced by a copy, the datapath's logic per cell, the throughput
 #                     ratio R measured on the model, and latency in cell times by load.  About two
 #                     minutes; BENCH_ARGS=--quick for a few seconds
+#   make demo-data    record the runs the guard replay demo shows (tests/demo_record.c) into
+#                     ../demos/guard/data; check them with python3 ../tools/demo_check.py ../demos/guard
 #   make asan         every test under AddressSanitizer + UndefinedBehaviorSanitizer
 #   make clean        remove what make built
 #
@@ -76,6 +78,17 @@ tests/bench_guard: tests/bench_guard.c $(MODEL) $(FW) $(HEADERS) $(LIBCRYPTO)
 tests/bench_guard_logic: tests/bench_guard.c $(MODEL) $(FW) $(HEADERS) $(LIBCRYPTO)
 	$(CC) $(CFLAGS) -DGUARD_BENCH_NULL_CIPHER $< $(MODEL) $(FW) $(LIBCRYPTO) -o $@
 
+# The replay demo's recorder and its data (demos/README.md).  Not `demo`, which is the softguard demo above.
+DEMO_SOURCE ?= $(shell git describe --always --dirty 2>/dev/null || echo unknown)
+DEMO_DATE   ?= $(shell date -u +%F)
+
+tests/demo_record: tests/demo_record.c $(MODEL) $(FW) $(HEADERS) $(LIBCRYPTO)
+	$(CC) $(CFLAGS) $< $(MODEL) $(FW) $(LIBCRYPTO) -o $@
+
+demo-data: tests/demo_record
+	mkdir -p ../demos/guard/data
+	./tests/demo_record --out ../demos/guard/data --source "$(DEMO_SOURCE)" --date "$(DEMO_DATE)"
+
 asan: $(ASAN_BINS)
 	@status=0; for t in $(ASAN_BINS); do echo "== $$t"; ./$$t || status=1; echo; done; exit $$status
 
@@ -96,6 +109,6 @@ tests/test_%_asan: tests/test_%.c $(MODEL) $(FW) $(HEADERS) $(LIBCRYPTO)
 	$(CC) $(CFLAGS) $(ASAN_CFLAGS) $< $(MODEL) $(FW) $(LIBCRYPTO) -o $@
 
 clean:
-	rm -rf softguard/softguard ../tools/guard_keygen tests/bench_guard tests/bench_guard_logic $(TEST_BINS) tests/test_threats $(ASAN_BINS) tests/*.dSYM softguard/*.dSYM
+	rm -rf softguard/softguard ../tools/guard_keygen tests/bench_guard tests/bench_guard_logic $(TEST_BINS) tests/test_threats tests/demo_record $(ASAN_BINS) tests/*.dSYM softguard/*.dSYM
 
-.PHONY: all test threats demo bench asan clean force $(TESTS)
+.PHONY: all test threats demo demo-data bench asan clean force $(TESTS)

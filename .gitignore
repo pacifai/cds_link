@@ -35,5 +35,10 @@ __pycache__/
 /guard/tests/bench_guard
 /guard/tests/bench_guard_logic
 
+# The replay demos: the two recorders, and the bundles `make demos` builds (the traces in demos/*/data are kept)
+/edge/tests/demo_record
+/guard/tests/demo_record
+/demos/dist/
+
 # macOS
 .DS_Store

@@ -54,6 +54,13 @@
 #   make proofs      the Lean 4 proofs of both links (formal/): builds them, then prints the axioms behind
 #                    every main theorem (needs Lean 4.36.0 through elan; LAKE=... names lake)
 #
+# Demos (demos/: replays of recorded runs, an untouched wire beside an attacked one; see demos/README.md)
+#   make demo-data   record both demos: builds edge/tests/demo_record and guard/tests/demo_record and writes
+#                    the traces to demos/edge/data and demos/guard/data (under a minute, no privileges)
+#   make demo-check  validate every recorded trace against the trace format in demos/README.md
+#   make demos       both of the above, then demos/dist: one folder to host and one self-contained page
+#                    per demo (DEMO_BUNDLE_ARGS passes options to tools/demo_bundle.py)
+#
 # A suite runs to completion even when an earlier one failed; the exit status is non-zero if any
 # failed.  Each directory's own Makefile runs its suite alone (core/primitives/README.md,
 # edge/tests/README.md, guard/README.md).
@@ -137,6 +144,16 @@ proofs:
 	@test -x "$(LAKE)" || { echo "make proofs: no lake at $(LAKE); install elan (formal/README.md) or set LAKE=..."; exit 1; }
 	cd formal && "$(LAKE)" build && "$(LAKE)" env lean scripts/axioms.lean
 
+demo-data:
+	$(MAKE) -C $(LINK_TESTS) demo-data
+	$(MAKE) -C $(GUARD) demo-data
+
+demo-check:
+	$(PYTHON) tools/demo_check.py demos/edge demos/guard
+
+demos: demo-data demo-check
+	$(PYTHON) tools/demo_bundle.py --out demos/dist $(DEMO_BUNDLE_ARGS)
+
 bench:
 	$(MAKE) -C $(PRIM) bench
 
@@ -153,4 +170,4 @@ clean:
 	$(MAKE) -C $(GUARD) clean
 
 .PHONY: all help test unit link longtest crosscheck libtest asan tsan interop scale threats guard guard-threats \
-        guard-demo guard-bench rcalc proofs bench bench-link vectors clean
+        guard-demo guard-bench rcalc proofs demo-data demo-check demos bench bench-link vectors clean

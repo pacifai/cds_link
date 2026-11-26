@@ -11,6 +11,7 @@
     ],
   },
   "files": [
+    { "kind": "folder", "path": "demos", "target-membership": [ "all" ] },
     { "kind": "folder", "path": "data" },
     { "path": "README.md" },
     { "path": "Makefile" },

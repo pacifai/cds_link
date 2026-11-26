@@ -1,6 +1,6 @@
 # Tests for the secure link
 
-Nine unit-test programs, one end-to-end program of twelve tests, an interop script, a throughput and latency sweep, a per-packet benchmark and a threat suite.  All of them can also be run from the repository root (`make test`, `make unit`, `make link`, `make interop`, `make scale`, `make bench-link`, `make threats`, `make asan`, `make tsan`; see `make help` there).
+Nine unit-test programs, one end-to-end program of twelve tests, an interop script, a throughput and latency sweep, a per-packet benchmark, a threat suite and the recorder of the edge replay demo.  All of them can also be run from the repository root (`make test`, `make unit`, `make link`, `make interop`, `make scale`, `make bench-link`, `make threats`, `make asan`, `make tsan`; see `make help` there).
 
 ## Layout
 
@@ -15,7 +15,8 @@ tests/
 ├── test_scale.c    the throughput and latency sweep (a measurement)
 ├── test_threats.c  the threat suite: one scenario per adversary capability
 ├── bench_link.c    processor time per packet and per era's key exchange (a measurement)
-├── link_sim.h      both ends of the link in one process, for the two above
+├── demo_record.c   records the scenarios of the edge replay demo (demos/edge/data)
+├── link_sim.h      both ends of the link in one process, for the three above
 └── interop.sh      the C peer against the Python reference in ../../ref
 ```
 
@@ -149,6 +150,17 @@ Two differences from the Python's table are worth knowing.  The C does the era's
 ```sh
 make bench-link
 make bench-link BENCH_ARGS=pq        # one mode
+```
+
+## Replay demo recordings (`make demo-data`)
+
+[`demo_record.c`](demo_record.c) records the scenarios of the edge link replay demo ([`../../demos/edge`](../../demos/edge), trace format in [`../../demos/README.md`](../../demos/README.md#trace-format)) and writes `../../demos/edge/data/index.js` and one `<id>.js` per scenario.  It uses the threat suite's in-process link ([`link_sim.h`](link_sim.h)) and its adversaries: drops within and beyond the repair budget, bit flips, injected and forged packets, replays, reordering, a replayed earlier run, an idle link beside a busy one, and the passive quantum attacker in both modes.  Each scenario is two runs with the same mode, seed and input, recorded over a window of 48 forward blocks once era keys are in use.  What each packet carried comes from the sender's counters, what the receiver did with it from the receiver's counters and AEAD count before and after it, and what became of each block from the return values of the reorder window (`rx_window_next` and `rx_window_insert`, routed through two thin wrappers in `demo_record.c`).  The counters in a trace are the receiver's own totals over the window; `tools/demo_check.py` recounts them from the events.  Every check under a verdict is tested in the run; if one fails the scenario is not written and the program exits 1.  The output is deterministic: recording twice gives the same bytes, apart from `--source` and `--date`.
+
+```sh
+make demo-data                                         # record every scenario
+./demo_record --list                                   # the scenario ids
+./demo_record --out /tmp/edge-data --only corrupt --source test --date 2026-11-25
+python3 ../../tools/demo_check.py ../../demos/edge     # validate the traces
 ```
 
 ## Running

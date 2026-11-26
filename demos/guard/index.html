@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cds_link guard demo</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;700&amp;family=Newsreader:opsz,wght@6..72,400&amp;display=swap">
+<link rel="stylesheet" href="../shared/demo.css">
+<link rel="stylesheet" href="guard.css">
+</head>
+<body>
+<header id="cds-masthead"></header>
+<main>
+  <section class="cds-page cds-lead" id="cds-lead">
+    <p class="cds-tag" id="cds-tag">SL5 weight enclave: accelerator ↔ host CPU</p>
+    <h1>Guard under attack</h1>
+    <p class="cds-question">Can an attacker on the link, or a hostile host or accelerator, <span class="cds-mark">read, change or leak</span> data?</p>
+    <p>Left: the link untouched. Right: the same traffic with an attacker. Pick an attack.</p>
+  </section>
+  <div id="cds-app"></div>
+</main>
+<script src="../shared/demo.js"></script>
+<script src="../shared/site.js"></script>
+<script src="data/index.js"></script>
+<script src="guard.js"></script>
+</body>
+</html>

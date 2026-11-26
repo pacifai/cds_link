@@ -16,6 +16,9 @@
 #   make bench-link   processor time per packet (send, receive, receive with 10 % loss) and per era's key
 #                     exchange, both ends in this process: Tables 1 and 3 of Overview.pptx for the C, the
 #                     counterpart of ref/link_tests.py bench.  BENCH_ARGS="pq" picks a mode
+#   make demo-data    record the scenarios of the edge link replay demo (demo_record.c, both ends in this
+#                     process through link_sim.h) into ../../demos/edge/data; DEMO_SOURCE and DEMO_DATE
+#                     name the source revision and the date written into the traces
 #   make clean        remove what make built
 #   make DEBUG=1 link the link tests with programs that print their statistics
 #
@@ -113,6 +116,17 @@ bench_link: bench_link.c $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiv
             $(call modpath,$(MODS_threats)) $(HEADERS) $(LIBCRYPTO)
 	$(CC) $(CFLAGS) $(LDFLAGS) $< $(call modpath,$(MODS_threats)) $(LIBCRYPTO) -o $@ -lm
 
+# demo_record.c, like test_threats.c, builds both ends from the program's sources (link_sim.h).
+DEMO_SOURCE ?= $(shell git describe --always --dirty 2>/dev/null || echo unknown)
+DEMO_DATE   ?= $(shell date -u +%F)
+
+demo_record: demo_record.c $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiver.c \
+             $(call modpath,$(MODS_threats)) $(HEADERS) $(LIBCRYPTO)
+	$(CC) $(CFLAGS) $(LDFLAGS) $< $(call modpath,$(MODS_threats)) $(LIBCRYPTO) -o $@ -lm
+
+demo-data: demo_record
+	./demo_record --out ../../demos/edge/data --source "$(DEMO_SOURCE)" --date "$(DEMO_DATE)"
+
 asan: $(ASAN_BINS)
 	@status=0; for t in $(ASAN_BINS); do echo "== $$t"; ./$$t || status=1; echo; done; exit $$status
 
@@ -147,6 +161,6 @@ cdslink_dbg: $(LINK_SOURCES) $(HEADERS) $(LIBCRYPTO)
 	$(CC) $(CFLAGS) -DDEBUG $(LDFLAGS) $(LINK_SOURCES) $(LIBCRYPTO) -o $@
 
 clean:
-	rm -rf $(UNIT_BINS) $(ASAN_BINS) $(TSAN_BINS) test_link test_scale test_threats bench_link cdslink cdslink_dbg *.dSYM
+	rm -rf $(UNIT_BINS) $(ASAN_BINS) $(TSAN_BINS) test_link test_scale test_threats bench_link demo_record cdslink cdslink_dbg *.dSYM
 
-.PHONY: all test unit link interop scale threats bench-link asan tsan clean force $(UNIT_TESTS)
+.PHONY: all test unit link interop scale threats bench-link demo-data asan tsan clean force $(UNIT_TESTS)
