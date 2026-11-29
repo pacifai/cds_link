@@ -1,0 +1,17 @@
+[
+  {
+    "name": "Memory",
+    "href": "https://demo.pacif.ai/memory-challenge/",
+    "note": "The memory challenge checks that a GPU's spare memory stays filled with the verifier's data. Recorded on rented NVIDIA H100s."
+  },
+  {
+    "name": "Useful work",
+    "href": "https://demo.pacif.ai/useful-work/",
+    "note": "Proof of useful work checks that a GPU spent its time running the declared AI model. Recorded on rented NVIDIA H100s."
+  },
+  {
+    "name": "Training steps",
+    "href": "https://demo.pacif.ai/training-steps/",
+    "note": "Training-step verification checks that each step of an LLM training run used the agreed data and weights and did the declared computation. Recorded on rented NVIDIA H100s."
+  }
+]

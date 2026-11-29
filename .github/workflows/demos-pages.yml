@@ -1,0 +1,54 @@
+name: Demos on Pages
+
+# Publishes the replay demos at https://pacifai.github.io/cds_link/ : the landing page, the edge-link and
+# guard demos, and tabs to the three demos of demo.pacif.ai.  It builds no C and records nothing: it checks
+# the committed traces (demos/*/data) and bundles them with tools/demo_bundle.py.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "demos/**"
+      - "tools/demo_bundle.py"
+      - "tools/demo_check.py"
+      - ".github/workflows/demos-pages.yml"
+  pull_request:
+    paths:
+      - "demos/**"
+      - "tools/demo_bundle.py"
+      - "tools/demo_check.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demos-pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Check the recorded traces
+        run: python3 tools/demo_check.py demos/edge demos/guard
+      - name: Bundle the demos as one site
+        run: python3 tools/demo_bundle.py --out _site --extra-tabs demos/pacifai-tabs.json
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
+        with:
+          path: _site
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
