@@ -6,7 +6,7 @@
 
 Protocol version 9 · recorded 2026-11-29 from source `8e30f50-dirty`
 
-**[▶ Play the interactive replay](https://pacifai.github.io/cds_link/edge/)** · [all demos](README.md)
+**[▶ Play the interactive replay](https://demo.pacif.ai/cds_link_demo_draft/edge/)** · [all demos](README.md)
 
 Each attack is two runs of the project's own C code with the same seed and traffic: the untouched wire, and the same wire with an attacker. The pictures show each replay at its end. Squares are packets or cells; the interactive page explains each one when you point at it.
 
@@ -33,9 +33,9 @@ _An attacker on the wire drops, alters, forges, replays or reorders packets._
 
 **✅ Held.** Every dropped packet was made good by the repair packets of its block.
 
-[![Dropping packets, replay at its end](img/edge-drop-within-budget.png)](https://pacifai.github.io/cds_link/edge/#drop-within-budget)
+[![Dropping packets, replay at its end](img/edge-drop-within-budget.png)](https://demo.pacif.ai/cds_link_demo_draft/edge/#drop-within-budget)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/edge/#drop-within-budget)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/edge/#drop-within-budget)</sub>
 
 The attacker dropped 111 packets. The receiver rebuilt 37 blocks and delivered all 500,000 bytes, the same bytes as the untouched run.
 
@@ -83,9 +83,9 @@ The attacker dropped 111 packets. The receiver rebuilt 37 blocks and delivered a
 
 **🟨 Contained.** Blocks that lost more than six packets were reported lost, and nothing false was delivered.
 
-[![Dropping bursts, replay at its end](img/edge-drop-burst.png)](https://pacifai.github.io/cds_link/edge/#drop-burst)
+[![Dropping bursts, replay at its end](img/edge-drop-burst.png)](https://demo.pacif.ai/cds_link_demo_draft/edge/#drop-burst)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/edge/#drop-burst)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/edge/#drop-burst)</sub>
 
 The attacker dropped 126 packets in bursts of nine. The receiver rebuilt 4 blocks, reported 11 blocks lost and delivered 354,050 of 500,000 bytes, each in its right place.
 
@@ -132,9 +132,9 @@ The attacker dropped 126 packets in bursts of nine. The receiver rebuilt 4 block
 
 **✅ Held.** Altered packets failed their checks and were treated as lost, and the repairs made them good.
 
-[![Flipping bits, replay at its end](img/edge-corrupt.png)](https://pacifai.github.io/cds_link/edge/#corrupt)
+[![Flipping bits, replay at its end](img/edge-corrupt.png)](https://demo.pacif.ai/cds_link_demo_draft/edge/#corrupt)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/edge/#corrupt)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/edge/#corrupt)</sub>
 
 The attacker flipped one bit in each of 71 packets. The receiver accepted none of them, rebuilt 25 blocks and delivered all 500,000 bytes unchanged.
 
@@ -182,9 +182,9 @@ The attacker flipped one bit in each of 71 packets. The receiver accepted none o
 
 **✅ Held.** Every forged packet was refused, and the real traffic went through unchanged.
 
-[![Injecting forgeries, replay at its end](img/edge-inject.png)](https://pacifai.github.io/cds_link/edge/#inject)
+[![Injecting forgeries, replay at its end](img/edge-inject.png)](https://demo.pacif.ai/cds_link_demo_draft/edge/#inject)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/edge/#inject)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/edge/#inject)</sub>
 
 The attacker slipped in 234 forged packets. The receiver refused them all (118 on the version or reserved bytes, before any decryption, and 116 on the authentication tag) and delivered all 500,000 bytes.
 
@@ -232,9 +232,9 @@ The attacker slipped in 234 forged packets. The receiver refused them all (118 o
 
 **✅ Held.** Replayed packets were set aside, and every byte was delivered exactly once.
 
-[![Replaying packets, replay at its end](img/edge-replay.png)](https://pacifai.github.io/cds_link/edge/#replay)
+[![Replaying packets, replay at its end](img/edge-replay.png)](https://demo.pacif.ai/cds_link_demo_draft/edge/#replay)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/edge/#replay)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/edge/#replay)</sub>
 
 The attacker sent 264 packets twice and later replayed 40 of them again. The receiver opened and discarded 180 as duplicates, set 124 aside unopened and delivered all 500,000 bytes once.
 
@@ -281,9 +281,9 @@ The attacker sent 264 packets twice and later replayed 40 of them again. The rec
 
 **✅ Held.** Shuffled packets were put back in order inside the reorder window.
 
-[![Reordering packets, replay at its end](img/edge-reorder.png)](https://pacifai.github.io/cds_link/edge/#reorder)
+[![Reordering packets, replay at its end](img/edge-reorder.png)](https://demo.pacif.ai/cds_link_demo_draft/edge/#reorder)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/edge/#reorder)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/edge/#reorder)</sub>
 
 The attacker held back all 836 packets of the attack and released them in a shuffled order, 641 arriving after a later packet, each delayed by up to 112.0 ms. The receiver delivered all 500,000 bytes in order.
 
@@ -330,9 +330,9 @@ The attacker held back all 836 packets of the attack and released them in a shuf
 
 **✅ Held.** The recorded earlier run was refused on sight, and the current run carried on.
 
-[![Replaying an earlier run, replay at its end](img/edge-earlier-run.png)](https://pacifai.github.io/cds_link/edge/#earlier-run)
+[![Replaying an earlier run, replay at its end](img/edge-earlier-run.png)](https://demo.pacif.ai/cds_link_demo_draft/edge/#earlier-run)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/edge/#earlier-run)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/edge/#earlier-run)</sub>
 
 The attacker replayed 300 packets it had recorded before the sender restarted. The receiver refused them all by their counters, with no decryption, and delivered all 500,000 bytes of the current run.
 
@@ -387,9 +387,9 @@ _An attacker that only looks at the traffic._
 
 **✅ Held.** An observer sees the same packets at the same times whether the link is idle or busy.
 
-[![Watching the wire, replay at its end](img/edge-watch.png)](https://pacifai.github.io/cds_link/edge/#watch)
+[![Watching the wire, replay at its end](img/edge-watch.png)](https://demo.pacif.ai/cds_link_demo_draft/edge/#watch)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/edge/#watch)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/edge/#watch)</sub>
 
 Both runs sent 1,056 forward and 264 backward packets of fixed size on the same schedule. The busy run carried 514 data packets holding 500,000 bytes; the idle run sent filler.
 
@@ -443,9 +443,9 @@ _An attacker that holds some of the secrets._
 
 **✅ Held.** With the stolen pre-shared key alone, the attacker could neither read the traffic nor pose as the sender.
 
-[![A stolen pre-shared key, replay at its end](img/edge-stolen-key.png)](https://pacifai.github.io/cds_link/edge/#stolen-key)
+[![A stolen pre-shared key, replay at its end](img/edge-stolen-key.png)](https://demo.pacif.ai/cds_link_demo_draft/edge/#stolen-key)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/edge/#stolen-key)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/edge/#stolen-key)</sub>
 
 The attacker tried its derived key on 1,056 packets and opened none. The receiver refused all 76 of its forgeries on the authentication tag and delivered all 500,000 bytes.
 
@@ -496,9 +496,9 @@ The attacker tried its derived key on 1,056 packets and opened none. The receive
 
 **⚠️ Known gap.** Classical mode falls to a quantum attacker who holds the pre-shared key; quantum-safe mode does not.
 
-[![A quantum attacker, replay at its end](img/edge-quantum.png)](https://pacifai.github.io/cds_link/edge/#quantum)
+[![A quantum attacker, replay at its end](img/edge-quantum.png)](https://demo.pacif.ai/cds_link_demo_draft/edge/#quantum)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/edge/#quantum)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/edge/#quantum)</sub>
 
 With the pre-shared key and every X25519 secret, the attacker decrypted 1,008 of the 1,008 recorded packets sealed under era keys in classical mode, and 0 of 1,008 in quantum-safe mode.
 

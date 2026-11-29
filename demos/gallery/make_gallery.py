@@ -29,7 +29,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEMOS = os.path.dirname(HERE)
 ROOT = os.path.dirname(DEMOS)
 IMG = os.path.join(HERE, "img")
-SITE = "https://pacifai.github.io/cds_link/"
+# The interactive demos, published unlisted on demo.pacif.ai by tools/demo_publish.py
+SITE = "https://demo.pacif.ai/cds_link_demo_draft/"
 CHROME_DEFAULTS = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
                    "google-chrome", "google-chrome-stable", "chromium", "chromium-browser"]
 

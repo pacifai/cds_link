@@ -6,7 +6,7 @@
 
 Protocol version 10 · recorded 2026-11-29 from source `8e30f50-dirty`
 
-**[▶ Play the interactive replay](https://pacifai.github.io/cds_link/guard/)** · [all demos](README.md)
+**[▶ Play the interactive replay](https://demo.pacif.ai/cds_link_demo_draft/guard/)** · [all demos](README.md)
 
 Each attack is two runs of the project's own C code with the same seed and traffic: the untouched wire, and the same wire with an attacker. The pictures show each replay at its end. Squares are packets or cells; the interactive page explains each one when you point at it.
 
@@ -34,9 +34,9 @@ _An attacker on the PCIe link between the two guards alters, drops, repeats, reo
 
 **🟨 Contained.** The altered cell was refused, the run ended, and a new run with new keys took over.
 
-[![Altering a cell, replay at its end](img/guard-alter-cell.png)](https://pacifai.github.io/cds_link/guard/#alter-cell)
+[![Altering a cell, replay at its end](img/guard-alter-cell.png)](https://demo.pacif.ai/cds_link_demo_draft/guard/#alter-cell)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/guard/#alter-cell)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/guard/#alter-cell)</sub>
 
 One bit was flipped at cell time 160. The accelerator guard refused that cell and 1 more of the ended run, and the pair was up again under new keys at cell time 198. The attacked wire delivered 260 writes, all intact, against 290 on the untouched wire; 1 write was lost in flight with the run.
 
@@ -82,9 +82,9 @@ One bit was flipped at cell time 160. The accelerator guard refused that cell an
 
 **🟨 Contained.** The cell after the gap was refused, the run ended, and a new run with new keys took over.
 
-[![Dropping a cell, replay at its end](img/guard-drop-cell.png)](https://pacifai.github.io/cds_link/guard/#drop-cell)
+[![Dropping a cell, replay at its end](img/guard-drop-cell.png)](https://demo.pacif.ai/cds_link_demo_draft/guard/#drop-cell)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/guard/#drop-cell)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/guard/#drop-cell)</sub>
 
 One cell was dropped at cell time 160. The next cell failed its tag at the accelerator guard, which ended the run; the pair was up again under new keys at cell time 201. The attacked wire delivered 257 writes, all intact, against 290 on the untouched wire; 3 writes were lost in flight with the run.
 
@@ -130,9 +130,9 @@ One cell was dropped at cell time 160. The next cell failed its tag at the accel
 
 **🟨 Contained.** Both the repeated cell and the swapped pair were refused; each ended its run and a new run took over.
 
-[![Repeating and swapping cells, replay at its end](img/guard-replay-cell.png)](https://pacifai.github.io/cds_link/guard/#replay-cell)
+[![Repeating and swapping cells, replay at its end](img/guard-replay-cell.png)](https://demo.pacif.ai/cds_link_demo_draft/guard/#replay-cell)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/guard/#replay-cell)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/guard/#replay-cell)</sub>
 
 A cell was repeated at cell time 160 and two cells were swapped at cell time 352. Each time the accelerator guard refused the misplaced cell, and the pair started a new run with new keys (up again at cell times 198 and 391). The attacked wire delivered 363 writes, all intact, against 424 on the untouched wire; 3 writes were lost in flight with the two runs.
 
@@ -180,9 +180,9 @@ A cell was repeated at cell time 160 and two cells were swapped at cell time 352
 
 **🟨 Contained.** The first cell under the new key was refused, the run ended, and a new run took over.
 
-[![Dropping cells before a key change, replay at its end](img/guard-key-change-drop.png)](https://pacifai.github.io/cds_link/guard/#key-change-drop)
+[![Dropping cells before a key change, replay at its end](img/guard-key-change-drop.png)](https://demo.pacif.ai/cds_link_demo_draft/guard/#key-change-drop)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/guard/#key-change-drop)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/guard/#key-change-drop)</sub>
 
 The two cells before the key change at cell time 226 were dropped. The first cell under the new key failed its tag, because a cell's position does not restart with the key; the pair was up again at cell time 266. The attacked wire delivered 311 writes, all intact; 3 writes were lost with the run, none skipped without an alarm.
 
@@ -229,9 +229,9 @@ The two cells before the key change at cell time 226 were dropped. The first cel
 
 **🟨 Contained.** The forged HELLO ended the run and nothing more: a denial of service, stated in the specification.
 
-[![Forging a HELLO, replay at its end](img/guard-inject-hello.png)](https://pacifai.github.io/cds_link/guard/#inject-hello)
+[![Forging a HELLO, replay at its end](img/guard-inject-hello.png)](https://demo.pacif.ai/cds_link_demo_draft/guard/#inject-hello)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/guard/#inject-hello)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/guard/#inject-hello)</sub>
 
 HELLOs are not authenticated, so the forged one at cell time 160 made the host guard end its run. The pair was up again with fresh nonces at cell time 197, after 2 runs in all. The attacked wire delivered 260 writes, all intact; 0 writes were lost with the ended run.
 
@@ -276,9 +276,9 @@ HELLOs are not authenticated, so the forged one at cell time 160 made the host g
 
 **🟨 Contained.** Not one cell of the old run opened; the old HELLO cost one restart, a denial of service.
 
-[![Playing back an earlier run, replay at its end](img/guard-earlier-run.png)](https://pacifai.github.io/cds_link/guard/#earlier-run)
+[![Playing back an earlier run, replay at its end](img/guard-earlier-run.png)](https://demo.pacif.ai/cds_link_demo_draft/guard/#earlier-run)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/guard/#earlier-run)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/guard/#earlier-run)</sub>
 
 The attacker played back 128 cells of run 1 (2 HELLOs and 126 sealed cells) during run 2. The accelerator guard ended its run once, on the old HELLO, and refused all 126 sealed cells. The link was down from cell time 224 until 388, most of it while the attacker withheld the host guard's cells. The attacked wire delivered 205 writes, all intact, against 340 on the untouched wire.
 
@@ -332,9 +332,9 @@ _An observer on the link counts cells and reads the header bits sent in the clea
 
 **✅ Held.** An observer sees the same thing on the idle link and the busy one: one cell per cell time, all alike.
 
-[![Idle and busy, side by side, replay at its end](img/guard-watch.png)](https://pacifai.github.io/cds_link/guard/#watch)
+[![Idle and busy, side by side, replay at its end](img/guard-watch.png)](https://demo.pacif.ai/cds_link_demo_draft/guard/#watch)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/guard/#watch)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/guard/#watch)</sub>
 
 In 384 cell times each guard sent 384 cells of 4,108 bytes on both links. The busy link carried 505 DATA cells and the idle link none, yet the cleartext headers matched cell for cell, and the epoch bit flipped 6 times each way on both, at the same moments.
 
@@ -385,9 +385,9 @@ _The host or the accelerator misbehaves, or the guards' own firmware stops._
 
 **🟨 Contained.** The governor held the flood to the cap: the host received the readable output the cap allows and no more.
 
-[![Flooding readable output, replay at its end](img/guard-flood-readable.png)](https://pacifai.github.io/cds_link/guard/#flood-readable)
+[![Flooding readable output, replay at its end](img/guard-flood-readable.png)](https://demo.pacif.ai/cds_link_demo_draft/guard/#flood-readable)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/guard/#flood-readable)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/guard/#flood-readable)</sub>
 
 The accelerator offered 999 readable TLPs. 146 reached the host, 49,998 bytes with their charges, against a bound of 50,880 bytes; the rest waited in order. The cost: up to 6,400 bytes per era can still leave as readable output, which the cap allows by design.
 
@@ -433,9 +433,9 @@ The accelerator offered 999 readable TLPs. 146 reached the host, 49,998 bytes wi
 
 **✅ Held.** The host saw the same thing from the signalling accelerator as from the well-behaved one.
 
-[![Signalling through sealed writes, replay at its end](img/guard-signal-sealed.png)](https://pacifai.github.io/cds_link/guard/#signal-sealed)
+[![Signalling through sealed writes, replay at its end](img/guard-signal-sealed.png)](https://demo.pacif.ai/cds_link_demo_draft/guard/#signal-sealed)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/guard/#signal-sealed)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/guard/#signal-sealed)</sub>
 
 Both accelerators made 24 writes into the sealed window. The guard turned each into a 4,096-byte record at the window's next address, under one requester id and tag 0, so the 72 bits hidden in the writes' sizes, addresses, requester ids and tags never reached the host.
 
@@ -480,9 +480,9 @@ Both accelerators made 24 writes into the sealed window. The guard turned each i
 
 **✅ Held.** None of the 12 requests outside the allow-list reached the accelerator.
 
-[![Reading outside the allow-list, replay at its end](img/guard-host-reads.png)](https://pacifai.github.io/cds_link/guard/#host-reads)
+[![Reading outside the allow-list, replay at its end](img/guard-host-reads.png)](https://demo.pacif.ai/cds_link_demo_draft/guard/#host-reads)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/guard/#host-reads)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/guard/#host-reads)</sub>
 
 The host read and wrote the restore target, the sealed window, low memory, either side of the permitted range and above 4 GiB. The accelerator guard refused all 12 requests: it answered the 6 reads Unsupported Request itself and dropped the 6 writes. The one read inside the permitted range passed.
 
@@ -528,9 +528,9 @@ The host read and wrote the restore target, the sealed window, low memory, eithe
 
 **🟨 Contained.** Each datapath wiped its key at the limit on its own; the link stopped until the firmware came back.
 
-[![Firmware hangs, replay at its end](img/guard-firmware-hang.png)](https://pacifai.github.io/cds_link/guard/#firmware-hang)
+[![Firmware hangs, replay at its end](img/guard-firmware-hang.png)](https://demo.pacif.ai/cds_link_demo_draft/guard/#firmware-hang)
 
-<sub>[▶ Replay this attack](https://pacifai.github.io/cds_link/guard/#firmware-hang)</sub>
+<sub>[▶ Replay this attack](https://demo.pacif.ai/cds_link_demo_draft/guard/#firmware-hang)</sub>
 
 Both guards' firmware stopped at cell time 112. Each datapath went on sealing under its key for exactly 192 cells, then wiped it, both at cell time 290, and carried no more data. The cost: a link down until the firmware returned at cell time 400, and 1 write lost with the run. A new run was up at cell time 437.
 
