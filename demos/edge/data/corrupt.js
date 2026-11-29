@@ -1,11 +1,11 @@
 CDSDemo.addTrace({
   "format":"cds-demo-trace/1","demo":"edge","id":"corrupt","group":"tamper",
   "title":"Flipping bits",
-  "blurb":"Bits are flipped in transit: altered packets are refused and rebuilt like lost ones.",
+  "blurb":"The attacker flips bits in transit. Altered packets are refused, then rebuilt like lost ones.",
   "explain":{
-    "attacker":"The adversary flips one bit, anywhere in the packet and header included, in 8 percent of the forward packets.",
-    "defence":"Every packet carries a ChaCha20-Poly1305 tag over its header and contents. A wrong version or reserved byte is refused before any decryption; anything else fails the tag check. A refused packet is simply missing, and the repair packets cover it.",
-    "why":"Altering a packet gains the adversary no more than dropping it. The receiver's counts match those of a run that dropped the same packets, and no delivered byte changes.",
+    "attacker":"The attacker flips one bit, header included, in 8 percent of the packets.",
+    "defence":"Every packet carries a ChaCha20-Poly1305 tag over its header and contents. An altered packet fails its checks and is refused; the repair packets cover it like a lost one.",
+    "why":"Altering a packet gains the attacker no more than dropping it. No delivered byte changes.",
     "spec":"SPEC/PROTOCOL-edge.md, section 4.2"},
   "recorded":{"seed":15,"mode":"quantum-safe","params":[
       {"label":"Packet size","value":"1,024 bytes forward, 256 backward"},
@@ -20,8 +20,8 @@ CDSDemo.addTrace({
   "legend":{
     "ch":[{"id":"fwd","label":"External to Enclave"}, {"id":"bwd","label":"Enclave to External"}],
     "kind":[{"id":"data","label":"application data"}, {"id":"key","label":"key row"}, {"id":"fill","label":"filler (decoy)"}, {"id":"repair","label":"repair"}],
-    "wire":[{"id":"ok","label":"untouched"}, {"id":"altered","label":"one bit flipped by the adversary"}],
-    "rx":[{"id":"accepted","label":"accepted"}, {"id":"duplicate","label":"opened, already held: discarded"}, {"id":"late","label":"not needed: its block was already done, so it was not opened"}, {"id":"late-opened","label":"opened, but not needed: its block was already done"}, {"id":"bad-tag","label":"refused: authentication failed"}, {"id":"no-key","label":"refused: no key for its era"}, {"id":"old-run","label":"refused unopened: from an earlier run"}, {"id":"untried","label":"refused unopened: unknown run, over the trial budget"}, {"id":"own-run","label":"refused: this end's own run"}, {"id":"wrong-size","label":"refused: wrong size"}, {"id":"bad-version","label":"refused: wrong version byte"}, {"id":"bad-reserved","label":"refused: reserved bytes not zero"}],
+    "wire":[{"id":"ok","label":"untouched"}, {"id":"altered","label":"one bit flipped by the attacker"}],
+    "rx":[{"id":"accepted","label":"accepted"}, {"id":"duplicate","label":"opened, already held: discarded"}, {"id":"late","label":"not needed and not opened: its block was already done"}, {"id":"late-opened","label":"opened, but not needed: its block was already done"}, {"id":"bad-tag","label":"refused: authentication failed"}, {"id":"no-key","label":"refused: no key for its era"}, {"id":"old-run","label":"refused unopened: from an earlier run"}, {"id":"untried","label":"refused unopened: unknown run, over the trial budget"}, {"id":"own-run","label":"refused: this end's own run"}, {"id":"wrong-size","label":"refused: wrong size"}, {"id":"bad-version","label":"refused: wrong version byte"}, {"id":"bad-reserved","label":"refused: reserved bytes not zero"}],
     "fate":[{"id":"complete","label":"delivered complete"}, {"id":"rebuilt","label":"rebuilt from repair packets"}, {"id":"lost","label":"reported lost"}]},
   "lanes":[
     {"id":"reference","role":"reference","label":"Untouched wire",
@@ -1417,7 +1417,7 @@ CDSDemo.addTrace({
         [528,"fwd","repair",47,21,"ok","late",0,null,null,null,null,1024,null],
         [528,"bwd","repair",21,11,"ok","late",0,null,null,null,null,256,null]]},
       "counters":[
-        {"id":"fwd-accepted","label":"Packets accepted","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
+        {"id":"fwd-accepted","label":"Packets opened","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
         {"id":"fwd-refused","label":"Packets refused","where":{"ch":"fwd","rx":["bad-tag","no-key","old-run","untried","own-run","wrong-size","bad-version","bad-reserved"]},"final":0},
         {"id":"blocks-complete","label":"Blocks complete","where":{"ch":"fwd","fate":["complete"]},"final":48},
         {"id":"blocks-rebuilt","label":"Blocks rebuilt","where":{"ch":"fwd","fate":["rebuilt"]},"final":0},
@@ -2822,7 +2822,7 @@ CDSDemo.addTrace({
         [528,"fwd","repair",47,21,"ok","late",0,null,null,null,null,1024,null],
         [528,"bwd","repair",21,11,"ok","late",0,null,null,null,null,256,null]]},
       "counters":[
-        {"id":"fwd-accepted","label":"Packets accepted","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
+        {"id":"fwd-accepted","label":"Packets opened","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
         {"id":"fwd-refused","label":"Packets refused","where":{"ch":"fwd","rx":["bad-tag","no-key","old-run","untried","own-run","wrong-size","bad-version","bad-reserved"]},"final":52},
         {"id":"blocks-complete","label":"Blocks complete","where":{"ch":"fwd","fate":["complete"]},"final":23},
         {"id":"blocks-rebuilt","label":"Blocks rebuilt","where":{"ch":"fwd","fate":["rebuilt"]},"final":25},
@@ -2831,14 +2831,14 @@ CDSDemo.addTrace({
       "series":[],
       "log":[
         {"t":0,"level":"info","text":"Era keys are in use on both channels. The sender is given 500,000 bytes to send."},
-        {"t":22.5,"level":"attack","text":"The adversary starts flipping bits."},
+        {"t":22.5,"level":"attack","text":"The attacker starts flipping bits."},
         {"t":25.5,"level":"info","text":"The first altered packet is refused: its authentication tag fails."},
         {"t":31,"level":"info","text":"Block 2 is rebuilt from repair packets: 2 of its first 16 packets were missing."},
         {"t":32.5,"level":"info","text":"The first altered packet is not needed, as its block is already done, and is not opened."},
         {"t":41.5,"level":"info","text":"Block 3 is rebuilt from repair packets: 1 of its first 16 packets was missing."},
         {"t":54.5,"level":"info","text":"Block 4 is rebuilt from repair packets: 4 of its first 16 packets were missing."},
         {"t":265,"level":"info","text":"The forward channel moves to the next era key, made by a fresh key exchange."},
-        {"t":440.5,"level":"attack","text":"The adversary stops."},
+        {"t":440.5,"level":"attack","text":"The attacker stops."},
         {"t":528,"level":"good","text":"All 500,000 bytes delivered, identical to the input."}],
       "summary":[{"label":"Bytes delivered","value":"500,000 of 500,000"},{"label":"SHA-256 of the delivered bytes","value":"121b61363eb2ae50..., equal to the input's"},{"label":"Forward blocks","value":"23 complete, 25 rebuilt, 0 lost"},{"label":"Decryptions by the receiver","value":"996, both channels"}]}],
   "markers":[
@@ -2847,7 +2847,7 @@ CDSDemo.addTrace({
     {"t":440.5,"label":"attack ends","kind":"attack"}],
   "verdict":{"outcome":"held",
     "headline":"Altered packets failed their checks and were treated as lost, and the repairs made them good.",
-    "detail":"The adversary flipped one bit in each of 71 packets. The receiver refused every one, rebuilt 25 blocks and delivered all 500,000 bytes unchanged.","at":528,
+    "detail":"The attacker flipped one bit in each of 71 packets. The receiver accepted none of them, rebuilt 25 blocks and delivered all 500,000 bytes unchanged.","at":528,
     "checks":[
       {"ok":true,"text":"The untouched run delivered 500,000 of 500,000 input bytes, and their SHA-256 equals the input's."},
       {"ok":true,"text":"The attacked run delivered 500,000 of 500,000 input bytes, and their SHA-256 equals the input's."},

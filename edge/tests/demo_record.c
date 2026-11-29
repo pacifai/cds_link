@@ -108,12 +108,12 @@ static const item_t KIND[] = {{"data", "application data"},
 
 enum { WR_OK, WR_DROPPED, WR_ALTERED, WR_INJECTED, WR_FORGED, WR_REPLAYED, WR_DELAYED, WR_EARLIER, N_WR };
 static const item_t WIRE[] = {{"ok", "untouched"},
-                              {"dropped", "dropped by the adversary"},
-                              {"altered", "one bit flipped by the adversary"},
-                              {"injected", "random bytes injected by the adversary"},
+                              {"dropped", "dropped by the attacker"},
+                              {"altered", "one bit flipped by the attacker"},
+                              {"injected", "random bytes injected by the attacker"},
                               {"forged", "forged with a well-formed header"},
-                              {"replayed", "sent again by the adversary"},
-                              {"delayed", "held back and reordered by the adversary"},
+                              {"replayed", "sent again by the attacker"},
+                              {"delayed", "held back and reordered by the attacker"},
                               {"earlier-run", "replayed from an earlier run"}};
 
 enum {
@@ -122,7 +122,7 @@ enum {
 };
 static const item_t RX[] = {{"accepted", "accepted"},
                             {"duplicate", "opened, already held: discarded"},
-                            {"late", "not needed: its block was already done, so it was not opened"},
+                            {"late", "not needed and not opened: its block was already done"},
                             {"late-opened", "opened, but not needed: its block was already done"},
                             {"bad-tag", "refused: authentication failed"},
                             {"no-key", "refused: no key for its era"},
@@ -921,12 +921,12 @@ static void judge_drop_within(trace_t *T)
     check(T, A->df.lost_blocks == 0, true, "The receiver reported no block lost.");
     check(T, A->df.recovered_blocks > 0, true, "The receiver rebuilt %s from repair packets.",
           count_of(A->df.recovered_blocks, "block", "blocks"));
-    check(T, s->max_in_block <= FWD_R, true, "The adversary dropped %s, at most %s of any one block, within the budget of %d repairs.",
+    check(T, s->max_in_block <= FWD_R, true, "The attacker dropped %s, at most %s of any one block, within the budget of %d repairs.",
           count_of(s->n, "packet", "packets"), num(s->max_in_block), FWD_R);
     snprintf(T->headline, sizeof T->headline, "Every dropped packet was made good by the repair packets of its block.");
     snprintf(T->detail, sizeof T->detail,
-             "The adversary dropped %s of the forward channel. The receiver rebuilt %s and delivered all %s bytes, "
-             "the same bytes as the untouched run.",
+             "The attacker dropped %s. The receiver rebuilt %s and delivered all %s bytes, the same bytes as the "
+             "untouched run.",
              count_of(s->n, "packet", "packets"), count_of(A->df.recovered_blocks, "block", "blocks"),
              num(A->got_len));
 }
@@ -984,8 +984,8 @@ static void judge_burst(trace_t *T)
     check(T, never_refused_genuine(A), true, "No packet that reached the receiver unchanged was refused.");
     snprintf(T->headline, sizeof T->headline, "Blocks that lost more than six packets were reported lost, and nothing false was delivered.");
     snprintf(T->detail, sizeof T->detail,
-             "The adversary dropped %s in bursts of nine. The receiver rebuilt %s, reported %s lost and delivered "
-             "%s of %s bytes, each one in its right place.",
+             "The attacker dropped %s in bursts of nine. The receiver rebuilt %s, reported %s lost and delivered %s "
+             "of %s bytes, each in its right place.",
              count_of(s->n, "packet", "packets"), count_of(A->df.recovered_blocks, "block", "blocks"),
              count_of(A->df.lost_blocks, "block", "blocks"), num(A->got_len), num(A->input_len));
 }
@@ -1040,8 +1040,8 @@ static void judge_corrupt(trace_t *T)
           count_of(C ? C->df.recovered_blocks : 0, "block", "blocks"));
     snprintf(T->headline, sizeof T->headline, "Altered packets failed their checks and were treated as lost, and the repairs made them good.");
     snprintf(T->detail, sizeof T->detail,
-             "The adversary flipped one bit in each of %s. The receiver refused every one, rebuilt %s and delivered "
-             "all %s bytes unchanged.",
+             "The attacker flipped one bit in each of %s. The receiver accepted none of them, rebuilt %s and "
+             "delivered all %s bytes unchanged.",
              count_of(s->n, "packet", "packets"), count_of(A->df.recovered_blocks, "block", "blocks"), num(A->got_len));
     lane_free(C);
 }
@@ -1090,8 +1090,8 @@ static void judge_inject(trace_t *T)
     check(T, A->df.runs == 0 && A->df.rejoin == 0, true, "The receiver kept the sender's run and its reorder window throughout.");
     snprintf(T->headline, sizeof T->headline, "Every forged packet was refused, and the real traffic went through unchanged.");
     snprintf(T->detail, sizeof T->detail,
-             "The adversary slipped %s into the forward channel. The receiver refused all of them (%s on the version "
-             "or reserved bytes before any decryption, %s on the authentication tag) and delivered all %s bytes.",
+             "The attacker slipped in %s. The receiver refused them all (%s on the version or reserved bytes, before "
+             "any decryption, and %s on the authentication tag) and delivered all %s bytes.",
              count_of(s->random + s->forged, "forged packet", "forged packets"),
              num(A->df.bad_version + A->df.bad_reserved), num(A->df.auth_failed), num(A->got_len));
 }
@@ -1164,8 +1164,8 @@ static void judge_replay(trace_t *T)
           num(s->replayed_old));
     snprintf(T->headline, sizeof T->headline, "Replayed packets were set aside, and every byte was delivered exactly once.");
     snprintf(T->detail, sizeof T->detail,
-             "The adversary sent %s twice and later replayed %s of them again. The receiver opened and discarded %s "
-             "as duplicates, set %s aside without decryption, and delivered all %s bytes once.",
+             "The attacker sent %s twice and later replayed %s of them again. The receiver opened and discarded %s as "
+             "duplicates, set %s aside unopened and delivered all %s bytes once.",
              count_of(s->doubled, "packet", "packets"), num(s->replayed_old), num(dups), num(rep - dups), num(A->got_len));
 }
 
@@ -1230,8 +1230,8 @@ static void judge_reorder(trace_t *T)
     check(T, never_refused_genuine(A), true, "No delayed packet was refused.");
     snprintf(T->headline, sizeof T->headline, "Shuffled packets were put back in order inside the reorder window.");
     snprintf(T->detail, sizeof T->detail,
-             "The adversary held back all %s of the attack and released them in a shuffled order, %s arriving after "
-             "a later packet, each delayed by up to %s. The receiver delivered all %s bytes in order.",
+             "The attacker held back all %s of the attack and released them in a shuffled order, %s arriving after a "
+             "later packet, each delayed by up to %s. The receiver delivered all %s bytes in order.",
              count_of(s->moved, "packet", "packets"), num(out_of_order), ms(worst), num(A->got_len));
 }
 
@@ -1320,8 +1320,8 @@ static void judge_earlier(trace_t *T)
     check(T, kept && A->df.runs == 0, true, "The receiver kept the current run: no run was adopted during the replay.");
     snprintf(T->headline, sizeof T->headline, "The recorded earlier run was refused on sight, and the current run carried on.");
     snprintf(T->detail, sizeof T->detail,
-             "The adversary replayed %s it had recorded before the sender restarted. The receiver refused all of them "
-             "by their counters, with no decryption, and delivered all %s bytes of the current run.",
+             "The attacker replayed %s it had recorded before the sender restarted. The receiver refused them all by "
+             "their counters, with no decryption, and delivered all %s bytes of the current run.",
              count_of(n, "packet", "packets"), num(A->got_len));
 }
 
@@ -1379,7 +1379,7 @@ static void judge_watch(trace_t *T)
     snprintf(T->headline, sizeof T->headline, "An observer sees the same packets at the same times whether the link is idle or busy.");
     snprintf(T->detail, sizeof T->detail,
              "Both runs sent %s forward and %s backward packets of fixed size on the same schedule. The busy run "
-             "carried %s data packets holding %s bytes, where the idle run sent filler.",
+             "carried %s data packets holding %s bytes; the idle run sent filler.",
              num(pkts[1][CH_FWD]), num(pkts[1][CH_BWD]), num(data[1]), num(B->got_len));
 }
 
@@ -1485,8 +1485,8 @@ static void judge_quantum(trace_t *T)
           num(C->spy_opened), num(C->spy_tries));
     snprintf(T->headline, sizeof T->headline, "Classical mode falls to a quantum attacker who holds the pre-shared key; quantum-safe mode does not.");
     snprintf(T->detail, sizeof T->detail,
-             "Holding the pre-shared key and every X25519 secret, the attacker decrypted %s of %s recorded packets "
-             "sealed under era keys in classical mode and %s of %s in quantum-safe mode. The quantum-safe mode closes the gap.",
+             "With the pre-shared key and every X25519 secret, the attacker decrypted %s of the %s recorded packets "
+             "sealed under era keys in classical mode, and %s of %s in quantum-safe mode.",
              num(C->spy_opened), num(C->spy_tries), num(Q->spy_opened), num(Q->spy_tries));
 }
 
@@ -1586,17 +1586,17 @@ static void judge_stolen(trace_t *T)
     check_intact(T, R, "The untouched run");
     check_intact(T, A, "The attacked run");
     check(T, A->spy_tries > 0 && A->spy_opened == 0, true,
-          "With the pre-shared key and no key file, the thief decrypted none of the %s packets it tried.",
+          "With the pre-shared key and no key file, the attacker decrypted none of the %s packets it tried.",
           num(A->spy_tries));
     check(T, s->sanity_done && s->sanity_ok, true,
-          "The run's real K0 opens the key row the thief tried, so its attempt was otherwise right.");
+          "The run's real K0 opens the key row the attacker tried, so its attempt was otherwise right.");
     check(T, forged == s->new_run + s->same_run && in == 0, true,
           "None of the %s forged packets was accepted: %s posing as a new run, %s in the sender's run.",
           num(forged), num(s->new_run), num(s->same_run));
     check(T, kept && A->df.runs == 0, true, "The receiver adopted no new run and kept the sender's.");
-    snprintf(T->headline, sizeof T->headline, "With the stolen pre-shared key alone, the thief could neither read the traffic nor pose as the sender.");
+    snprintf(T->headline, sizeof T->headline, "With the stolen pre-shared key alone, the attacker could neither read the traffic nor pose as the sender.");
     snprintf(T->detail, sizeof T->detail,
-             "The thief tried its derived key on %s packets and opened none. The receiver refused all %s of its "
+             "The attacker tried its derived key on %s packets and opened none. The receiver refused all %s of its "
              "forgeries%s and delivered all %s bytes.",
              num(A->spy_tries), num(forged),
              A->df.untried == 0 ? " on the authentication tag" : " on the authentication tag or the trial budget",
@@ -1610,97 +1610,97 @@ static void judge_stolen(trace_t *T)
 #define REF_NOTE NULL                  /* "Untouched wire" says it */
 
 static const scenario_t SCENARIOS[] = {
-    {"drop-within-budget", "tamper", "Dropping packets", "Up to six packets of a block are dropped; the repair packets rebuild them.",
+    {"drop-within-budget", "tamper", "Dropping packets", "The attacker drops up to six packets of a block. The repair packets rebuild them.",
      "held",
-     "The adversary on the wire drops 12 percent of the forward packets at random, never more than six of any one block.",
-     "The receiver waits for any 16 of a block's 22 packets. With some missing, it rebuilds the missing data rows from the six repair packets, a Reed-Solomon erasure code, and delivers the block in order.",
-     "Six repair packets per block can stand in for any six lost ones, so loss within that budget costs nothing. The repairs are sent whether or not they are needed, so the price is paid up front, in bandwidth.",
+     "The attacker drops 12 percent of the packets at random, never more than six of any one block.",
+     "Any 16 of a block's 22 packets are enough. The receiver rebuilds the missing data from the six repair packets and delivers the block in order.",
+     "Six repair packets can stand in for any six lost ones. They are sent with every block, needed or not, so the price is paid up front, in bandwidth.",
      "SPEC/PROTOCOL-edge.md, section 5.2",
-     "The adversary starts dropping packets, never more than six of a block.", "drops begin",
+     "The attacker starts dropping packets, never more than six of a block.", "drops begin",
      16, 0xd1, {REF(MODE_PQ, REF_NOTE), ATK(MODE_PQ, NULL)},
      false, NULL, attack_drop_within, NULL, judge_drop_within},
-    {"drop-burst", "tamper", "Dropping bursts", "Bursts of drops beat the repairs: those blocks are reported lost, and nothing false is delivered.",
+    {"drop-burst", "tamper", "Dropping bursts", "The attacker drops long bursts, more than the repairs can cover. Those blocks are reported lost; nothing false is delivered.",
      "contained",
-     "The adversary drops nine packets in a row out of every 60 on the forward channel, so some blocks lose more than their six repair packets can cover.",
-     "A block with fewer than 16 of its 22 packets cannot be rebuilt. Once two blocks' worth of later packets have arrived, the receiver gives it up, counts it lost and moves on, delivering the blocks after it in order.",
-     "Nothing is delivered from a block that cannot be rebuilt, so a loss is a gap in the stream and never a corruption. The link does not retransmit, so the application must accept or repair gaps. This is a denial of service and no more.",
+     "The attacker drops nine packets in a row out of every 60, so some blocks lose more than their six repair packets can cover.",
+     "A block with fewer than 16 of its 22 packets cannot be rebuilt. The receiver reports it lost and delivers the blocks after it, in order.",
+     "A lost block is a gap in the stream, never a corruption. The link does not retransmit, so the application must accept or repair gaps: a denial of service and no more.",
      "SPEC/PROTOCOL-edge.md, section 5.2",
-     "The adversary starts dropping bursts of nine packets.", "bursts begin",
+     "The attacker starts dropping bursts of nine packets.", "bursts begin",
      17, 0xd2, {REF(MODE_PQ, REF_NOTE), ATK(MODE_PQ, NULL)},
      false, NULL, attack_burst, NULL, judge_burst},
-    {"corrupt", "tamper", "Flipping bits", "Bits are flipped in transit: altered packets are refused and rebuilt like lost ones.",
+    {"corrupt", "tamper", "Flipping bits", "The attacker flips bits in transit. Altered packets are refused, then rebuilt like lost ones.",
      "held",
-     "The adversary flips one bit, anywhere in the packet and header included, in 8 percent of the forward packets.",
-     "Every packet carries a ChaCha20-Poly1305 tag over its header and contents. A wrong version or reserved byte is refused before any decryption; anything else fails the tag check. A refused packet is simply missing, and the repair packets cover it.",
-     "Altering a packet gains the adversary no more than dropping it. The receiver's counts match those of a run that dropped the same packets, and no delivered byte changes.",
+     "The attacker flips one bit, header included, in 8 percent of the packets.",
+     "Every packet carries a ChaCha20-Poly1305 tag over its header and contents. An altered packet fails its checks and is refused; the repair packets cover it like a lost one.",
+     "Altering a packet gains the attacker no more than dropping it. No delivered byte changes.",
      "SPEC/PROTOCOL-edge.md, section 4.2",
-     "The adversary starts flipping bits.", "bit flips begin",
+     "The attacker starts flipping bits.", "bit flips begin",
      15, 0xd3, {REF(MODE_PQ, REF_NOTE), ATK(MODE_PQ, NULL)},
      false, NULL, attack_corrupt, NULL, judge_corrupt},
-    {"inject", "tamper", "Injecting forgeries", "Forged packets are slipped in beside the real ones: all are refused.",
+    {"inject", "tamper", "Injecting forgeries", "The attacker slips forged packets in beside the real ones. All are refused.",
      "held",
-     "Beside 30 percent of the forward packets the adversary injects a forgery of the right size: half are random bytes, half copy a genuine header with a counter a little ahead and a made-up body.",
-     "The receiver checks size, version and reserved bytes first, then the authentication tag under the key for that position and era. Nothing about a packet changes the receiver's state until it authenticates.",
-     "Without the keys a forgery cannot carry a valid tag, so it is refused and costs the receiver one decryption check at most. The real traffic is not delayed or disturbed.",
+     "Beside 30 percent of the packets the attacker slips in a forgery of the right size: half are random bytes, half a copied header with a made-up body.",
+     "The receiver checks a packet's size and header bytes, then its authentication tag. Nothing changes the receiver's state until a packet authenticates.",
+     "Without the keys a forgery cannot carry a valid tag. Each costs the receiver one decryption check at most, and the real traffic is not disturbed.",
      "SPEC/PROTOCOL-edge.md, section 4.2",
-     "The adversary starts injecting forged packets.", "injection begins",
+     "The attacker starts injecting forged packets.", "injection begins",
      13, 0xd4, {REF(MODE_PQ, REF_NOTE), ATK(MODE_PQ, NULL)},
      false, NULL, attack_inject, NULL, judge_inject},
-    {"replay", "tamper", "Replaying packets", "Packets are sent twice or replayed later: each is delivered once.",
+    {"replay", "tamper", "Replaying packets", "The attacker sends packets twice and replays some later. Each is delivered once.",
      "held",
-     "The adversary sends every packet of forward blocks 2 to 13 twice, keeps the first 40, and from block 20 on replays those 40 one by one.",
-     "Each packet's counter fixes its block and row. A copy of a row already held is opened and discarded; a packet of a block already delivered is set aside before any decryption.",
-     "The reorder window remembers what it holds and how far delivery has got, so a replay can never deliver a byte twice. The cost to the receiver is at most one decryption per copy.",
+     "The attacker sends every packet of blocks 2 to 13 twice, keeps the first 40, and replays them one by one from block 20 on.",
+     "A packet's counter fixes its place. A copy of a packet already held is opened and discarded; one from a block already delivered is set aside unopened.",
+     "The receiver remembers what it holds and how far delivery has got, so no byte is delivered twice. A copy costs it one decryption at most.",
      "SPEC/PROTOCOL-edge.md, section 4.2",
-     "The adversary starts sending every packet twice.", "replays begin",
+     "The attacker starts sending every packet twice.", "replays begin",
      18, 0xd5, {REF(MODE_PQ, REF_NOTE), ATK(MODE_PQ, NULL)},
      false, NULL, attack_replay, NULL, judge_replay},
-    {"reorder", "tamper", "Reordering packets", "Packets are shuffled and delayed: the receiver puts them back in order.",
+    {"reorder", "tamper", "Reordering packets", "The attacker holds packets back and shuffles them. The receiver puts them back in order.",
      "held",
-     "The adversary holds the forward packets in a pool of 25 and lets a random one go each time a new one arrives, so packets arrive shuffled and delayed by varying amounts.",
-     "The receiver keeps a reorder window of eight blocks. A packet goes into its block by its counter whatever order it arrives in, and blocks are delivered strictly in order.",
-     "Delay and reordering within the window cost nothing. A packet delayed beyond the window would count as lost and be covered by the repairs. The receiver raises no alarm for delay alone.",
+     "The attacker holds packets in a pool of 25 and lets a random one go each time a new one arrives, so they arrive late and out of order.",
+     "A packet's counter puts it in its block whatever order it arrives in. The receiver keeps a window of eight blocks open and delivers them strictly in order.",
+     "Delay and reordering inside the window cost nothing. A packet delayed beyond it would count as lost, and the repair packets would cover it.",
      "SPEC/PROTOCOL-edge.md, section 4.2",
-     "The adversary starts shuffling packets.", "shuffling begins",
+     "The attacker starts shuffling packets.", "shuffling begins",
      19, 0xd6, {REF(MODE_PQ, REF_NOTE), ATK(MODE_PQ, NULL)},
      false, NULL, attack_reorder, end_reorder, judge_reorder},
-    {"earlier-run", "tamper", "Replaying an earlier run", "An earlier session is played back after a restart: all of it is refused.",
+    {"earlier-run", "tamper", "Replaying an earlier run", "The attacker plays back a recording of an earlier session. All of it is refused.",
      "held",
-     "The adversary records the forward channel of one run of the sender. The sender restarts with a new run id and higher counters, and the adversary plays 300 of the recorded packets into the new run, in shuffled order.",
-     "A packet with an unknown run id and a counter at or below the receiver's high-water mark is refused on that comparison alone, before any key is derived or any decryption tried.",
-     "Counters only grow, across restarts too, so every packet of an earlier run sits below the mark. The replay cannot restart the exchange, move the window or cost the receiver any cryptography.",
+     "The attacker records one run (one session) of the sender. After the sender restarts, it plays 300 of the recorded packets into the new run, shuffled.",
+     "A packet with an unknown run id and a counter at or below the highest the receiver has seen is refused on that comparison alone, before any decryption.",
+     "Counters only grow, across restarts too, so every packet of an earlier run is at or below what the receiver has already seen. The replay costs it no cryptography.",
      "SPEC/PROTOCOL-edge.md, section 5.3",
-     "The adversary starts replaying the earlier run.", "replay begins",
+     "The attacker starts replaying the earlier run.", "replay begins",
      22, 0xd7,
      {REF(MODE_PQ, REF_NOTE), ATK(MODE_PQ, NULL)},
      false, pre_earlier, attack_earlier, NULL, judge_earlier},
     {"watch", "watch", "Watching the wire", "An idle link beside a busy one: same sizes, same rate, same pattern.",
      "held",
-     "The adversary only watches the wire. It sees every packet's size and time and its cleartext header, and would like to learn when and how much the enclave sends.",
-     "Each end sends one packet every tick whatever the load: 2,000 a second forward and 500 backward, all of one size per direction. With nothing to send, the data rows carry filler, sealed like everything else. Key rows sit in the same places in every block.",
-     "Size, rate and position say nothing about content or load, and every payload is encrypted. What remains visible is that the link exists and runs. The protocol does not stop other software from sending beside it; the deployment must close that with the boundary controls the spec lists.",
+     "The attacker only watches. It sees every packet's size, time and cleartext header, and wants to learn when and how much the enclave sends.",
+     "Each end sends packets of one size at a fixed rate, whatever the load. With nothing to send they carry filler, sealed like everything else.",
+     "Size, rate and position say nothing about content or load. All that shows is that the link is running. Stopping other software from sending beside the link is left to the deployment's boundary controls.",
      "SPEC/PROTOCOL-edge.md, section 5.6",
      NULL, NULL,
      11, 0,
      {{"idle", "compare", "Idle link", "Nothing to send.", MODE_PQ, false, false, false},
       {"busy", "compare", "Busy link", "500,000 bytes to send.", MODE_PQ, true, false, false}},
      true, NULL, NULL, NULL, judge_watch},
-    {"stolen-key", "keys", "A stolen pre-shared key", "A thief with the pre-shared key but no key file can neither read nor forge.",
+    {"stolen-key", "keys", "A stolen pre-shared key", "The attacker has stolen the pre-shared key but has no key file. It can neither read nor forge.",
      "held",
-     "The thief holds the whole pre-shared key, both of its shares, but neither end's key file. It records the forward channel and tries the key it can derive on every packet. Beside the traffic it forges packets under keys it can derive: some claim to start a new run of the sender, some claim to belong to the sender's current run.",
-     "Every packet key comes from the run's root, and the root needs the static secret as well as the pre-shared key. In quantum-safe mode the static secret mixes the identity keys with a pair secret held only in the two key files. A new run is adopted only if its packet authenticates under that run's keys.",
-     "Without a key file the thief's root is wrong, so every key it derives is wrong: nothing opens and every forgery fails its tag. The pre-shared key is kept as two shares in two places, so one leaked location gives even less.",
+     "The attacker holds the whole pre-shared key but neither end's key file. It tries the key it can derive on every packet, and slips in packets forged under keys it can derive.",
+     "Packet keys need more than the pre-shared key. They also need the static secret, which in quantum-safe mode includes a secret held only in the two key files.",
+     "Without a key file every key the attacker derives is wrong: nothing opens, and every forgery fails its tag. The pre-shared key is also kept as two shares in two places, so one leak gives even less.",
      "SPEC/PROTOCOL-edge.md, section 5.6",
-     "The thief starts forging packets beside the traffic.", "forgeries begin",
+     "The attacker starts forging packets beside the traffic.", "forgeries begin",
      25, 0xd8,
      {REF(MODE_PQ, REF_NOTE),
       {"attacked", "attacked", "Attacked wire", NULL, MODE_PQ, true, true, true}},
      false, NULL, attack_stolen, NULL, judge_stolen},
     {"quantum", "keys", "A quantum attacker", "A quantum computer plus the pre-shared key reads classical mode; quantum-safe mode stays sealed.",
      "gap",
-     "The attacker records the forward channel. It holds the pre-shared key, and a quantum computer gives it every X25519 secret: the identity keys and each era's one-time keys. The recorder stands in for the computer by reading those secrets out of the receiving end, as the threat suite does.",
-     "In classical mode every era key rests on X25519 alone. In quantum-safe mode each era secret also includes ML-KEM-768 exchanges, and the run's root needs a pair secret held only in the two ends' key files.",
-     "Classical mode is the documented gap: a recording plus the pre-shared key is enough once X25519 falls. Quantum-safe mode closes it. Those packets stay sealed even with every X25519 secret known.",
+     "The attacker records the traffic and holds the pre-shared key, and a quantum computer gives it every X25519 secret. The recorder stands in for the computer by reading those secrets out of the receiving end.",
+     "In classical mode every era key rests on X25519 alone. In quantum-safe mode the keys also need ML-KEM-768 exchanges and a secret held only in the two ends' key files.",
+     "Classical mode is the documented gap: once X25519 falls, a recording plus the pre-shared key is enough. Quantum-safe mode closes it.",
      "SPEC/PROTOCOL-edge.md, section 5.6",
      NULL, NULL,
      32, 0,
@@ -1713,9 +1713,9 @@ static const scenario_t SCENARIOS[] = {
 static const struct {
     const char *id, *title, *note;
 } GROUPS[] = {
-    {"tamper", "Tampering with the wire", "An adversary on the wire drops, alters, forges, replays or reorders packets."},
-    {"watch", "Watching the wire", "An adversary that only looks at the traffic."},
-    {"keys", "Keys", "An adversary that holds some of the secrets."},
+    {"tamper", "Tampering with the wire", "An attacker on the wire drops, alters, forges, replays or reorders packets."},
+    {"watch", "Watching the wire", "An attacker that only looks at the traffic."},
+    {"keys", "Keys", "An attacker that holds some of the secrets."},
 };
 
 /* ------------------------------------------------------------------------ */
@@ -1761,7 +1761,7 @@ static void tap(lane_t *L, chan_t *c, node_t *to, const uint8_t *p, size_t size)
             if (L->sc->attack_end != NULL) {
                 L->sc->attack_end(c);
             }
-            add_log(L, k.t, 1, "The adversary stops.");
+            add_log(L, k.t, 1, "The attacker stops.");
             add_mark(L, k.t, 0, "attack ends");
         }
     }
@@ -1994,7 +1994,7 @@ static const int FT_LOST[]     = {F_LOST, -1};
 static const int FT_ANY[]      = {F_COMPLETE, F_REBUILT, F_LOST, -1};
 
 static const counter_t COUNTERS[] = {
-    {"fwd-accepted", "Packets accepted", CH_FWD, RX_OK, NULL, -1, false},
+    {"fwd-accepted", "Packets opened", CH_FWD, RX_OK, NULL, -1, false},
     {"fwd-refused", "Packets refused", CH_FWD, RX_REFUSED, NULL, -1, false},
     {"blocks-complete", "Blocks complete", CH_FWD, NULL, FT_COMPLETE, -1, false},
     {"blocks-rebuilt", "Blocks rebuilt", CH_FWD, NULL, FT_REBUILT, -1, false},
@@ -2370,7 +2370,7 @@ static void write_index(str_t *s)
     s_cat(s, ",\n      ");
     j_str(s, "Each recording is a window of 48 forward blocks taken once era keys are in use; the counters cover that window.");
     s_cat(s, ",\n      ");
-    j_str(s, "The adversaries are those of the threat suite, edge/tests/test_threats.c, run with fixed seeds.");
+    j_str(s, "The attackers are those of the threat suite, edge/tests/test_threats.c, run with fixed seeds.");
     s_cat(s, ",\n      ");
     j_str(s, "The quantum attacker is simulated by reading the X25519 secrets out of the receiving end; no quantum computation is run.");
     s_cat(s, "]},\n  \"default\":\"drop-within-budget\",\n  \"groups\":[");

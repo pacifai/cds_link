@@ -169,12 +169,12 @@ static const item_t KINDS[] = {
 enum { W_OK, W_ALTERED, W_DROPPED, W_REPEATED, W_SWAPPED, W_DELAYED, W_INJECTED, W_REPLAYED, W_COUNT };
 static const item_t WIRES[] = {
     { "ok",       "Untouched" },
-    { "altered",  "One bit altered by the adversary" },
-    { "dropped",  "Dropped by the adversary" },
-    { "repeated", "A second copy sent by the adversary" },
-    { "swapped",  "Delivered out of order by the adversary" },
-    { "delayed",  "Held back by the adversary, order kept" },
-    { "injected", "Made up by the adversary" },
+    { "altered",  "One bit altered by the attacker" },
+    { "dropped",  "Dropped by the attacker" },
+    { "repeated", "A second copy sent by the attacker" },
+    { "swapped",  "Delivered out of order by the attacker" },
+    { "delayed",  "Held back by the attacker, order kept" },
+    { "injected", "Made up by the attacker" },
     { "replayed", "Played back from an earlier run" },
 };
 
@@ -988,7 +988,7 @@ static unsigned adv_alter(int from, const uint8_t cell[CELL_WIRE_BYTES], const c
         adv.pos_hit[adv.done]   = (uint64_t)m->pos;
         adv.kind_hit[adv.done++] = m->kind;
         touched(m->sent);
-        lane_log(m->sent, 1, "The adversary flips bit %u of byte %s of a host-to-accelerator cell.", bit, N(byte));
+        lane_log(m->sent, 1, "The attacker flips bit %u of byte %s of a host-to-accelerator cell.", bit, N(byte));
     }
     return 1;
 }
@@ -1001,7 +1001,7 @@ static unsigned adv_drop(int from, const uint8_t cell[CELL_WIRE_BYTES], const cm
         adv.pos_hit[adv.done]    = (uint64_t)m->pos;
         adv.kind_hit[adv.done++] = m->kind;
         touched(m->sent);
-        lane_log(m->sent, 1, "The adversary removes one host-to-accelerator cell from the wire.");
+        lane_log(m->sent, 1, "The attacker removes one host-to-accelerator cell from the wire.");
         return 0;
     }
     pass(cell, m, &out[0], W_OK);
@@ -1016,7 +1016,7 @@ static unsigned adv_replay(int from, const uint8_t cell[CELL_WIRE_BYTES], const 
         pass(cell, m, &out[0], W_SWAPPED);
         out[1]      = adv.held[0];
         adv.holding = false;
-        lane_log(m->sent, 1, "The adversary sends the held cell after the one that followed it.");
+        lane_log(m->sent, 1, "The attacker sends the held cell after the one that followed it.");
         return 2;
     }
     if (adv.done == 0 && m->sent >= adv.at) {
@@ -1026,7 +1026,7 @@ static unsigned adv_replay(int from, const uint8_t cell[CELL_WIRE_BYTES], const 
         adv.pos_hit[adv.done]    = (uint64_t)m->pos;
         adv.kind_hit[adv.done++] = m->kind;
         touched(m->sent);
-        lane_log(m->sent, 1, "The adversary sends one host-to-accelerator cell twice.");
+        lane_log(m->sent, 1, "The attacker sends one host-to-accelerator cell twice.");
         return 2;
     }
     if (adv.done == 1 && m->sent >= adv.at2) {
@@ -1035,7 +1035,7 @@ static unsigned adv_replay(int from, const uint8_t cell[CELL_WIRE_BYTES], const 
         adv.acted_at[adv.done]   = m->sent;
         adv.pos_hit[adv.done]    = (uint64_t)m->pos;
         adv.kind_hit[adv.done++] = m->kind;
-        lane_log(m->sent, 1, "The adversary holds back one host-to-accelerator cell to swap it with the next.");
+        lane_log(m->sent, 1, "The attacker holds back one host-to-accelerator cell to swap it with the next.");
         return 0;
     }
     pass(cell, m, &out[0], W_OK);
@@ -1113,7 +1113,7 @@ static int64_t tamper_checks(const wire_facts_t *f, int64_t attack_t, const char
     check(f->ends_ref == 0 && f->tags_ref == 0 && f->rejected_ref == 0,
           "On the untouched wire no run ended and no cell was refused.");
     check(same && cells > 0,
-          "Until the adversary acted, both lanes put the same %s on the wire, byte for byte.",
+          "Until the attacker acted, both lanes put the same %s on the wire, byte for byte.",
           plural(cells, "cell", "cells"));
     check(f->h2a.wrong + f->a2h.wrong == 0,
           "Every write delivered on the attacked wire passed its own check: %s delivered, 0 altered, repeated "
@@ -1154,9 +1154,9 @@ static void scenario_alter_cell(void)
     snprintf(T->headline, sizeof T->headline,
              "The altered cell was refused, the run ended, and a new run with new keys took over.");
     snprintf(T->detail, sizeof T->detail,
-             "One bit flipped at cell time %s. The accelerator guard refused that cell and %s of the ended run, raised the "
-             "tag alarm, and the pair was back up under new keys at cell time %s. %s writes were delivered on the "
-             "attacked wire, all intact, against %s on the untouched wire; %s lost in flight with the run.",
+             "One bit was flipped at cell time %s. The accelerator guard refused that cell and %s of the ended run, "
+             "and the pair was up again under new keys at cell time %s. The attacked wire delivered %s writes, all "
+             "intact, against %s on the untouched wire; %s lost in flight with the run.",
              N((uint64_t)at), plural(refused_after > 0 ? refused_after - 1 : 0, "more", "more"), up != NUL ? N((uint64_t)up) : "none",
              N(f.delivered_att), N(f.delivered_ref), plural(f.h2a.gaps + f.a2h.gaps, "write was", "writes were"));
     T->verdict_at = up != NUL ? up : (int64_t)T->duration;
@@ -1191,10 +1191,9 @@ static void scenario_drop_cell(void)
     snprintf(T->headline, sizeof T->headline,
              "The cell after the gap was refused, the run ended, and a new run with new keys took over.");
     snprintf(T->detail, sizeof T->detail,
-             "One cell dropped at cell time %s. The next cell from the host guard failed its tag at the accelerator "
-             "guard, which ended the run; the pair was back up under new keys at cell time %s. %s writes were "
-             "delivered on the attacked wire, all intact, against %s on the untouched wire; %s lost in flight with "
-             "the run.",
+             "One cell was dropped at cell time %s. The next cell failed its tag at the accelerator guard, which "
+             "ended the run; the pair was up again under new keys at cell time %s. The attacked wire delivered %s "
+             "writes, all intact, against %s on the untouched wire; %s lost in flight with the run.",
              N((uint64_t)at), up != NUL ? N((uint64_t)up) : "none", N(f.delivered_att), N(f.delivered_ref),
              plural(f.h2a.gaps + f.a2h.gaps, "write was", "writes were"));
     T->verdict_at = up != NUL ? up : (int64_t)T->duration;
@@ -1237,10 +1236,10 @@ static void scenario_replay_cell(void)
     snprintf(T->headline, sizeof T->headline,
              "Both the repeated cell and the swapped pair were refused; each ended its run and a new run took over.");
     snprintf(T->detail, sizeof T->detail,
-             "A cell repeated at cell time %s and two cells swapped at cell time %s: each time the accelerator "
-             "guard refused the misplaced cell and raised the tag alarm, and the pair started a new run with new "
-             "keys (up again at cell times %s and %s). %s writes were delivered on the attacked wire, all intact, "
-             "against %s on the untouched wire; %s lost in flight with the two runs.",
+             "A cell was repeated at cell time %s and two cells were swapped at cell time %s. Each time the "
+             "accelerator guard refused the misplaced cell, and the pair started a new run with new keys (up again at "
+             "cell times %s and %s). The attacked wire delivered %s writes, all intact, against %s on the untouched "
+             "wire; %s lost in flight with the two runs.",
              N((uint64_t)at), N((uint64_t)at2), up != NUL ? N((uint64_t)up) : "none", up2 != NUL ? N((uint64_t)up2) : "none",
              N(f.delivered_att), N(f.delivered_ref), plural(f.h2a.gaps + f.a2h.gaps, "write was", "writes were"));
     T->verdict_at = up2 != NUL ? up2 : (int64_t)T->duration;
@@ -1282,8 +1281,8 @@ static unsigned adv_tail(int from, const uint8_t cell[CELL_WIRE_BYTES], const cm
         for (unsigned i = 0; i < adv.nheld; i++) {
             dropped(from, adv.held[i].cell, &adv.held[i].m, m->sent);
         }
-        lane_log(m->sent, 1, "The epoch bit flips: a new key. The adversary throws away the %s it held, the "
-                 "last under the old key.", plural(adv.nheld, "cell", "cells"));
+        lane_log(m->sent, 1, "The epoch bit flips: a new key. The attacker throws away the %s it held, the last under "
+                 "the old key.", plural(adv.nheld, "cell", "cells"));
         adv.nheld          = 0;
         tail.armed         = false;
         tail.done          = true;
@@ -1296,7 +1295,7 @@ static unsigned adv_tail(int from, const uint8_t cell[CELL_WIRE_BYTES], const cm
         && m->sent >= tail.last_flip + tail.period - 6) {
         tail.armed = true;
         touched(m->sent);
-        lane_log(m->sent, 1, "The epoch bit has flipped every %s; a flip is due. The adversary starts holding "
+        lane_log(m->sent, 1, "The epoch bit has flipped every %s; a flip is due. The attacker starts holding "
                  "host-to-accelerator cells back by two, in order.", plural((uint64_t)tail.period, "cell time", "cell times"));
     }
     if (tail.armed) {
@@ -1360,7 +1359,7 @@ static void scenario_key_change_drop(void)
             break;
         }
     }
-    check(gone == HOLD, "The adversary removed exactly %s, the last under the old key.", plural(gone, "cell", "cells"));
+    check(gone == HOLD, "The attacker removed exactly %s, the last under the old key.", plural(gone, "cell", "cells"));
     check(first_new != NULL && first_new->v[F_RX] == RX_ENDED && first_new->v[F_KEY] > 0,
           "The first cell under the new key (key %s of the run, position %s) did not open: the position runs on "
           "across key changes, so the gap shows. The run ended there.",
@@ -1374,9 +1373,9 @@ static void scenario_key_change_drop(void)
              "The first cell under the new key was refused, the run ended, and a new run took over.");
     snprintf(T->detail, sizeof T->detail,
              "The two cells before the key change at cell time %s were dropped. The first cell under the new key "
-             "failed its tag because its position in the run did not restart with the key, so the accelerator "
-             "guard raised the tag alarm; the pair was back up at cell time %s. %s writes were delivered on the "
-             "attacked wire, all intact; %s lost with the run, none skipped without an alarm.",
+             "failed its tag, because a cell's position does not restart with the key; the pair was up again at cell "
+             "time %s. The attacked wire delivered %s writes, all intact; %s lost with the run, none skipped without "
+             "an alarm.",
              N((uint64_t)at), up != NUL ? N((uint64_t)up) : "none", N(f.delivered_att),
              plural(f.h2a.gaps + f.a2h.gaps, "write was", "writes were"));
     T->verdict_at = up != NUL ? up : (int64_t)T->duration;
@@ -1424,7 +1423,7 @@ static unsigned adv_inject_hello(int from, const uint8_t cell[CELL_WIRE_BYTES], 
         forge.done    = true;
         forge.done_at = m->sent;
         touched(m->sent);
-        lane_log(m->sent, 1, "The adversary slips a made-up HELLO towards the host guard: a new nonce, the "
+        lane_log(m->sent, 1, "The attacker slips a made-up HELLO towards the host guard: a new nonce, the "
                  "accelerator's role, and the host guard's own nonce copied from its HELLO on the wire.");
         return 2;
     }
@@ -1482,7 +1481,7 @@ static void scenario_inject_hello(void)
     const row_t *end = first_row(att, EV_RUN, F_WHAT, FW_END_PEER_RESTART, at);
     check(f.ends_ref == 0 && f.rejected_ref == 0, "On the untouched wire no run ended and no cell was refused.");
     check(same && cells > 0,
-          "Until the adversary acted, both lanes put the same %s on the wire, byte for byte.", plural(cells, "cell", "cells"));
+          "Until the attacker acted, both lanes put the same %s on the wire, byte for byte.", plural(cells, "cell", "cells"));
     check(inj != NULL && inj->v[F_RX] == RX_HELLO && end != NULL && end->v[F_GUARD] == HOST,
           "The host guard read the forged HELLO as a peer that had started over, and ended the run at cell time %s.",
           end ? N((uint64_t)end->v[F_T]) : "none");
@@ -1506,8 +1505,8 @@ static void scenario_inject_hello(void)
              "The forged HELLO ended the run and nothing more: a denial of service, stated in the specification.");
     snprintf(T->detail, sizeof T->detail,
              "HELLOs are not authenticated, so the forged one at cell time %s made the host guard end its run. The "
-             "pair settled on a new run with fresh nonces and was up again at cell time %s, after %s runs in all. "
-             "%s writes were delivered on the attacked wire, all intact; %s lost with the ended run.",
+             "pair was up again with fresh nonces at cell time %s, after %s runs in all. The attacked wire delivered "
+             "%s writes, all intact; %s lost with the ended run.",
              N((uint64_t)at), up != NUL ? N((uint64_t)up) : "none", N(f.runs_att), N(f.delivered_att),
              plural(f.h2a.gaps + f.a2h.gaps, "write was", "writes were"));
     T->verdict_at = up != NUL ? up : (int64_t)T->duration;
@@ -1534,7 +1533,7 @@ static unsigned adv_earlier(int from, const uint8_t cell[CELL_WIRE_BYTES], const
     if (m->sent >= EARLY_PLAY_AT && tape.played < tape.recorded) {
         if (tape.played == 0) {
             touched(m->sent);
-            lane_log(m->sent, 1, "The adversary starts playing back its recording of run 1, %s, in place of the host "
+            lane_log(m->sent, 1, "The attacker starts playing back its recording of run 1, %s, in place of the host "
                      "guard's own cells.", plural(tape.recorded, "cell", "cells"));
         }
         dropped(from, cell, m, m->sent);
@@ -1572,7 +1571,7 @@ static void scenario_earlier_run(void)
         R.adv[HOST] = lane ? adv_earlier : NULL;
         lane_log(0, 0, "Power on. Each guard sends its HELLO in the clear, one cell per cell time.");
         if (lane) {
-            lane_log(0, 1, "The adversary records every host-to-accelerator cell of run 1, from the first HELLO.");
+            lane_log(0, 1, "The attacker records every host-to-accelerator cell of run 1, from the first HELLO.");
         }
         while (P.ticks < EARLY_TICKS) {
             if (P.ticks == EARLY_RESTART_AT) {
@@ -1649,10 +1648,10 @@ static void scenario_earlier_run(void)
     snprintf(T->headline, sizeof T->headline,
              "Not one cell of the old run opened; the old HELLO cost one restart, a denial of service.");
     snprintf(T->detail, sizeof T->detail,
-             "The adversary played back %s of run 1 (%s and %s) during run 2. The accelerator guard ended its run "
-             "once, on the old HELLO, and refused all %s; nothing of run 1 was delivered again. The cost: the link "
-             "was down from cell time %s until %s, most of it while the adversary withheld the host guard's cells, "
-             "and %s writes were delivered on the attacked wire against %s on the untouched wire, all intact.",
+             "The attacker played back %s of run 1 (%s and %s) during run 2. The accelerator guard ended its run "
+             "once, on the old HELLO, and refused all %s. The link was down from cell time %s until %s, most of it "
+             "while the attacker withheld the host guard's cells. The attacked wire delivered %s writes, all intact, "
+             "against %s on the untouched wire.",
              plural(tape.recorded, "cell", "cells"), plural(hellos, "HELLO", "HELLOs"), plural(sealed, "sealed cell", "sealed cells"),
              plural(sealed, "sealed cell", "sealed cells"), N(EARLY_PLAY_AT), up != NUL ? N((uint64_t)up) : "none",
              N(H2A.delivered + A2H.delivered), N(delivered_ref));
@@ -1967,9 +1966,9 @@ static void scenario_flood(void)
     snprintf(T->headline, sizeof T->headline,
              "The governor held the flood to the cap: the host received the readable output the cap allows and no more.");
     snprintf(T->detail, sizeof T->detail,
-             "The accelerator offered %s readable TLPs; %s reached the host, %s bytes with their charges, against a "
-             "bound of %s bytes, and the rest waited in order. That is the cost: up to %s bytes per era can still "
-             "leave as readable output, which is what the cap allows by design.",
+             "The accelerator offered %s readable TLPs. %s reached the host, %s bytes with their charges, against a "
+             "bound of %s bytes; the rest waited in order. The cost: up to %s bytes per era can still leave as "
+             "readable output, which the cap allows by design.",
              N(offered[1]), N(arrived[1]), N(charged[1]), N(bound_end[1]), N(CAP));
     T->verdict_at = TICKS;
 }
@@ -2096,10 +2095,9 @@ static void scenario_signal_sealed(void)
     snprintf(T->headline, sizeof T->headline,
              "The host saw the same thing from the signalling accelerator as from the well-behaved one.");
     snprintf(T->detail, sizeof T->detail,
-             "Both accelerators made 24 writes into the sealed window. The guard turned each into a %s-byte record "
-             "at the window's next address, under one requester id and tag 0, so the 72 bits hidden in the sizes, "
-             "addresses, requester ids and tags never reached the host. What remains visible is how many records "
-             "each release interval carries, which the cap is charged for.", N(SEAL_RECORD_BYTES));
+             "Both accelerators made 24 writes into the sealed window. The guard turned each into a %s-byte record at "
+             "the window's next address, under one requester id and tag 0, so the 72 bits hidden in the writes' "
+             "sizes, addresses, requester ids and tags never reached the host.", N(SEAL_RECORD_BYTES));
     T->verdict_at = TICKS;
 }
 
@@ -2232,8 +2230,8 @@ static void scenario_host_reads(void)
     snprintf(T->headline, sizeof T->headline,
              "None of the 12 requests outside the allow-list reached the accelerator.");
     snprintf(T->detail, sizeof T->detail,
-             "The host read and wrote the restore target, the sealed window, low memory, either side of the "
-             "permitted range and above 4 GiB. The accelerator guard refused all 12 requests, answered the 6 reads "
+             "The host read and wrote the restore target, the sealed window, low memory, either side of the permitted "
+             "range and above 4 GiB. The accelerator guard refused all 12 requests: it answered the 6 reads "
              "Unsupported Request itself and dropped the 6 writes. The one read inside the permitted range passed.");
     T->verdict_at = TICKS;
 }
@@ -2337,9 +2335,9 @@ static void scenario_firmware_hang(void)
     snprintf(T->headline, sizeof T->headline,
              "Each datapath wiped its key at the limit on its own; the link stopped until the firmware came back.");
     snprintf(T->detail, sizeof T->detail,
-             "Both control planes stopped at cell time %s. Each datapath went on sealing under its key for exactly %s "
-             "cells, then wiped it, %s, and carried no more data. That is the cost: a link down "
-             "until the firmware returned at cell time %s, and %s lost with the run. A new run was up at cell time %s.",
+             "Both guards' firmware stopped at cell time %s. Each datapath went on sealing under its key for exactly "
+             "%s cells, then wiped it, %s, and carried no more data. The cost: a link down until the firmware "
+             "returned at cell time %s, and %s lost with the run. A new run was up at cell time %s.",
              N(HANG_AT), N(KEY_LIMIT), wipe_when, N(RESUME_AT), plural(gaps, "write", "writes"),
              up_again != NUL ? N((uint64_t)up_again) : "none");
     (void)delivered_ref;
@@ -2359,118 +2357,106 @@ typedef struct {
 } scenario_t;
 
 static const scenario_t SCENARIOS[] = {
-    { "alter-cell", "tamper", "Altering a cell", "One bit of one cell is flipped.", "contained",
+    { "alter-cell", "tamper", "Altering a cell", "The attacker flips one bit of one cell.", "contained",
       13, 24, scenario_alter_cell,
-      "The adversary sits on the PCIe link between the two guards. While writes flow both ways, it flips one bit "
-      "of one sealed cell on its way from the host guard to the accelerator guard.",
-      "The accelerator guard opens every cell with AES-256-GCM before it releases anything from it. The altered "
-      "cell fails its tag, so the datapath raises the tag alarm, wipes its receive keys and accepts nothing more "
-      "in that run. Its firmware ends the run and sends a HELLO with a fresh nonce; the host guard sees it, ends "
-      "its side too, and the pair keys a new run.",
-      "Nothing is released before its tag verifies, and an established run ends at the first cell that fails, so "
-      "no altered byte reaches the accelerator. The cost is a restart: writes in flight are lost with the run, "
-      "which the host sees as a link that went down and came back. That is a denial of service, and cutting the "
-      "link would do the same.",
+      "The attacker sits on the PCIe link between the two guards and flips one bit of one sealed cell on its way to "
+      "the accelerator guard.",
+      "The accelerator guard opens every cell with AES-256-GCM before it releases anything from it. The altered cell "
+      "fails its tag, so the guard raises the tag alarm and ends the run, the session those keys belong to. The pair "
+      "then keys a new run.",
+      "No altered byte reaches the accelerator. The cost is a restart: writes in flight are lost, and the host sees a "
+      "link that went down and came back. That is a denial of service, and cutting the link would do the same.",
       "SPEC/PROTOCOL-guard.md, sections 1, 4.5 and 5.4" },
-    { "drop-cell", "tamper", "Dropping a cell", "One cell is removed.", "contained", 14, 24,
+    { "drop-cell", "tamper", "Dropping a cell", "The attacker removes one cell.", "contained", 14, 24,
       scenario_drop_cell,
-      "The adversary on the link between the guards removes one cell on its way from the host guard to the "
-      "accelerator guard and lets everything else through.",
-      "No counter travels with a cell. Both guards count cells instead: each cell is opened at the next position "
-      "in the run, and the position is part of its nonce. After the gap the next cell is opened at the wrong "
-      "position, fails its tag, and the tag alarm ends the run. The pair then keys a new run.",
-      "PCIe delivers in order and exactly once, so a missing cell can only mean interference, and the guard treats "
-      "it as such. No write is skipped without an alarm. The cost is a restart and the writes in flight.",
+      "The attacker removes one cell on its way to the accelerator guard and lets everything else through.",
+      "No counter travels with a cell. Both guards count cells instead, and a cell opens only at its own position in "
+      "the run. The cell after the gap is opened at the wrong position and fails its tag, so the tag alarm ends the "
+      "run and the pair keys a new one.",
+      "PCIe delivers in order and exactly once, so a missing cell can only mean interference. No write is skipped "
+      "without an alarm. The cost is a restart and the writes in flight.",
       "SPEC/PROTOCOL-guard.md, sections 1 and 5.4" },
-    { "replay-cell", "tamper", "Repeating and swapping cells", "A cell is repeated; later two are swapped.", "contained", 15, 30, scenario_replay_cell,
-      "The adversary on the link sends one host-to-accelerator cell twice. Later, in the next run, it holds one "
-      "cell back and delivers it after the cell that followed it.",
-      "A repeated cell arrives at a position the receiver has already passed, and a swapped cell at a position "
-      "that is not yet due. Either way the cell fails its tag, the tag alarm ends the run, and the pair keys a new "
-      "one.",
-      "A cell opens only at the one position it was sealed for, so order and uniqueness are checked by the same "
-      "tag that checks content. Each interference costs one restart.",
+    { "replay-cell", "tamper", "Repeating and swapping cells", "The attacker repeats a cell, and later swaps two.", "contained", 15, 30, scenario_replay_cell,
+      "The attacker sends one cell twice. Later, in the next run, it holds one cell back and delivers it after the "
+      "cell that followed it.",
+      "A repeated cell arrives at a position the receiver has already passed, a swapped one at a position that is not "
+      "yet due. Either way it fails its tag, the tag alarm ends the run, and the pair keys a new one.",
+      "A cell opens only at the one position it was sealed for, so the tag that checks content checks order too. Each "
+      "interference costs one restart.",
       "SPEC/PROTOCOL-guard.md, sections 1 and 5.4" },
-    { "key-change-drop", "tamper", "Dropping cells before a key change", "The two cells just before a key change are removed.", "contained", 65, 26, scenario_key_change_drop,
-      "The adversary on the link watches the one header bit that flips at each key change. Just before a flip is "
-      "due, it holds the host guard's cells back by two, in order. When the flip comes it throws away the two cells "
-      "it holds, the last ones under the old key.",
-      "The cell position does not restart with a new key: the first cell under the new key is opened at the next "
-      "position in the run. After the two missing cells that position is wrong, the cell fails its tag, and the tag "
-      "alarm ends the run.",
+    { "key-change-drop", "tamper", "Dropping cells before a key change", "The attacker removes the two cells just before a key change.", "contained", 65, 26, scenario_key_change_drop,
+      "The attacker watches the one header bit that flips at each key change. Just before a flip it holds the host "
+      "guard's cells back by two, then throws away the two it holds: the last cells under the old key.",
+      "A cell's position does not restart with a new key. After the two missing cells, the first cell under the new "
+      "key is opened at the wrong position and fails its tag, and the tag alarm ends the run.",
       "An earlier draft of the protocol restarted the count with each key, which let exactly this deletion pass "
-      "without an alarm. With the position running on across keys, it costs the adversary one restart and gains it "
+      "without an alarm. With the position running on across keys, it costs the attacker one restart and gains it "
       "nothing.",
       "SPEC/PROTOCOL-guard.md, sections 1 and 4.3" },
-    { "inject-hello", "tamper", "Forging a HELLO", "A forged HELLO, the message that opens a session, is slipped in.",
+    { "inject-hello", "tamper", "Forging a HELLO", "The attacker slips in a forged HELLO, the message that starts a run.",
       "contained", 20, 24, scenario_inject_hello,
-      "HELLOs open a run and travel in the clear. The adversary makes one up: the accelerator guard's role, a new "
-      "nonce, and the host guard's own nonce, copied from its HELLO on the wire. It slips the forgery in towards "
-      "the host guard while the link is up.",
-      "The host guard takes a HELLO with a new nonce to mean that its peer has started over. It ends the run, "
-      "draws a fresh nonce of its own, and the two guards settle on a new run with new keys.",
-      "HELLOs are not authenticated, so anyone on the link can end a run this way, as they can by altering one "
-      "cell. It is a denial of service and nothing more: a fresh nonce on each side means no key recurs and no "
-      "cell opens under a key the adversary chose.",
+      "HELLOs start a run and travel in the clear. The attacker makes one up, with the host guard's own nonce copied "
+      "from the wire, and slips it in towards the host guard while the link is up.",
+      "The host guard takes a HELLO with a new nonce to mean that its peer has started over. It ends the run, and the "
+      "two guards settle on a new run with fresh nonces and new keys.",
+      "HELLOs are not authenticated, so anyone on the link can end a run this way. It is a denial of service and "
+      "nothing more: with a fresh nonce on each side no key recurs, and no cell opens under a key the attacker chose.",
       "SPEC/PROTOCOL-guard.md, sections 4.1 and 10" },
-    { "earlier-run", "tamper", "Playing back an earlier run", "A recorded earlier session is played back.", "contained", 18, 30, scenario_earlier_run,
-      "The adversary records the host guard's cells of run 1, from its first HELLO. The host guard later restarts and "
-      "run 2 begins. During run 2 the adversary withholds the host guard's cells and plays the recording to the "
-      "accelerator guard in their place.",
+    { "earlier-run", "tamper", "Playing back an earlier run", "The attacker plays back a recording of an earlier run.", "contained", 18, 30, scenario_earlier_run,
+      "The attacker records the host guard's cells of run 1. After a restart, during run 2, it withholds the host "
+      "guard's cells and plays the recording to the accelerator guard in their place.",
       "The old HELLO carries a nonce the accelerator guard has not seen in this run, so it ends run 2 and answers "
-      "from a fresh nonce of its own. The keys of a run come from both nonces, so run 1's keys cannot recur, and "
-      "every sealed cell of the recording fails to open.",
-      "Not one old cell opens and no old write is delivered again. The cost is one restart and a link that stays "
-      "down while the adversary withholds the real cells: a denial of service.",
+      "from a fresh nonce of its own. A run's keys come from both nonces, so run 1's keys cannot recur and no "
+      "recorded cell opens.",
+      "No old cell opens and no old write is delivered again. The cost is one restart, and a link that stays down "
+      "while the attacker withholds the real cells: a denial of service.",
       "SPEC/PROTOCOL-guard.md, sections 4.1 and 8" },
     { "watch", "watch", "Idle and busy, side by side", "An idle link beside a busy one.", "held",
       2, 20, scenario_watch,
-      "The observer sits on the link and records every cell in both directions: when it passes, how big it is, and "
-      "the header bits sent in the clear. It wants to tell when the link is busy.",
-      "Each guard sends exactly one cell per cell time whatever the load: DATA when writes wait, a control message "
-      "when the firmware has one, FILL otherwise. All are 4,096 bytes sealed under the same key, and the type sits "
-      "inside the ciphertext.",
-      "The only header bit that varies, the key epoch, flips at each key change, about once an era, whatever the "
-      "load. So an idle link and a busy one look the same from outside. The price is bandwidth: the link always "
-      "runs at its full cell rate.",
+      "An observer on the link records every cell both ways: when it passes, how big it is, and the header bits sent "
+      "in the clear. It wants to tell when the link is busy.",
+      "Each guard sends exactly one cell per cell time, whatever the load: data, a control message or padding. All "
+      "are the same size, sealed under the same key, with the type inside the ciphertext.",
+      "The only header bit that varies flips at each key change, whatever the load, so an idle link and a busy one "
+      "look the same from outside. The price is bandwidth: the link always runs at its full cell rate.",
       "SPEC/PROTOCOL-guard.md, sections 1, 5.1 and 8" },
     { "flood-readable", "ends", "Flooding readable output", "The accelerator sends all the readable output it can.",
       "contained", 41, 26, scenario_flood,
-      "The accelerator itself is hostile. It tries to get as much readable data to the host as it can: completions, "
-      "interrupts and writes outside the sealed window, four TLPs every cell time.",
-      "The accelerator guard holds every outbound TLP in one queue and releases it only at release intervals. Each "
-      "interval the bucket gains a fixed share of the cap; a readable TLP leaves only if the bucket covers its "
-      "length plus 3 bytes, and everything behind it waits.",
-      "What the host can learn through the guard is bounded by the burst plus the cap per era, at every moment and "
-      "across restarts. The flood gets exactly that and no more, and the cap alarm says it is trying. The cap "
-      "itself is a channel the policy allows on purpose.",
+      "The accelerator itself is hostile. It pushes all the readable data it can towards the host: completions, "
+      "interrupts and writes outside the sealed window, four TLPs (PCIe packets) every cell time.",
+      "The accelerator guard queues every outbound TLP and releases it only at fixed intervals. Each interval a "
+      "bucket gains a share of the cap; a readable TLP leaves only if the bucket covers it, and everything behind it "
+      "waits.",
+      "What the host can learn through the guard is bounded by the burst plus the cap per era. The flood gets exactly "
+      "that and no more, and the cap alarm says it is trying. The cap itself is a channel the policy allows on "
+      "purpose.",
       "SPEC/PROTOCOL-guard.md, section 6.3" },
     { "signal-sealed", "ends", "Signalling through sealed writes", "The accelerator hides bits in the shape of its encrypted writes.", "held", 42, 20, scenario_signal_sealed,
-      "The accelerator itself is hostile. It writes into the sealed window, the class of output that is not "
-      "metered, and picks each write's size, address, requester id and tag to spell out secret bits.",
-      "The guard turns every write into the sealed window into records of one fixed size, encrypted under a key the "
-      "host does not hold, written to the window's next address with the policy's requester id and tag 0.",
-      "So the shape of the accelerator's writes never reaches the host. What remains visible is how many records "
-      "leave in each release interval, and the cap is charged for that.",
+      "The accelerator itself is hostile. It writes into the sealed window, whose output is not metered, and picks "
+      "each write's size, address, requester id and tag to spell out secret bits.",
+      "The guard turns every such write into records of one fixed size, encrypted under a key the host does not hold, "
+      "at the window's next address, with the policy's requester id and tag 0.",
+      "So the shape of the accelerator's writes never reaches the host. All that shows is how many records leave in "
+      "each release interval, and the cap is charged for that.",
       "SPEC/PROTOCOL-guard.md, sections 6.1 and 6.2" },
     { "host-reads", "ends", "Reading outside the allow-list", "The host reaches outside its permitted memory.", "held", 40, 20, scenario_host_reads,
-      "The host itself is hostile. It sends reads and writes to accelerator addresses the policy does not permit: "
-      "the restore target, the sealed window, low memory, either side of the permitted range, and above 4 GiB.",
-      "The accelerator guard checks each request against the allow-list of its policy before the accelerator sees "
-      "it. A refused write is dropped. A refused read is answered Unsupported Request by the guard itself, so the "
-      "host does not wait, and the filter alarm is raised.",
-      "The allow-list sits in the accelerator guard, which the host cannot reach or reconfigure: the policy is "
-      "loaded by the guard's firmware and the host can only read it.",
+      "The host itself is hostile. It reads and writes accelerator addresses the policy does not permit: the restore "
+      "target, the sealed window, low memory, either side of the permitted range, and above 4 GiB.",
+      "The accelerator guard checks each request against its allow-list before the accelerator sees it. A refused "
+      "write is dropped; a refused read is answered Unsupported Request by the guard itself, and the filter alarm is "
+      "raised.",
+      "The allow-list sits in the accelerator guard, which the host cannot reach or reconfigure: the guard's firmware "
+      "loads the policy, and the host can only read it.",
       "SPEC/PROTOCOL-guard.md, section 6.4" },
     { "firmware-hang", "ends", "Firmware hangs", "Both guards' firmware stops.",
       "contained", 31, 26, scenario_firmware_hang,
-      "The control plane of each guard, its firmware, stops: nothing replaces a key and nothing restarts a run. "
-      "This is what a firmware fault, or an attack on the firmware, would do.",
-      "The key limit belongs to the datapath, not the firmware. A lane that has sealed (1 + grace) eras of cells "
-      "under one key wipes it on its own and sends no more sealed cells. When the firmware returns it reads the "
-      "key-limit alarm, ends the run and starts a new one.",
-      "No key is used past its limit even with the firmware hung, so the AES-GCM usage bound holds. The cost is "
-      "the link: it carries nothing from the wipe until the firmware returns. That is a denial of service.",
+      "Each guard's firmware, its control plane, stops: nothing replaces a key and nothing restarts a run. A firmware "
+      "fault, or an attack on the firmware, would do this.",
+      "The key limit belongs to the datapath, not the firmware. A lane that has sealed its limit of cells under one "
+      "key wipes the key on its own and sends no more sealed cells. When the firmware returns it ends the run and "
+      "starts a new one.",
+      "No key is used past its limit even with the firmware hung, so the AES-GCM usage bound holds. The cost is the "
+      "link: it carries nothing from the wipe until the firmware returns, a denial of service.",
       "SPEC/PROTOCOL-guard.md, sections 2.5 and 5.5" },
 };
 enum { SCENARIO_COUNT = sizeof SCENARIOS / sizeof SCENARIOS[0] };
@@ -2479,7 +2465,7 @@ static const struct {
     const char *id, *title, *note;
 } GROUPS[] = {
     { "tamper", "Tampering with the wire",
-      "An adversary on the PCIe link between the two guards alters, drops, repeats, reorders or injects cells." },
+      "An attacker on the PCIe link between the two guards alters, drops, repeats, reorders or injects cells." },
     { "watch", "Watching the wire", "An observer on the link counts cells and reads the header bits sent in the clear." },
     { "ends", "A hostile end", "The host or the accelerator misbehaves, or the guards' own firmware stops." },
 };
@@ -2729,7 +2715,7 @@ static bool write_index(const char *dir, const char *source, const char *date)
              "of a short era, rounded up to whole cell times at these short eras.",
              plural(d.poll, "cell time", "cell times"), N(d.keypair), N(d.encaps), N(d.ct_open));
     limits[nl++] = fw;
-    limits[nl++] = "The adversary is code in the same process that sees every cell between the two guards and acts "
+    limits[nl++] = "The attacker is code in the same process that sees every cell between the two guards and acts "
                    "only on what is on the wire.";
     for (unsigned i = 0; i < nl; i++) {
         sb_put(&b, i ? ",\n    " : "\n    ");

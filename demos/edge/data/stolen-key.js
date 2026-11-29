@@ -1,11 +1,11 @@
 CDSDemo.addTrace({
   "format":"cds-demo-trace/1","demo":"edge","id":"stolen-key","group":"keys",
   "title":"A stolen pre-shared key",
-  "blurb":"A thief with the pre-shared key but no key file can neither read nor forge.",
+  "blurb":"The attacker has stolen the pre-shared key but has no key file. It can neither read nor forge.",
   "explain":{
-    "attacker":"The thief holds the whole pre-shared key, both of its shares, but neither end's key file. It records the forward channel and tries the key it can derive on every packet. Beside the traffic it forges packets under keys it can derive: some claim to start a new run of the sender, some claim to belong to the sender's current run.",
-    "defence":"Every packet key comes from the run's root, and the root needs the static secret as well as the pre-shared key. In quantum-safe mode the static secret mixes the identity keys with a pair secret held only in the two key files. A new run is adopted only if its packet authenticates under that run's keys.",
-    "why":"Without a key file the thief's root is wrong, so every key it derives is wrong: nothing opens and every forgery fails its tag. The pre-shared key is kept as two shares in two places, so one leaked location gives even less.",
+    "attacker":"The attacker holds the whole pre-shared key but neither end's key file. It tries the key it can derive on every packet, and slips in packets forged under keys it can derive.",
+    "defence":"Packet keys need more than the pre-shared key. They also need the static secret, which in quantum-safe mode includes a secret held only in the two key files.",
+    "why":"Without a key file every key the attacker derives is wrong: nothing opens, and every forgery fails its tag. The pre-shared key is also kept as two shares in two places, so one leak gives even less.",
     "spec":"SPEC/PROTOCOL-edge.md, section 5.6"},
   "recorded":{"seed":25,"mode":"quantum-safe","params":[
       {"label":"Packet size","value":"1,024 bytes forward, 256 backward"},
@@ -21,7 +21,7 @@ CDSDemo.addTrace({
     "ch":[{"id":"fwd","label":"External to Enclave"}, {"id":"bwd","label":"Enclave to External"}],
     "kind":[{"id":"data","label":"application data"}, {"id":"key","label":"key row"}, {"id":"fill","label":"filler (decoy)"}, {"id":"repair","label":"repair"}],
     "wire":[{"id":"ok","label":"untouched"}, {"id":"forged","label":"forged with a well-formed header"}],
-    "rx":[{"id":"accepted","label":"accepted"}, {"id":"duplicate","label":"opened, already held: discarded"}, {"id":"late","label":"not needed: its block was already done, so it was not opened"}, {"id":"late-opened","label":"opened, but not needed: its block was already done"}, {"id":"bad-tag","label":"refused: authentication failed"}, {"id":"no-key","label":"refused: no key for its era"}, {"id":"old-run","label":"refused unopened: from an earlier run"}, {"id":"untried","label":"refused unopened: unknown run, over the trial budget"}, {"id":"own-run","label":"refused: this end's own run"}, {"id":"wrong-size","label":"refused: wrong size"}, {"id":"bad-version","label":"refused: wrong version byte"}, {"id":"bad-reserved","label":"refused: reserved bytes not zero"}],
+    "rx":[{"id":"accepted","label":"accepted"}, {"id":"duplicate","label":"opened, already held: discarded"}, {"id":"late","label":"not needed and not opened: its block was already done"}, {"id":"late-opened","label":"opened, but not needed: its block was already done"}, {"id":"bad-tag","label":"refused: authentication failed"}, {"id":"no-key","label":"refused: no key for its era"}, {"id":"old-run","label":"refused unopened: from an earlier run"}, {"id":"untried","label":"refused unopened: unknown run, over the trial budget"}, {"id":"own-run","label":"refused: this end's own run"}, {"id":"wrong-size","label":"refused: wrong size"}, {"id":"bad-version","label":"refused: wrong version byte"}, {"id":"bad-reserved","label":"refused: reserved bytes not zero"}],
     "fate":[{"id":"complete","label":"delivered complete"}, {"id":"rebuilt","label":"rebuilt from repair packets"}, {"id":"lost","label":"reported lost"}],
     "spy":[{"id":"opened","label":"the attacker decrypted it"}, {"id":"failed","label":"the attacker could not decrypt it"}]},
   "lanes":[
@@ -1418,7 +1418,7 @@ CDSDemo.addTrace({
         [528,"fwd","repair",47,21,"ok","late",0,null,null,null,null,1024,null,null],
         [528,"bwd","repair",21,11,"ok","late",0,null,null,null,null,256,null,null]]},
       "counters":[
-        {"id":"fwd-accepted","label":"Packets accepted","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
+        {"id":"fwd-accepted","label":"Packets opened","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
         {"id":"fwd-refused","label":"Packets refused","where":{"ch":"fwd","rx":["bad-tag","no-key","old-run","untried","own-run","wrong-size","bad-version","bad-reserved"]},"final":0},
         {"id":"blocks-complete","label":"Blocks complete","where":{"ch":"fwd","fate":["complete"]},"final":48},
         {"id":"blocks-rebuilt","label":"Blocks rebuilt","where":{"ch":"fwd","fate":["rebuilt"]},"final":0},
@@ -2901,7 +2901,7 @@ CDSDemo.addTrace({
         [528,"fwd","repair",47,21,"ok","late",0,null,null,null,null,1024,null,"failed"],
         [528,"bwd","repair",21,11,"ok","late",0,null,null,null,null,256,null,null]]},
       "counters":[
-        {"id":"fwd-accepted","label":"Packets accepted","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
+        {"id":"fwd-accepted","label":"Packets opened","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
         {"id":"fwd-refused","label":"Packets refused","where":{"ch":"fwd","rx":["bad-tag","no-key","old-run","untried","own-run","wrong-size","bad-version","bad-reserved"]},"final":76},
         {"id":"blocks-complete","label":"Blocks complete","where":{"ch":"fwd","fate":["complete"]},"final":48},
         {"id":"blocks-rebuilt","label":"Blocks rebuilt","where":{"ch":"fwd","fate":["rebuilt"]},"final":0},
@@ -2912,10 +2912,10 @@ CDSDemo.addTrace({
       "series":[],
       "log":[
         {"t":0,"level":"info","text":"Era keys are in use on both channels. The sender is given 500,000 bytes to send."},
-        {"t":22.5,"level":"attack","text":"The thief starts forging packets beside the traffic."},
+        {"t":22.5,"level":"attack","text":"The attacker starts forging packets beside the traffic."},
         {"t":25,"level":"info","text":"The first forged packet with a well-formed header is refused: its authentication tag fails."},
         {"t":265,"level":"info","text":"The forward channel moves to the next era key, made by a fresh key exchange."},
-        {"t":440.5,"level":"attack","text":"The adversary stops."},
+        {"t":440.5,"level":"attack","text":"The attacker stops."},
         {"t":528,"level":"good","text":"All 500,000 bytes delivered, identical to the input."}],
       "summary":[{"label":"Bytes delivered","value":"500,000 of 500,000"},{"label":"SHA-256 of the delivered bytes","value":"db641356dbc20bdf..., equal to the input's"},{"label":"Forward blocks","value":"48 complete, 0 rebuilt, 0 lost"},{"label":"Decryptions by the receiver","value":"1,020, both channels"}]}],
   "markers":[
@@ -2923,13 +2923,13 @@ CDSDemo.addTrace({
     {"t":265,"label":"new keys","kind":"key"},
     {"t":440.5,"label":"attack ends","kind":"attack"}],
   "verdict":{"outcome":"held",
-    "headline":"With the stolen pre-shared key alone, the thief could neither read the traffic nor pose as the sender.",
-    "detail":"The thief tried its derived key on 1,056 packets and opened none. The receiver refused all 76 of its forgeries on the authentication tag and delivered all 500,000 bytes.","at":528,
+    "headline":"With the stolen pre-shared key alone, the attacker could neither read the traffic nor pose as the sender.",
+    "detail":"The attacker tried its derived key on 1,056 packets and opened none. The receiver refused all 76 of its forgeries on the authentication tag and delivered all 500,000 bytes.","at":528,
     "checks":[
       {"ok":true,"text":"The untouched run delivered 500,000 of 500,000 input bytes, and their SHA-256 equals the input's."},
       {"ok":true,"text":"The attacked run delivered 500,000 of 500,000 input bytes, and their SHA-256 equals the input's."},
-      {"ok":true,"text":"With the pre-shared key and no key file, the thief decrypted none of the 1,056 packets it tried."},
-      {"ok":true,"text":"The run's real K0 opens the key row the thief tried, so its attempt was otherwise right."},
+      {"ok":true,"text":"With the pre-shared key and no key file, the attacker decrypted none of the 1,056 packets it tried."},
+      {"ok":true,"text":"The run's real K0 opens the key row the attacker tried, so its attempt was otherwise right."},
       {"ok":true,"text":"None of the 76 forged packets was accepted: 38 posing as a new run, 38 in the sender's run."},
       {"ok":true,"text":"The receiver adopted no new run and kept the sender's."}]}
 });

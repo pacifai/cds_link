@@ -1,11 +1,11 @@
 CDSDemo.addTrace({
   "format":"cds-demo-trace/1","demo":"edge","id":"drop-burst","group":"tamper",
   "title":"Dropping bursts",
-  "blurb":"Bursts of drops beat the repairs: those blocks are reported lost, and nothing false is delivered.",
+  "blurb":"The attacker drops long bursts, more than the repairs can cover. Those blocks are reported lost; nothing false is delivered.",
   "explain":{
-    "attacker":"The adversary drops nine packets in a row out of every 60 on the forward channel, so some blocks lose more than their six repair packets can cover.",
-    "defence":"A block with fewer than 16 of its 22 packets cannot be rebuilt. Once two blocks' worth of later packets have arrived, the receiver gives it up, counts it lost and moves on, delivering the blocks after it in order.",
-    "why":"Nothing is delivered from a block that cannot be rebuilt, so a loss is a gap in the stream and never a corruption. The link does not retransmit, so the application must accept or repair gaps. This is a denial of service and no more.",
+    "attacker":"The attacker drops nine packets in a row out of every 60, so some blocks lose more than their six repair packets can cover.",
+    "defence":"A block with fewer than 16 of its 22 packets cannot be rebuilt. The receiver reports it lost and delivers the blocks after it, in order.",
+    "why":"A lost block is a gap in the stream, never a corruption. The link does not retransmit, so the application must accept or repair gaps: a denial of service and no more.",
     "spec":"SPEC/PROTOCOL-edge.md, section 5.2"},
   "recorded":{"seed":17,"mode":"quantum-safe","params":[
       {"label":"Packet size","value":"1,024 bytes forward, 256 backward"},
@@ -20,8 +20,8 @@ CDSDemo.addTrace({
   "legend":{
     "ch":[{"id":"fwd","label":"External to Enclave"}, {"id":"bwd","label":"Enclave to External"}],
     "kind":[{"id":"data","label":"application data"}, {"id":"key","label":"key row"}, {"id":"fill","label":"filler (decoy)"}, {"id":"repair","label":"repair"}],
-    "wire":[{"id":"ok","label":"untouched"}, {"id":"dropped","label":"dropped by the adversary"}],
-    "rx":[{"id":"accepted","label":"accepted"}, {"id":"duplicate","label":"opened, already held: discarded"}, {"id":"late","label":"not needed: its block was already done, so it was not opened"}, {"id":"late-opened","label":"opened, but not needed: its block was already done"}, {"id":"bad-tag","label":"refused: authentication failed"}, {"id":"no-key","label":"refused: no key for its era"}, {"id":"old-run","label":"refused unopened: from an earlier run"}, {"id":"untried","label":"refused unopened: unknown run, over the trial budget"}, {"id":"own-run","label":"refused: this end's own run"}, {"id":"wrong-size","label":"refused: wrong size"}, {"id":"bad-version","label":"refused: wrong version byte"}, {"id":"bad-reserved","label":"refused: reserved bytes not zero"}],
+    "wire":[{"id":"ok","label":"untouched"}, {"id":"dropped","label":"dropped by the attacker"}],
+    "rx":[{"id":"accepted","label":"accepted"}, {"id":"duplicate","label":"opened, already held: discarded"}, {"id":"late","label":"not needed and not opened: its block was already done"}, {"id":"late-opened","label":"opened, but not needed: its block was already done"}, {"id":"bad-tag","label":"refused: authentication failed"}, {"id":"no-key","label":"refused: no key for its era"}, {"id":"old-run","label":"refused unopened: from an earlier run"}, {"id":"untried","label":"refused unopened: unknown run, over the trial budget"}, {"id":"own-run","label":"refused: this end's own run"}, {"id":"wrong-size","label":"refused: wrong size"}, {"id":"bad-version","label":"refused: wrong version byte"}, {"id":"bad-reserved","label":"refused: reserved bytes not zero"}],
     "fate":[{"id":"complete","label":"delivered complete"}, {"id":"rebuilt","label":"rebuilt from repair packets"}, {"id":"lost","label":"reported lost"}]},
   "lanes":[
     {"id":"reference","role":"reference","label":"Untouched wire",
@@ -1417,7 +1417,7 @@ CDSDemo.addTrace({
         [528,"fwd","repair",47,21,"ok","late",0,null,null,null,null,1024,null],
         [528,"bwd","repair",21,11,"ok","late",0,null,null,null,null,256,null]]},
       "counters":[
-        {"id":"fwd-accepted","label":"Packets accepted","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
+        {"id":"fwd-accepted","label":"Packets opened","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
         {"id":"fwd-refused","label":"Packets refused","where":{"ch":"fwd","rx":["bad-tag","no-key","old-run","untried","own-run","wrong-size","bad-version","bad-reserved"]},"final":0},
         {"id":"blocks-complete","label":"Blocks complete","where":{"ch":"fwd","fate":["complete"]},"final":48},
         {"id":"blocks-rebuilt","label":"Blocks rebuilt","where":{"ch":"fwd","fate":["rebuilt"]},"final":0},
@@ -2822,7 +2822,7 @@ CDSDemo.addTrace({
         [528,"fwd","repair",47,21,"ok","late",0,null,null,null,null,1024,null],
         [528,"bwd","repair",21,11,"ok","late",0,null,null,null,null,256,null]]},
       "counters":[
-        {"id":"fwd-accepted","label":"Packets accepted","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":845},
+        {"id":"fwd-accepted","label":"Packets opened","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":845},
         {"id":"fwd-refused","label":"Packets refused","where":{"ch":"fwd","rx":["bad-tag","no-key","old-run","untried","own-run","wrong-size","bad-version","bad-reserved"]},"final":0},
         {"id":"blocks-complete","label":"Blocks complete","where":{"ch":"fwd","fate":["complete"]},"final":33},
         {"id":"blocks-rebuilt","label":"Blocks rebuilt","where":{"ch":"fwd","fate":["rebuilt"]},"final":4},
@@ -2831,7 +2831,7 @@ CDSDemo.addTrace({
       "series":[],
       "log":[
         {"t":0,"level":"info","text":"Era keys are in use on both channels. The sender is given 500,000 bytes to send."},
-        {"t":22.5,"level":"attack","text":"The adversary starts dropping bursts of nine packets."},
+        {"t":22.5,"level":"attack","text":"The attacker starts dropping bursts of nine packets."},
         {"t":59.5,"level":"alarm","text":"Block 2 is reported lost: only 13 of its 22 packets arrived, and 16 are needed."},
         {"t":64.5,"level":"info","text":"Block 5 is rebuilt from repair packets: 3 of its first 16 packets were missing."},
         {"t":110,"level":"alarm","text":"Block 7 is reported lost: only 13 of its 22 packets arrived, and 16 are needed."},
@@ -2839,7 +2839,7 @@ CDSDemo.addTrace({
         {"t":207,"level":"info","text":"Block 16 is rebuilt from repair packets: 1 of its first 16 packets was missing."},
         {"t":267,"level":"info","text":"The forward channel moves to the next era key, made by a fresh key exchange."},
         {"t":274.5,"level":"info","text":"Block 24 is rebuilt from repair packets: 5 of its first 16 packets were missing."},
-        {"t":440.5,"level":"attack","text":"The adversary stops."},
+        {"t":440.5,"level":"attack","text":"The attacker stops."},
         {"t":528,"level":"alarm","text":"11 blocks reported lost; 354,050 of 500,000 bytes delivered."}],
       "summary":[{"label":"Bytes delivered","value":"354,050 of 500,000"},{"label":"SHA-256 of the delivered bytes","value":"79a557fbeafbe347..., different from the input's"},{"label":"Forward blocks","value":"33 complete, 4 rebuilt, 11 lost"},{"label":"Decryptions by the receiver","value":"1,021, both channels"}]}],
   "markers":[
@@ -2848,7 +2848,7 @@ CDSDemo.addTrace({
     {"t":440.5,"label":"attack ends","kind":"attack"}],
   "verdict":{"outcome":"contained",
     "headline":"Blocks that lost more than six packets were reported lost, and nothing false was delivered.",
-    "detail":"The adversary dropped 126 packets in bursts of nine. The receiver rebuilt 4 blocks, reported 11 blocks lost and delivered 354,050 of 500,000 bytes, each one in its right place.","at":528,
+    "detail":"The attacker dropped 126 packets in bursts of nine. The receiver rebuilt 4 blocks, reported 11 blocks lost and delivered 354,050 of 500,000 bytes, each in its right place.","at":528,
     "checks":[
       {"ok":true,"text":"The untouched run delivered 500,000 of 500,000 input bytes, and their SHA-256 equals the input's."},
       {"ok":true,"text":"The receiver reported 11 blocks lost."},

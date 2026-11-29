@@ -1,11 +1,11 @@
 CDSDemo.addTrace({
 "format": "cds-demo-trace/1", "demo": "guard", "id": "alter-cell", "group": "tamper",
 "title": "Altering a cell",
-"blurb": "One bit of one cell is flipped.",
+"blurb": "The attacker flips one bit of one cell.",
 "explain": {
-  "attacker": "The adversary sits on the PCIe link between the two guards. While writes flow both ways, it flips one bit of one sealed cell on its way from the host guard to the accelerator guard.",
-  "defence": "The accelerator guard opens every cell with AES-256-GCM before it releases anything from it. The altered cell fails its tag, so the datapath raises the tag alarm, wipes its receive keys and accepts nothing more in that run. Its firmware ends the run and sends a HELLO with a fresh nonce; the host guard sees it, ends its side too, and the pair keys a new run.",
-  "why": "Nothing is released before its tag verifies, and an established run ends at the first cell that fails, so no altered byte reaches the accelerator. The cost is a restart: writes in flight are lost with the run, which the host sees as a link that went down and came back. That is a denial of service, and cutting the link would do the same.",
+  "attacker": "The attacker sits on the PCIe link between the two guards and flips one bit of one sealed cell on its way to the accelerator guard.",
+  "defence": "The accelerator guard opens every cell with AES-256-GCM before it releases anything from it. The altered cell fails its tag, so the guard raises the tag alarm and ends the run, the session those keys belong to. The pair then keys a new run.",
+  "why": "No altered byte reaches the accelerator. The cost is a restart: writes in flight are lost, and the host sees a link that went down and came back. That is a denial of service, and cutting the link would do the same.",
   "spec": "SPEC/PROTOCOL-guard.md, sections 1, 4.5 and 5.4"},
 "recorded": {"seed": 13, "mode": "X25519 + ML-KEM-1024, AES-256-GCM", "params": [
   {"label": "Era", "value": "64 cell times (the test suite's short era)"},
@@ -19,7 +19,7 @@ CDSDemo.addTrace({
   "dir": [{"id": "h2a", "label": "Host to accelerator"}, {"id": "a2h", "label": "Accelerator to host"}],
   "guard": [{"id": "host", "label": "Host guard"}, {"id": "acc", "label": "Accelerator guard"}],
   "kind": [{"id": "hello", "label": "HELLO, sent in the clear"}, {"id": "data", "label": "DATA, sealed"}, {"id": "ctrl", "label": "CTRL, a sealed control message"}, {"id": "fill", "label": "FILL, sealed padding"}, {"id": "read", "label": "Memory read request"}, {"id": "write", "label": "Memory write"}, {"id": "cpl", "label": "Completion"}, {"id": "readable", "label": "Readable output"}, {"id": "record", "label": "Sealed record"}],
-  "wire": [{"id": "ok", "label": "Untouched"}, {"id": "altered", "label": "One bit altered by the adversary"}, {"id": "dropped", "label": "Dropped by the adversary"}, {"id": "repeated", "label": "A second copy sent by the adversary"}, {"id": "swapped", "label": "Delivered out of order by the adversary"}, {"id": "delayed", "label": "Held back by the adversary, order kept"}, {"id": "injected", "label": "Made up by the adversary"}, {"id": "replayed", "label": "Played back from an earlier run"}],
+  "wire": [{"id": "ok", "label": "Untouched"}, {"id": "altered", "label": "One bit altered by the attacker"}, {"id": "dropped", "label": "Dropped by the attacker"}, {"id": "repeated", "label": "A second copy sent by the attacker"}, {"id": "swapped", "label": "Delivered out of order by the attacker"}, {"id": "delayed", "label": "Held back by the attacker, order kept"}, {"id": "injected", "label": "Made up by the attacker"}, {"id": "replayed", "label": "Played back from an earlier run"}],
   "rx": [{"id": "opened", "label": "Opened"}, {"id": "hello", "label": "HELLO read"}, {"id": "ended", "label": "Refused: tag alarm, run ended"}, {"id": "closed", "label": "Refused: the run had already ended"}, {"id": "early", "label": "Refused without alarm: no cell of the run had opened yet"}, {"id": "badhello", "label": "HELLO refused"}, {"id": "limit", "label": "Refused: key at its cell limit"}, {"id": "protocol", "label": "Opened, broke a rule: run ended"}],
   "what": [{"id": "run-start", "label": "Run keyed under its bootstrap key K0"}, {"id": "link-up", "label": "Link up: era keys both ways"}, {"id": "key-tx", "label": "New transmit key"}, {"id": "key-rx", "label": "New receive key"}, {"id": "stall", "label": "Stall alarm"}, {"id": "end-tag", "label": "Tag alarm: run ended"}, {"id": "end-protocol", "label": "Protocol alarm: run ended"}, {"id": "end-limit", "label": "Key-limit alarm: run ended"}, {"id": "end-peer", "label": "Peer restarted: run ended"}, {"id": "end-k0", "label": "No era key in time: run ended"}, {"id": "end-late", "label": "Era key outlived its grace: run ended"}, {"id": "cap", "label": "Cap alarm: readable output waits"}, {"id": "filter", "label": "Filter alarm: a request refused"}, {"id": "unseal", "label": "Unseal alarm"}, {"id": "policy", "label": "Policy alarm"}, {"id": "bad-message", "label": "Control message refused"}, {"id": "wiped", "label": "Key wiped by the datapath at its limit"}, {"id": "restart", "label": "Guard restarted by the scenario"}, {"id": "offered", "label": "Offered to the guard"}, {"id": "released", "label": "Released by the governor"}, {"id": "capwait", "label": "Held: the bucket did not cover it"}, {"id": "arrived", "label": "Arrived at the host"}, {"id": "delivered", "label": "Writes delivered, each checked"}, {"id": "refused", "label": "Refused by the allow-list"}, {"id": "answered", "label": "Answered Unsupported Request by the guard"}, {"id": "reached", "label": "Reached the accelerator"}]},
 "lanes": [
@@ -2200,7 +2200,7 @@ CDSDemo.addTrace({
    {"t": 0, "level": "info", "text": "Power on. Each guard sends its HELLO in the clear, one cell per cell time."},
    {"t": 1, "level": "info", "text": "Run 1: the HELLOs have crossed and the host guard keys the run under its bootstrap key K0."},
    {"t": 36, "level": "info", "text": "Run 1: both directions are under era keys and the link is up."},
-   {"t": 160, "level": "attack", "text": "The adversary flips bit 7 of byte 945 of a host-to-accelerator cell."},
+   {"t": 160, "level": "attack", "text": "The attacker flips bit 7 of byte 945 of a host-to-accelerator cell."},
    {"t": 160, "level": "alarm", "text": "The accelerator guard: tag alarm. A cell failed to open, so run 1 ends and its keys are wiped."},
    {"t": 161, "level": "alarm", "text": "The host guard reads a HELLO with a new nonce: the peer has started over, so run 1 ends."},
    {"t": 163, "level": "info", "text": "Run 2: the HELLOs have crossed and the host guard keys the run under its bootstrap key K0."},
@@ -2213,11 +2213,11 @@ CDSDemo.addTrace({
   {"t": 198, "kind": "note", "label": "new run up"}],
 "verdict": {"outcome": "contained",
   "headline": "The altered cell was refused, the run ended, and a new run with new keys took over.",
-  "detail": "One bit flipped at cell time 160. The accelerator guard refused that cell and 1 more of the ended run, raised the tag alarm, and the pair was back up under new keys at cell time 198. 260 writes were delivered on the attacked wire, all intact, against 290 on the untouched wire; 1 write was lost in flight with the run.",
+  "detail": "One bit was flipped at cell time 160. The accelerator guard refused that cell and 1 more of the ended run, and the pair was up again under new keys at cell time 198. The attacked wire delivered 260 writes, all intact, against 290 on the untouched wire; 1 write was lost in flight with the run.",
   "at": 198, "checks": [
     {"ok": true, "text": "The altered cell did not open: the accelerator guard refused it and its run ended there."},
     {"ok": true, "text": "On the untouched wire no run ended and no cell was refused."},
-    {"ok": true, "text": "Until the adversary acted, both lanes put the same 320 cells on the wire, byte for byte."},
+    {"ok": true, "text": "Until the attacker acted, both lanes put the same 320 cells on the wire, byte for byte."},
     {"ok": true, "text": "Every write delivered on the attacked wire passed its own check: 260 delivered, 0 altered, repeated or out of order."},
     {"ok": true, "text": "The accelerator guard raised the tag alarm at cell time 160, after the alteration."},
     {"ok": true, "text": "No protocol alarm: the tag check caught it before anything was unpacked."},

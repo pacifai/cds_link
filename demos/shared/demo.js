@@ -251,6 +251,11 @@
       case "dot": add("circle", { cx: 7, cy: 7, r: 5 }, fill); break;
       case "ring": add("circle", { cx: 7, cy: 7, r: 5 }, stroke()); break;
       case "diamond": add("path", { d: "M7 1 L13 7 L7 13 L1 7 Z" }, fill); break;
+      /* a cell with a marked corner, and an upright rule between cells: marks a lane view draws on its cells */
+      case "corner":
+        add("rect", { x: 1.5, y: 1.5, width: 11, height: 11 }, "fill:none;stroke-width:1;stroke:var(--rule)");
+        add("path", { d: "M0 0 L8 0 L0 8 Z" }, fill); break;
+      case "rule": add("path", { d: "M7 0.5 L7 13.5" }, stroke(2)); break;
       default: add("rect", { x: 0, y: 0, width: 14, height: 14 }, fill);
     }
     if (edgePaint && (kind === "filled" || kind === "ringed")) {
@@ -313,8 +318,13 @@
 
   /* ------------------------------------------------------------------ tooltip */
 
+  /* One tooltip for the page.  tip(target, text, opts): target is an event, an element, { x, y } in viewport
+     pixels, or { c, x, y } in a canvas; text may hold line breaks.  opts.head sets the first line in bold
+     (a lane view's tips: what the mark is, then what happened to it); opts.beside is a radius around the
+     target to keep clear, so the tip stands next to the lens rather than over it. */
   var tipNode = null;
-  function tip(target, text) {
+  function tip(target, text, opts) {
+    opts = opts || {};
     if (!tipNode) {
       tipNode = h("div", { class: "cds-tip", id: "cds-tip", role: "tooltip", hidden: true });
       doc.body.appendChild(tipNode);
@@ -332,13 +342,30 @@
     } else if (target && typeof target.x === "number") {
       x = target.x; y = target.y; below = y + 6;
     } else { return; }
-    tipNode.textContent = text;
+    if (tipNode.getAttribute("data-text") !== text || tipNode.getAttribute("data-head") !== String(!!opts.head)) {
+      tipNode.setAttribute("data-text", text);
+      tipNode.setAttribute("data-head", String(!!opts.head));
+      clear(tipNode);
+      String(text).split("\n").forEach(function (line, i) {
+        tipNode.appendChild(h(i === 0 && opts.head ? "b" : "span", { class: "cds-tip-line", text: line || " " }));
+      });
+    }
     tipNode.hidden = false;
     var tw = tipNode.offsetWidth, th = tipNode.offsetHeight;
     var vw = doc.documentElement.clientWidth, vh = global.innerHeight;
-    var left = Math.max(8, Math.min(vw - tw - 8, x - tw / 2));
-    var top = y - th - 10;
-    if (top < 8) top = Math.min(vh - th - 8, below + 10);
+    var left, top;
+    if (opts.beside) {
+      /* to the right of the circle, or to its left where the window ends; level with its centre */
+      left = x + opts.beside + 12;
+      if (left + tw > vw - 8) left = x - opts.beside - 12 - tw;
+      if (left < 8) { left = Math.max(8, Math.min(vw - tw - 8, x - tw / 2)); top = y - opts.beside - th - 10; if (top < 8) top = y + opts.beside + 10; }
+      else top = y - th / 2;
+      top = Math.max(8, Math.min(vh - th - 8, top));
+    } else {
+      left = Math.max(8, Math.min(vw - tw - 8, x - tw / 2));
+      top = y - th - 10;
+      if (top < 8) top = Math.min(vh - th - 8, below + 10);
+    }
     tipNode.style.left = Math.round(left) + "px";
     tipNode.style.top = Math.round(top) + "px";
   }
@@ -356,7 +383,8 @@
     if (duration < 10000) return 1;
     return 0;
   }
-  function fmtT(t) { return fmt(t, S ? S.digits : 1); }
+  /* a trace whose times are all whole numbers (cell times) shows whole numbers: the slot the clock is in */
+  function fmtT(t) { return S && S.whole ? fmt(Math.floor(t + 1e-9), 0) : fmt(t, S ? S.digits : 1); }
   function timeText(t) { return fmtT(t) + " " + (S && S.trace ? S.trace.time.unit : ""); }
 
   /* precompute, per lane, the prefix sums of every counter and the log times, and the event times of both */
@@ -415,22 +443,24 @@
       },
       label: legendLabel,
       valueAt: valueAt,
-      tip: tip,
+      tip: function (target, text) { tip(target, text, { head: true }); },
       hideTip: hideTip,
       shape: shape,
       shapes: SHAPES.slice(),
       swatch: swatch,
       canvas: function (parent, opts) { return makeCanvas(L, parent, opts); },
-      hover: function (c, opts) { return hover(c, opts); },
+      hover: function (c, opts) { return hover(L, c, opts); },
+      reveal: function (c, draw) { return reveal(L, c, draw); },
       stepChart: function (c, points, t, opts) { return stepChart(c, points, t, opts); },
       redraw: function () { if (S && S.trace) safeRender(L, S.t); },
-      info: function (text) { L.infoParts.view = text || ""; setLaneInfo(L); }
+      info: function (text) { L.caption = text || ""; renderKey(); }
     };
     Object.defineProperty(api, "reduced", { get: reducedMotion });
     Object.defineProperty(api, "trace", { get: function () { return S ? S.trace : null; } });
     Object.defineProperty(api, "lane", { get: function () { return S && S.trace ? S.trace.lanes[L.index] : null; } });
     Object.defineProperty(api, "other", { get: function () { return S && S.trace ? S.trace.lanes[1 - L.index] : null; } });
     Object.defineProperty(api, "view", { get: function () { return S ? S.view : null; } });
+    Object.defineProperty(api, "lensView", { get: function () { return S ? S.lensView : null; } });
     Object.defineProperty(api, "t", { get: function () { return S ? S.t : 0; } });
     Object.defineProperty(api, "duration", { get: function () { return S ? S.duration : 0; } });
     Object.defineProperty(api, "unit", { get: function () { return S && S.trace ? S.trace.time.unit : ""; } });
@@ -466,22 +496,109 @@
     return c;
   }
 
-  function hover(c, opts) {
+  /* ---- The lens.  A page that names a lens view (start's `lens`) opens on its plain view, and the pointer
+     carries a round lens over a canvas: inside it the lane view draws the lens view (api.reveal).  The other
+     lane shows the same lens at the same place, so the two wires can be compared spot for spot. ---- */
+
+  function lensOn() { return !!(S && S.lensView && S.view !== S.lensView && S.trace); }
+
+  var lensFrame = 0;
+  function lensRedraw() {
+    if (lensFrame || !S) return;
+    lensFrame = global.requestAnimationFrame(function () {
+      lensFrame = 0;
+      if (S.trace && !S.playing) S.lanes.forEach(function (L) { safeRender(L, S.t); });   /* a playing replay redraws anyway */
+    });
+  }
+
+  function setLens(L, c, x, y) {
+    var ci = L.canvases.indexOf(c);
+    if (ci < 0) return;
+    S.lens = { lane: L.index, ci: ci, x: x, y: y };
+    lensRedraw();
+  }
+
+  function clearLens() {
+    if (!S || !S.lens) return;
+    S.lens = null;
+    lensRedraw();
+  }
+
+  /* the lens over canvas c of lane L, if any: { x, y, r, own } in the canvas's CSS pixels */
+  function lensFor(L, c) {
+    if (!lensOn() || !S.lens || L.canvases.indexOf(c) !== S.lens.ci) return null;
+    var r = Math.max(34, Math.min(S.lensR, c.width / 5));
+    return { x: S.lens.x, y: S.lens.y, r: r, own: L.index === S.lens.lane };
+  }
+
+  /* api.reveal(c, draw): under the lens, wipe the paper and let the lane view draw its lens view there.
+     draw gets the lens's bounding box { x0, y0, x1, y1 } so that it can skip what lies outside. */
+  function reveal(L, c, draw) {
+    var z = lensFor(L, c);
+    if (!z || typeof draw !== "function") return false;
+    var ctx = c.ctx;
+    ctx.save();
+    ctx.beginPath(); ctx.arc(z.x, z.y, z.r, 0, Math.PI * 2); ctx.clip();
+    ctx.fillStyle = color("paper");
+    ctx.fillRect(z.x - z.r - 1, z.y - z.r - 1, 2 * z.r + 2, 2 * z.r + 2);
+    try { draw({ x0: z.x - z.r, y0: z.y - z.r, x1: z.x + z.r, y1: z.y + z.r }); }
+    catch (e) { report(e); }
+    ctx.restore();
+    /* the rim: a light halo, then the ring; the other lane's echo is drawn lighter */
+    ctx.save();
+    ctx.beginPath(); ctx.arc(z.x, z.y, z.r + 1.5, 0, Math.PI * 2);
+    ctx.lineWidth = 3; ctx.strokeStyle = alpha(color("paper"), 0.9); ctx.stroke();
+    ctx.beginPath(); ctx.arc(z.x, z.y, z.r, 0, Math.PI * 2);
+    ctx.lineWidth = z.own ? 2 : 1.5; ctx.strokeStyle = color(z.own ? "ink" : "ink-2");
+    if (!z.own) ctx.setLineDash([4, 3]);
+    ctx.stroke();
+    ctx.restore();
+    return true;
+  }
+
+  /* api.hover(c, opts): tooltips for a canvas, by pointer (opts.hit) and by keyboard (opts.items).  While
+     the lens is in use the pointer carries it over this canvas too, unless opts.lens is false (a canvas
+     that draws one picture for every view).  opts.leave is called when the pointer or the focus goes. */
+  function hover(L, c, opts) {
     var el = c.el, current = -1;
     opts = opts || {};
+    function lensHere() { return opts.lens !== false && lensOn(); }
     function localPoint(event) {
       var r = el.getBoundingClientRect();
       return { x: event.clientX - r.left, y: event.clientY - r.top };
     }
+    var at = null, said = null;           /* where the pointer rests, and the tooltip it has */
+    function gone() {
+      at = null; said = null;
+      if (S.hot === again) S.hot = null;
+      hideTip(); clearLens();
+      if (opts.leave) opts.leave();
+    }
+    L.putDown.push(gone);                 /* a tap or click away from the drawings calls it too */
+    /* say what is under the resting pointer: on every move, and again as the replay plays on under it */
+    function say(moved) {
+      var lens = lensHere();
+      if (lens && moved) setLens(L, c, at.x, at.y);
+      var hit = opts.hit ? opts.hit(at.x, at.y) : null, text = hit && hit.text ? hit.text : "";
+      if (!moved && text === said) return;
+      said = text;
+      if (!text) hideTip();
+      else if (lens) tip({ c: c, x: at.x, y: at.y }, text, { head: true, beside: lensFor(L, c).r });
+      else tip(typeof hit.x === "number" ? { c: c, x: hit.x, y: hit.y } : { x: at.cx, y: at.cy }, text, { head: true });
+    }
+    function again() { if (at) say(false); }
     function show(event) {
       var p = localPoint(event);
-      var hit = opts.hit ? opts.hit(p.x, p.y) : null;
-      if (hit && hit.text) tip(typeof hit.x === "number" ? { c: c, x: hit.x, y: hit.y } : event, hit.text);
-      else hideTip();
+      /* under a finger the lens would be hidden: it rides just above the touch */
+      if (lensHere() && event.pointerType === "touch") p.y = Math.max(0, p.y - S.lensR - 12);
+      at = { x: p.x, y: p.y, cx: event.clientX, cy: event.clientY };
+      S.hot = again;
+      say(true);
     }
     el.addEventListener("pointermove", show);
     el.addEventListener("pointerdown", show);
-    el.addEventListener("pointerleave", function (event) { if (event.pointerType === "mouse") hideTip(); });
+    el.addEventListener("pointerleave", function (event) { if (event.pointerType === "mouse") gone(); });
+    el.addEventListener("pointercancel", gone);
     if (opts.items) {
       el.tabIndex = 0;
       if (opts.label) { el.setAttribute("aria-label", opts.label); el.setAttribute("role", "img"); }
@@ -490,18 +607,28 @@
         if (!items.length) { tip({ c: c, x: c.width / 2, y: 12 }, opts.empty || "Nothing to show yet."); return; }
         current = Math.max(0, Math.min(items.length - 1, current < 0 ? items.length - 1 : current));
         var item = items[current];
-        tip({ c: c, x: item.x, y: item.y }, item.text);
+        at = null; said = null;             /* the keyboard has the tooltip now, not a resting pointer */
+        if (lensHere()) {
+          /* the lens sits on the item, so the item is in its middle */
+          setLens(L, c, item.x, item.y + (item.dy || 0));
+          tip({ c: c, x: item.x, y: item.y + (item.dy || 0) }, item.text, { head: true, beside: lensFor(L, c).r });
+        } else tip({ c: c, x: item.x, y: item.y }, item.text, { head: true });
         if (opts.focusItem) opts.focusItem(item, current);
       };
-      el.addEventListener("focus", function () { current = -1; showItem(); });
-      el.addEventListener("blur", function () { hideTip(); if (opts.focusItem) opts.focusItem(null, -1); });
+      /* only focus that came from the keyboard shows an item: a click has the pointer's own tip */
+      el.addEventListener("focus", function () {
+        var byKey = true;
+        try { byKey = el.matches(":focus-visible"); } catch (e) { /* old engines: treat as keyboard */ }
+        if (byKey) { current = -1; showItem(); }
+      });
+      el.addEventListener("blur", function () { hideTip(); clearLens(); if (opts.focusItem) opts.focusItem(null, -1); if (opts.leave) opts.leave(); });
       el.addEventListener("keydown", function (event) {
         var row = (typeof opts.row === "function" ? opts.row() : opts.row) || 10, items = opts.items() || [];
         var moves = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: row, ArrowUp: -row };
         if (event.key in moves) current += moves[event.key];
         else if (event.key === "Home") current = 0;
         else if (event.key === "End") current = items.length - 1;
-        else if (event.key === "Escape") { hideTip(); return; }
+        else if (event.key === "Escape") { gone(); return; }
         else return;
         event.preventDefault();
         showItem();
@@ -648,7 +775,7 @@
     target.focus({ preventScroll: true });
   }
 
-  /* the header (brand, theme) and the sticky sub-nav (the demos, and the line that leads to the provenance) */
+  /* the header, one row: the brand, the demos (the sub-nav), the line that leads to the provenance, the theme */
   function buildMasthead(current, withRecorded, demoLinks) {
     var host = doc.getElementById("cds-masthead");
     if (!host) return;
@@ -657,40 +784,38 @@
     var navLinks = demoLinks || links;
     var names = site.names || { edge: "Edge link", guard: "Guard" };
     host.classList.add("cds-masthead");
+    var old = doc.getElementById("cds-subnav");
+    if (old) old.parentNode.removeChild(old);
     var row = h("div", { class: "cds-page cds-masthead-row" });
     row.appendChild(links.home && !demoLinks ? h("a", { class: "cds-brand", href: links.home, text: site.brand || "cds_link" })
                                              : h("span", { class: "cds-brand", text: site.brand || "cds_link" }));
-    var tools = h("div", { class: "cds-mast-tools" });
-    tools.appendChild(themeButton());
-    row.appendChild(tools);
-    clear(host).appendChild(row);
-
-    var old = doc.getElementById("cds-subnav");
-    if (old) old.parentNode.removeChild(old);
     var sub = h("nav", { class: "cds-subnav", id: "cds-subnav", "aria-label": "Demos" });
-    var subRow = h("div", { class: "cds-page cds-subnav-row" });
     var list = h("ul", { class: "cds-nav" });
+    /* demos hosted elsewhere (site.before, written by the bundler's --extra-tabs) come first, numbered from 01 */
+    var before = extraTabs();
+    before.forEach(function (tab, i) {
+      list.appendChild(h("li", null, h("a", { href: tab.href }, [h("span", { class: "cds-nav-num", text: navNumber(i) }), " " + tab.name])));
+    });
     ["edge", "guard"].forEach(function (id, i) {
-      var num = h("span", { class: "cds-nav-num", text: "0" + (i + 1) });
+      var num = h("span", { class: "cds-nav-num", text: navNumber(before.length + i) });
       var item;
       if (id === current) item = h("span", { "aria-current": "page", class: "cds-nav-current" }, [num, " " + names[id]]);
       else if (navLinks[id]) item = h("a", { href: navLinks[id] }, [num, " " + names[id]]);
       else item = h("span", null, [num, " " + names[id]]);
       list.appendChild(h("li", null, item));
     });
-    append(subRow, [h("span", { class: "cds-kicker cds-subnav-label", "aria-hidden": "true", text: "Demos" }), list]);
+    sub.appendChild(list);
+    row.appendChild(sub);
+    var tools = h("div", { class: "cds-mast-tools" });
     if (withRecorded) {
       var rec = h("button", { type: "button", class: "cds-recorded", id: "cds-recorded" }, [
         h("span", { class: "cds-dot", "aria-hidden": "true" }), h("span", { class: "cds-recorded-text", id: "cds-recorded-text", text: "Recorded run" })]);
       rec.addEventListener("click", goToProvenance);
-      subRow.appendChild(rec);
+      tools.appendChild(rec);
     }
-    sub.appendChild(subRow);
-    host.parentNode.insertBefore(sub, host.nextSibling);
-    /* the sticky transport sits under the sticky sub-nav: tell the stylesheet how tall the sub-nav is */
-    var setHeight = function () { doc.documentElement.style.setProperty("--subnav-h", sub.offsetHeight + "px"); };
-    setHeight();
-    if (global.ResizeObserver) new global.ResizeObserver(setHeight).observe(sub);
+    tools.appendChild(themeButton());
+    row.appendChild(tools);
+    clear(host).appendChild(row);
   }
 
   function setRecordedLine(index) {
@@ -703,6 +828,14 @@
     button.setAttribute("aria-label", (protocol ? protocol + ", recorded " : "Recorded ") + (rec.date || "") + ". Go to what was recorded and how.");
   }
 
+  /* site.before: demos hosted elsewhere, each { name, href, note }; absent on a plain build */
+  function extraTabs() {
+    var list = (CDSDemo.site && CDSDemo.site.before) || [];
+    return list.filter(function (tab) { return tab && tab.name && tab.href; });
+  }
+
+  function navNumber(i) { return (i < 9 ? "0" : "") + (i + 1); }
+
   /* the landing page: its sub-nav takes the demos' addresses from the page's own demo links (site.js links
      are relative to a demo page, and the bundler rewrites the landing page's links) */
   CDSDemo.landing = function () {
@@ -711,6 +844,22 @@
       found[node.getAttribute("data-demo")] = node.tagName === "A" ? node.getAttribute("href") : null;
     });
     buildMasthead(null, false, found);
+    /* with demos hosted elsewhere: a card for each before this page's own, and the own cards renumbered */
+    var before = extraTabs();
+    var grid = doc.querySelector(".cds-demos");
+    if (!before.length || !grid) return;
+    Array.prototype.forEach.call(grid.querySelectorAll(".cds-demo .cds-num"), function (node, i) {
+      node.textContent = node.textContent.replace(/^\d+/, navNumber(before.length + i));
+    });
+    before.slice().reverse().forEach(function (tab, r) {
+      var i = before.length - 1 - r;
+      var host = tab.href.replace(/^https?:\/\//, "").split("/")[0];
+      grid.insertBefore(h("section", { class: "cds-demo cds-demo-elsewhere" }, [
+        h("p", { class: "cds-num", text: navNumber(i) + " · " + host }),
+        h("h2", { text: tab.name }),
+        tab.note ? h("p", { text: tab.note }) : null,
+        h("a", { class: "cds-demo-link", href: tab.href, text: "Open the " + tab.name.toLowerCase() + " demo" })]), grid.firstChild);
+    });
   };
 
   /* ------------------------------------------------------------------ start */
@@ -723,8 +872,15 @@
     S = {
       opts: opts, index: index, trace: null, prep: null, id: null, t: 0, duration: 1, digits: 1,
       playing: false, raf: 0, last: null, view: (opts.view || (opts.views[0] && opts.views[0].id) || null),
-      speed: 1, lanes: [], loadToken: 0, verdictShown: null, dom: {}
+      speed: 1, lanes: [], loadToken: 0, verdictShown: null, dom: {},
+      lensView: null, lens: null, lensR: 56, hot: null
     };
+    /* a lens view: the page opens on its plain view, the pointer carries a lens that shows this one, and one
+       button shows it everywhere */
+    if (opts.lens && opts.lens !== S.view && opts.views.some(function (v) { return v.id === opts.lens; })) {
+      S.lensView = opts.lens;
+      S.baseView = S.view;
+    }
     var stored = parseFloat(store("cds-demo-speed"));
     if (SPEEDS.indexOf(stored) >= 0) S.speed = stored;
 
@@ -753,6 +909,11 @@
       if (S.trace) renderAll(true);
     });
 
+    /* a tap or click away from the drawings puts the lens down, with its tooltip and the mark it outlined */
+    doc.addEventListener("pointerdown", function (event) {
+      if (event.target && event.target.tagName === "CANVAS") return;
+      S.lanes.forEach(function (L) { L.putDown.forEach(function (fn) { fn(); }); });
+    });
     doc.addEventListener("visibilitychange", function () {
       if (doc.hidden) { if (S.raf) global.cancelAnimationFrame(S.raf); S.raf = 0; }
       else if (S.playing) { S.last = null; schedule(); }
@@ -781,8 +942,9 @@
 
   /* ------------------------------------------------------------------ picker */
 
-  /* The scenario picker: one <select>, options grouped as in the index, in the right lane's description row.
-     Choosing an option writes #<id> and replays it; the keyboard works as for any select. */
+  /* The scenario picker, first in the control bar: one <select>, options grouped as in the index, with a
+     button on each side of it for the attack before and the attack after.  Choosing writes #<id> and replays
+     it; the keyboard works as for any select. */
   function buildPicker(index) {
     var select = h("select", { class: "cds-select-input", id: "cds-picker", "aria-describedby": "cds-picker-blurb" });
     var groupList = (index.groups || []).slice();
@@ -800,14 +962,33 @@
     });
     select.addEventListener("change", function () { if (select.value && select.value !== S.id) choose(select.value, "pick", true); });
     S.dom.picker = select;
+    /* the order of the options, which is the order the two buttons walk through */
+    var order = Array.prototype.map.call(select.options, function (o) { return o.value; });
+    function neighbour(step) {
+      var b = h("button", { type: "button", class: "cds-btn cds-btn-step", id: step < 0 ? "cds-prev" : "cds-next" }, icon(step < 0 ? "back" : "fwd"));
+      var word = step < 0 ? "Previous attack" : "Next attack";
+      b.setAttribute("aria-label", word);
+      b.setAttribute("title", word);
+      b.addEventListener("click", function () {
+        var at = order.indexOf(S.id);
+        choose(order[(at + step + order.length) % order.length], "pick", true);
+      });
+      return b;
+    }
+    S.dom.pickLabel = h("label", { class: "cds-kicker cds-pick-label", for: "cds-picker", text: "Attack" });
+    S.dom.pickOrder = order;
+    var steps = order.length > 1 ? [neighbour(-1), neighbour(1)] : [];
     return h("div", { class: "cds-pick" }, [
-      h("label", { class: "cds-kicker cds-pick-label", for: "cds-picker", text: "Pick an attack" }),
-      h("span", { class: "cds-select" }, select)
+      S.dom.pickLabel,
+      h("div", { class: "cds-pick-row" }, [h("span", { class: "cds-select" }, select)].concat(steps))
     ]);
   }
 
   function markCard(id) {
-    if (S.dom.picker && S.dom.picker.value !== id) S.dom.picker.value = id;
+    var d = S.dom;
+    if (d.picker && d.picker.value !== id) d.picker.value = id;
+    var at = (d.pickOrder || []).indexOf(id);
+    if (d.pickLabel) d.pickLabel.textContent = at >= 0 && d.pickOrder.length > 1 ? "Attack " + (at + 1) + " of " + d.pickOrder.length : "Attack";
   }
 
   /* ------------------------------------------------------------------ stage */
@@ -818,10 +999,12 @@
       play: [s("path", { d: "M4.5 2.5 L13 8 L4.5 13.5 Z", fill: c })],
       pause: [s("rect", { x: 3.5, y: 2.5, width: 3, height: 11, fill: c }), s("rect", { x: 9.5, y: 2.5, width: 3, height: 11, fill: c })],
       replay: [s("path", { d: "M12.6 5.2 A5.4 5.4 0 1 0 13.3 9", fill: "none", stroke: c, "stroke-width": 1.8 }), s("path", { d: "M13.6 1.8 L13.6 6 L9.4 6 Z", fill: c })],
-      start: [s("rect", { x: 3, y: 3, width: 2, height: 10, fill: c }), s("path", { d: "M13 3 L6 8 L13 13 Z", fill: c })],
-      end: [s("path", { d: "M3 3 L10 8 L3 13 Z", fill: c }), s("rect", { x: 11, y: 3, width: 2, height: 10, fill: c })],
       back: [s("path", { d: "M10 3.5 L5.5 8 L10 12.5", fill: "none", stroke: c, "stroke-width": 1.8, "stroke-linejoin": "round" })],
-      fwd: [s("path", { d: "M6 3.5 L10.5 8 L6 12.5", fill: "none", stroke: c, "stroke-width": 1.8, "stroke-linejoin": "round" })]
+      fwd: [s("path", { d: "M6 3.5 L10.5 8 L6 12.5", fill: "none", stroke: c, "stroke-width": 1.8, "stroke-linejoin": "round" })],
+      /* a lens with something to see in it */
+      lens: [s("circle", { cx: 6.8, cy: 6.8, r: 4.7, fill: "none", stroke: c, "stroke-width": 1.7 }),
+             s("path", { d: "M10.5 10.5 L14 14", fill: "none", stroke: c, "stroke-width": 2, "stroke-linecap": "round" }),
+             s("rect", { x: 5.3, y: 5.3, width: 3, height: 3, fill: c })]
     };
     return svgBox(14, paths[name]);
   }
@@ -832,41 +1015,42 @@
     d.stage = stage;
     d.title = h("h2", { id: "cds-stage-h", class: "cds-vh" });
     stage.appendChild(d.title);
-    stage.appendChild(buildTransport());
+    /* How to read the drawing, said once for both lanes, in one row that stays in view with the control bar:
+       the legend, the lane views' caption if they give one, and how to use the lens. */
+    d.legend = h("ul", { class: "cds-legend", id: "cds-legend", "aria-label": "Legend" });
+    d.keyText = h("p", { class: "cds-key-text", id: "cds-key-text" });
+    d.keyHint = h("p", { class: "cds-key-hint", id: "cds-key-hint", hidden: true }, [
+      icon("lens"),
+      h("span", { class: "cds-hint-hover", text: "Point at the traffic to see inside" }),
+      h("span", { class: "cds-hint-touch", text: "Tap the traffic to see inside" })]);
+    d.key = h("div", { class: "cds-key", id: "cds-key" }, [d.legend, d.keyText, d.keyHint]);
+    stage.appendChild(buildTransport(buildPicker(index), d.key));
+    if (d.barMark) stage.insertBefore(d.barMark, stage.firstChild);
     d.status = h("div", { class: "cds-status", id: "cds-status", role: "status", hidden: true });
     stage.appendChild(d.status);
 
-    var picker = buildPicker(index);
-    d.blurb = h("p", { class: "cds-pick-blurb", id: "cds-picker-blurb" });
-
     var lanes = h("div", { class: "cds-lanes" });
     for (var i = 0; i < 2; i++) {
-      var L = { index: i, canvases: [], dom: {}, view: null, width: 0, logIdx: -1, statusIdx: -1, values: [], infoParts: { note: "", view: "" } };
+      var L = { index: i, canvases: [], putDown: [], dom: {}, view: null, width: 0, logIdx: -1, statusIdx: -1, values: [], caption: "" };
       var role = h("span", { class: "cds-role cds-vh" });   /* the label says it; kept for screen readers */
       var label = h("h3", { id: "cds-lane-" + i + "-h" });
-      var info = infoButton("cds-lane-" + i + "-info", "About this lane");
-      info.set("");
       var note = h("p", { class: "cds-lane-note" });
-      var desc = h("div", { class: "cds-lane-desc" }, i === 1 ? [picker, d.blurb, note] : [note]);
       var host = h("div", { class: "cds-view", id: "cds-lane-" + i + "-view" });
       var statusLine = h("p", { class: "cds-lane-status", id: "cds-lane-" + i + "-status" });
       var paper = h("div", { class: "cds-paper" }, [host, statusLine]);
-      var progress = h("div", { class: "cds-progress", "aria-hidden": "true" }, h("span"));
-      var counters = h("ul", { class: "cds-counters", "aria-label": "Counters" });
       var lane = h("article", { class: "cds-lane", id: "cds-lane-" + i, "aria-labelledby": "cds-lane-" + i + "-h" }, [
-        h("header", { class: "cds-lane-head" }, [label, role]),
-        desc,
-        h("div", { class: "cds-lane-draw" }, [paper, progress]),
-        counters
+        h("header", { class: "cds-lane-head" }, [label, role, note]),
+        h("div", { class: "cds-lane-draw" }, paper)
       ]);
-      L.dom = { lane: lane, role: role, label: label, note: note, info: info, host: host, status: statusLine, progress: progress.firstChild, counters: counters };
+      L.dom = { lane: lane, role: role, label: label, note: note, host: host, status: statusLine };
       lanes.appendChild(lane);
       S.lanes.push(L);
     }
     stage.appendChild(lanes);
     d.lanes = lanes;
-    d.legend = h("ul", { class: "cds-legend", id: "cds-legend", "aria-label": "Legend" });
-    stage.appendChild(d.legend);
+    /* the counters of both lanes in one table, a lane to a row, so that each figure sits over its twin */
+    d.counts = h("div", { class: "cds-counts", id: "cds-counts", role: "table", "aria-label": "Counts, lane by lane" });
+    stage.appendChild(d.counts);
     app.appendChild(stage);
 
     /* the lane views: created once each, then fed a trace per scenario */
@@ -919,10 +1103,24 @@
     global.addEventListener("resize", onResize);
   }
 
-  /* the lane head's "i": the lane's note when the description row does not show it, then the view's caption */
-  function setLaneInfo(L) {
-    var parts = [L.infoParts.note, L.infoParts.view].filter(Boolean);
-    L.dom.info.set(parts.join("\n\n"));
+  /* The key to the drawing, beside the legend: the caption each lane view gave with api.info (both lanes draw the
+     same kind of picture, so one caption usually serves both; if they differ, each follows its lane's label),
+     and, while the page is on its plain view, how to use the lens. */
+  function renderKey() {
+    var d = S.dom, a = S.lanes[0], b = S.lanes[1];
+    if (!d.keyText) return;
+    clear(d.keyText);
+    var same = !b || !b.caption || a.caption === b.caption;
+    var parts = same ? [[null, a.caption || (b && b.caption) || ""]] : [[a.dom.label.textContent, a.caption], [b.dom.label.textContent, b.caption]];
+    parts.forEach(function (p) {
+      if (!p[1]) return;
+      if (d.keyText.firstChild) d.keyText.appendChild(doc.createTextNode(" "));
+      if (p[0]) d.keyText.appendChild(h("b", { text: p[0] + ": " }));
+      d.keyText.appendChild(doc.createTextNode(p[1]));
+    });
+    d.keyText.hidden = !d.keyText.firstChild;
+    d.keyHint.hidden = !(S.lensView && S.view !== S.lensView);
+    d.key.hidden = d.keyText.hidden && d.keyHint.hidden && d.legend.hidden;
   }
 
   function fitLane(L) {
@@ -944,32 +1142,36 @@
     try { L.view.render(t); } catch (e) { report(e); }
   }
 
-  function buildTransport() {
+  /* The control bar, which stays in view: the attack picker and the replay controls, the clock strip, and
+     one line that says what the attack is and, once the replay reaches it, the verdict.  The key row (the
+     legend, the caption, the lens hint) rides under it, so the key to the drawing is on screen wherever
+     the drawing is. */
+  function buildTransport(picker, keyRow) {
     var d = S.dom;
     var bar = h("div", { class: "cds-transport", id: "cds-transport", role: "group", "aria-label": "Replay controls" });
+    var panel = h("div", { class: "cds-bar" });
+    bar.appendChild(panel);
     d.play = h("button", { type: "button", class: "cds-btn cds-btn-play", id: "cds-play" });
-    d.restart = h("button", { type: "button", class: "cds-btn", id: "cds-restart", title: "Back to the start", "aria-label": "Back to the start" }, icon("start"));
-    d.end = h("button", { type: "button", class: "cds-btn", id: "cds-end", title: "Skip to the end", "aria-label": "Skip to the end" }, icon("end"));
-    d.restart.addEventListener("click", function () { pause(); seek(0); });
-    d.end.addEventListener("click", function () { pause(); seek(S.duration); });
     d.play.addEventListener("click", togglePlay);
 
-    var speed = h("div", { class: "cds-seg cds-speed", role: "group", "aria-label": "Playback speed" });
-    d.speedButtons = SPEEDS.map(function (v) {
-      var b = h("button", { type: "button", id: "cds-speed-" + String(v).replace(".", "-"), "aria-pressed": "false", text: v + "×" });
-      b.setAttribute("aria-label", "Speed " + v + " times");
-      b.addEventListener("click", function () { setSpeed(v); });
-      speed.appendChild(b);
-      return b;
-    });
+    /* speed: one button that steps through the speeds */
+    d.speed = h("button", { type: "button", class: "cds-btn cds-btn-speed", id: "cds-speed", title: "Playback speed" });
+    d.speed.addEventListener("click", function () { setSpeed(SPEEDS[(SPEEDS.indexOf(S.speed) + 1) % SPEEDS.length]); });
 
     var row = h("div", { class: "cds-buttons" }, [
-      h("div", { class: "cds-btn-group" }, [d.play, d.restart, d.end]),
-      speed             /* stepping stays on the keyboard: Left and Right */
+      picker,
+      h("div", { class: "cds-btn-group" }, [d.play, d.speed])   /* the scrubber goes to any moment; Left and Right step */
     ]);
     var views = S.opts.views || [];
     d.viewButtons = [];
-    if (views.length > 1) {
+    if (S.lensView) {
+      /* one button for the lens view: off, the pointer carries the lens; on, the whole drawing is shown that way */
+      var lensDef = views.filter(function (v) { return v.id === S.lensView; })[0];
+      d.lensButton = h("button", { type: "button", class: "cds-btn cds-btn-lens", id: "cds-lens", "aria-pressed": "false", title: lensDef.note || lensDef.label }, [
+        icon("lens"), h("span", { class: "cds-btn-text", text: lensDef.label })]);
+      d.lensButton.addEventListener("click", function () { setView(S.view === S.lensView ? S.baseView : S.lensView); });
+      row.appendChild(d.lensButton);
+    } else if (views.length > 1) {
       var seg = h("div", { class: "cds-seg cds-views", role: "group", "aria-label": "View" });
       d.viewButtons = views.map(function (view) {
         var b = h("button", { type: "button", id: "cds-view-" + view.id, "aria-pressed": "false", text: view.label });
@@ -988,7 +1190,7 @@
     /* the view's note, for screen readers and as the text of the "i" */
     d.viewNote = h("p", { class: "cds-vh", id: "cds-view-note", "aria-live": "off" });
     row.appendChild(d.viewNote);
-    bar.appendChild(row);
+    panel.appendChild(row);
 
     /* the clock strip: link time, the pacing, and the scrubber as a thin ink bar with the trace's markers */
     d.clockTime = h("span", { class: "cds-clock-time" });
@@ -1010,14 +1212,45 @@
       else handled = false;
       if (handled) event.preventDefault();
     });
-    bar.appendChild(h("div", { class: "cds-clockstrip" }, [d.clock, h("div", { class: "cds-scrub" }, [d.ticks, d.range])]));
+    panel.appendChild(h("div", { class: "cds-clockstrip" }, [d.clock, h("div", { class: "cds-scrub" }, [d.ticks, d.range])]));
+
+    /* the result line: the attack in a sentence and where the verdict falls; from the verdict on, the outcome
+       and its headline, which is also the way down to the verdict card (fillVerdict) */
+    d.blurb = h("p", { class: "cds-result-blurb", id: "cds-picker-blurb" });
+    d.resultWhen = h("p", { class: "cds-result-when" });
+    d.resultChip = h("span", { class: "cds-signal" });
+    d.resultHead = h("span", { class: "cds-result-head" });
+    d.resultLink = h("button", { type: "button", class: "cds-result-link", id: "cds-result-link", hidden: true }, [
+      d.resultChip, d.resultHead, h("span", { class: "cds-result-more" }, ["Details ", h("span", { "aria-hidden": "true", text: "↓" })])]);
+    d.resultLink.addEventListener("click", function () {
+      var card = doc.getElementById("cds-verdict");
+      if (!card) return;
+      card.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
+      card.focus({ preventScroll: true });
+    });
+    d.result = h("div", { class: "cds-result", id: "cds-result", "data-outcome": "pending" }, [d.blurb, d.resultWhen, d.resultLink]);
+    panel.appendChild(d.result);
+    if (keyRow) bar.appendChild(keyRow);
+
+    /* anchors and focus jumps land below the bar while it sticks: tell the stylesheet how tall it is */
+    var setHeight = function () { doc.documentElement.style.setProperty("--bar-h", bar.offsetHeight + "px"); };
+    if (global.ResizeObserver) new global.ResizeObserver(setHeight).observe(bar);
+    /* and mark the bar while it is stuck, so that it can draw an edge over what scrolls under it */
+    if (global.IntersectionObserver) {
+      d.barMark = h("div", { class: "cds-bar-mark", "aria-hidden": "true" });
+      new global.IntersectionObserver(function (entries) {
+        var e = entries[entries.length - 1];
+        bar.setAttribute("data-stuck", !e.isIntersecting && e.boundingClientRect.top < 0 ? "true" : "false");
+      }, { threshold: 0 }).observe(d.barMark);
+    }
     setSpeed(S.speed);
     return bar;
   }
 
   function setSpeed(v) {
     S.speed = v;
-    S.dom.speedButtons.forEach(function (b, i) { b.setAttribute("aria-pressed", SPEEDS[i] === v ? "true" : "false"); });
+    S.dom.speed.textContent = v + "×";
+    S.dom.speed.setAttribute("aria-label", "Playback speed: " + v + " times. Change the speed.");
     store("cds-demo-speed", String(v));
     if (S.trace) renderClock();
   }
@@ -1026,6 +1259,10 @@
     S.view = id;
     var views = S.opts.views || [];
     (S.dom.viewButtons || []).forEach(function (b, i) { b.setAttribute("aria-pressed", views[i].id === id ? "true" : "false"); });
+    if (S.dom.lensButton) S.dom.lensButton.setAttribute("aria-pressed", id === S.lensView ? "true" : "false");
+    if (S.dom.stage) S.dom.stage.setAttribute("data-lens", S.lensView && id !== S.lensView ? "on" : "off");
+    S.lens = null;
+    hideTip();
     var view = null;
     views.forEach(function (v) { if (v.id === id) view = v; });
     if (S.dom.viewNote) {
@@ -1036,7 +1273,9 @@
     S.lanes.forEach(function (L) {
       if (L.view && typeof L.view.setView === "function") { try { L.view.setView(id); } catch (e) { report(e); } }
     });
-    if (S.trace) S.lanes.forEach(function (L) { safeRender(L, S.t); });
+    renderKey();
+    /* a view may be a different height: refit the canvases before drawing */
+    if (S.trace) S.lanes.forEach(function (L) { fitLane(L); safeRender(L, S.t); });
   }
 
   function renderLegend(view) {
@@ -1078,7 +1317,7 @@
     });
     d.chip = h("p", { class: "cds-signal", id: "cds-signal" });
     d.chipMeaning = h("p", { class: "cds-signal-meaning", id: "cds-signal-meaning" });
-    d.verdict = h("div", { class: "cds-card cds-verdict", id: "cds-verdict", "data-shown": "false" }, [
+    d.verdict = h("div", { class: "cds-card cds-verdict", id: "cds-verdict", "data-shown": "false", tabindex: -1 }, [
       h("div", { class: "cds-verdict-top" }, [d.chip, d.chipMeaning]), d.verdictWait, d.verdictBody]);
     d.side = d.verdict;
     section.appendChild(d.verdict);
@@ -1093,12 +1332,28 @@
     d.chipMeaning.textContent = shown ? OUTCOME_MEANS[outcome] : "";
   }
 
+  /* the result line of the control bar: the attack in a sentence until the verdict, then the verdict */
+  function setResult(outcome, headline) {
+    var d = S.dom, shown = !!OUTCOME_WORD[outcome];
+    d.result.setAttribute("data-outcome", shown ? outcome : "pending");
+    d.blurb.hidden = shown;
+    d.resultWhen.hidden = shown;
+    d.resultLink.hidden = !shown;
+    if (!shown) return;
+    d.resultChip.setAttribute("data-outcome", outcome);
+    clear(d.resultChip);
+    append(d.resultChip, [outcomeMark(outcome, 14), OUTCOME_WORD[outcome]]);
+    d.resultHead.textContent = headline || OUTCOME_MEANS[outcome];
+    d.resultLink.setAttribute("aria-label", "Verdict: " + OUTCOME_WORD[outcome] + ". " + (headline || "") + " Go to the details.");
+  }
+
   function fillVerdict(show) {
     var d = S.dom, trace = S.trace, v = trace.verdict || {};
     d.verdict.setAttribute("data-shown", show ? "true" : "false");
     d.verdict.setAttribute("data-outcome", show ? v.outcome : "pending");
     d.side.setAttribute("data-outcome", show ? v.outcome : "pending");
     setChip(show ? v.outcome : null);
+    setResult(show ? v.outcome : null, v.headline);
     clear(d.verdictBody);
     if (!show) return;
     var checks = h("ul", { class: "cds-checks" });
@@ -1126,7 +1381,8 @@
     var d = S.dom;
     var section = h("section", { class: "cds-page cds-qa", id: "cds-explain", "aria-labelledby": "cds-explain-h" });
     section.appendChild(h("h2", { id: "cds-explain-h", text: "About this attack" }));
-    section.appendChild(h("p", { class: "cds-qa-intro", text: "What the attacker tried, how the link responded, and why that is enough. Open a question to read the answer." }));
+    d.story = h("div", { class: "cds-story", id: "cds-story" });
+    section.appendChild(d.story);
     d.qa = h("div", { class: "cds-qa-list" });
     section.appendChild(d.qa);
     app.appendChild(section);
@@ -1163,11 +1419,19 @@
     Array.prototype.forEach.call(d.qa.querySelectorAll("details"), function (row) { opened[row.id] = row.open; });
     var keep = function (id, dflt) { return id in opened ? opened[id] : dflt; };
     clear(d.qa);
-    /* five questions, all closed: the attack, the response, why it holds, the log, how it was recorded */
-    if (ex.attacker) d.qa.appendChild(qaRow("cds-qa-attacker", "What does the attacker do?", h("p", { text: ex.attacker }), keep("cds-qa-attacker", false)));
-    if (ex.defence) d.qa.appendChild(qaRow("cds-qa-defence", "How does the link respond?", h("p", { text: ex.defence }), keep("cds-qa-defence", false)));
-    if (ex.why) d.qa.appendChild(qaRow("cds-qa-why", gap ? "Why does the attack work, and what would stop it?" : "Why is that enough?", h("p", { text: ex.why }), keep("cds-qa-why", false)));
-    /* both lanes' logs, drawn only while open (renderLog) */
+    /* the story in three short parts, read without a click: the attack, the response, why it holds */
+    clear(d.story);
+    [["cds-qa-attacker", "What the attacker does", ex.attacker],
+     ["cds-qa-defence", "How the link responds", ex.defence],
+     ["cds-qa-why", gap ? "Why it works, and what would stop it" : "Why that is enough", ex.why]].forEach(function (part) {
+      if (!part[2]) return;
+      d.story.appendChild(h("div", { class: "cds-story-part", id: part[0] }, [
+        h("h3", null, [h("span", { class: "cds-story-num", "aria-hidden": "true", text: String(d.story.childNodes.length + 1) }), part[1]]),
+        h("p", { text: part[2] })]));
+    });
+    d.story.hidden = !d.story.firstChild;
+    /* then two questions, closed: the log and how it was recorded.  Both lanes' logs are drawn only while
+       open (renderLog) */
     var logRow = qaRow("cds-qa-log", "What happened, step by step?", d.logs, keep("cds-qa-log", false));
     d.qa.appendChild(logRow);
     S.logOpen = logRow.open;
@@ -1251,8 +1515,12 @@
     d.side.setAttribute("data-outcome", "pending");
     clear(d.verdictBody);
     setChip(null);
+    setResult(null);
+    d.resultWhen.textContent = "No verdict.";
     d.chipMeaning.textContent = "No verdict. The recording is not available.";
     d.verdictWait.textContent = "No verdict. The recording is not available.";
+    clear(d.story);
+    d.story.hidden = true;
     clear(d.qa);
     d.qa.appendChild(h("p", { class: "cds-small", text: "Not available. The recording did not load." }));
   }
@@ -1264,6 +1532,9 @@
     S.duration = trace.time && trace.time.duration > 0 ? trace.time.duration : 1;
     S.digits = timeDigits(S.duration);
     S.verdictAt = trace.verdict && typeof trace.verdict.at === "number" ? trace.verdict.at : S.duration;
+    S.whole = Number.isInteger(S.duration) && Number.isInteger(S.verdictAt) &&
+      Array.prototype.every.call(S.prep.steps, Number.isInteger) &&
+      (trace.markers || []).every(function (m) { return Number.isInteger(m.t); });
     S.verdictShown = null;
     d.stage.setAttribute("data-state", "ready");
     d.stage.removeAttribute("aria-busy");
@@ -1283,12 +1554,11 @@
       L.dom.note.textContent = note;
       L.dom.note.hidden = !note;
       L.dom.logHead.textContent = lane.label;
-      L.infoParts.view = "";
-      setLaneInfo(L);
-      buildCounters(L, lane);
+      L.caption = "";
       L.logIdx = -1;
       L.statusIdx = -1;
     });
+    buildCounters(trace);
 
     /* scrubber */
     d.range.max = String(S.duration);
@@ -1308,6 +1578,10 @@
     });
     d.verdictWait.textContent = "";
     append(d.verdictWait, [outcomeMark("pending", 16), "Verdict at " + timeText(S.verdictAt) + "."]);
+    /* in the control bar the verdict is pointed at, not timed: the diamond is its mark on the scrubber */
+    clear(d.resultWhen);
+    append(d.resultWhen, ["Verdict at ", h("span", { class: "cds-result-mark", "aria-hidden": "true" }),
+      h("span", { class: "cds-vh", text: timeText(S.verdictAt) })]);
 
     fillQA();
 
@@ -1323,23 +1597,32 @@
     if (how === "pick") play();
   }
 
-  function buildCounters(L, lane) {
-    var ul = L.dom.counters;
-    clear(ul);
-    L.values = [];
-    L.counterDom = (lane.counters || []).map(function (counter) {
-      var value = h("span", { class: "cds-counter-value", text: "" });
-      var say = h("span", { class: "cds-vh", text: "" });
-      var li = h("li", { class: "cds-counter", "data-id": counter.id }, [
-        h("span", { class: "cds-counter-label", text: counter.label }),
-        h("span", { class: "cds-counter-figure" }, [value, h("span", { class: "cds-diff", "aria-hidden": "true" })]),
-        say
-      ]);
-      ul.appendChild(li);
-      L.values.push(null);
-      return { li: li, value: value, diff: li.querySelector(".cds-diff"), say: say, differs: null };
+  /* The counters of both lanes as one table: a row of labels, then a row per lane.  (The rows are DOM groups
+     with table roles; the stylesheet lays them out across on a wide page and down on a narrow one.) */
+  function buildCounters(trace) {
+    var box = S.dom.counts;
+    clear(box);
+    var first = (trace.lanes[0] && trace.lanes[0].counters) || [];
+    box.hidden = !first.length;
+    box.style.setProperty("--n", String(first.length));
+    var head = h("div", { role: "row", class: "cds-counts-row" }, h("span", { role: "columnheader", class: "cds-counts-corner" }, h("span", { class: "cds-vh", text: "Lane" })));
+    first.forEach(function (counter) { head.appendChild(h("span", { role: "columnheader", class: "cds-counts-label", text: counter.label })); });
+    if (first.length) box.appendChild(head);
+    S.lanes.forEach(function (L, i) {
+      var lane = trace.lanes[i] || {};
+      var row = h("div", { role: "row", class: "cds-counts-row", "data-role": lane.role },
+        h("span", { role: "rowheader", class: "cds-counts-lane" }, [h("span", { class: "cds-counts-dot", "aria-hidden": "true" }), lane.label]));
+      L.values = [];
+      L.counterDom = (lane.counters || []).map(function (counter) {
+        var value = h("span", { class: "cds-counter-value", text: "" });
+        var say = h("span", { class: "cds-vh", text: "" });
+        var cell = h("span", { role: "cell", class: "cds-counter", "data-id": counter.id }, [value, say]);
+        row.appendChild(cell);
+        L.values.push(null);
+        return { li: cell, value: value, say: say, differs: null };
+      });
+      if (first.length) box.appendChild(row);
     });
-    ul.hidden = !L.counterDom.length;
   }
 
   /* ------------------------------------------------------------------ time */
@@ -1416,8 +1699,8 @@
     d.range.style.setProperty("--p", (t / S.duration * 100).toFixed(3) + "%");
     d.range.setAttribute("aria-valuetext", timeText(t) + " of " + timeText(S.duration));
     renderClock();
-    S.lanes.forEach(function (L) { L.dom.progress.style.width = (t / S.duration * 100).toFixed(3) + "%"; });
     updatePlay();
+    if (S.hot) S.hot();                   /* the tooltip under a resting pointer keeps up with the replay */
   }
 
   function updatePlay() {
@@ -1427,9 +1710,9 @@
     d.play.setAttribute("data-mode", mode);
     var word = mode === "pause" ? "Pause" : mode === "replay" ? "Replay" : "Play";
     d.play.setAttribute("aria-label", word);
-    d.play.setAttribute("title", word);
+    d.play.setAttribute("title", word + " (Space)");
     clear(d.play);
-    append(d.play, icon(mode));
+    append(d.play, [icon(mode), h("span", { class: "cds-btn-text", text: word })]);
   }
 
   /* the clock strip: "<Label> 12.5 of 330.0 ms", then how the replay is paced */
@@ -1445,8 +1728,9 @@
     var a = S.lanes[0], b = S.lanes[1], pa = S.prep.lanes[0], pb = S.prep.lanes[1];
     var na = upperBound(pa.times, t), nb = upperBound(pb.times, t);
     var count = Math.max(pa.counters.length, pb.counters.length);
-    /* What the attack changed: once the verdict is in, a right-lane figure that ended up different shows the
-       left lane's beside it.  Not during play, where two runs drift by a packet or two without meaning it. */
+    /* What the attack changed: once the verdict is in, a second-lane figure that ended up different from the
+       first lane's, in the row above it, is marked.  Not during play, where two runs drift by a packet or
+       two without meaning it. */
     var settled = t >= S.verdictAt;
     var other = (S.trace.lanes[0].role === "reference" ? "untouched" : S.trace.lanes[0].label.toLowerCase());
     for (var k = 0; k < count; k++) {
@@ -1462,15 +1746,14 @@
           cd.differs = mark;
           cd.diffFor = va;
           cd.li.setAttribute("data-differs", mark ? "true" : "false");
-          cd.diff.textContent = mark ? other + ": " + fmt(va) : "";
-          cd.say.textContent = mark ? " (" + other + ": " + fmt(va) + ")" : "";
+          cd.say.textContent = mark ? " (" + other + ": " + fmt(va) + ")" : "";     /* the eye has it in the row above */
         }
       });
     }
   }
 
   /* the newest line of the lane's log is the status line at the foot of the drawing; the whole log, with
-     the lines still to come dimmed, sits in the verdict card behind "Show the log" */
+     the lines still to come dimmed, sits in "About this attack" behind "What happened, step by step?" */
   function renderLog(L, t) {
     var P = S.prep && S.prep.lanes[L.index];
     if (!P) return;

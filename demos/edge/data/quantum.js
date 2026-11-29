@@ -3,9 +3,9 @@ CDSDemo.addTrace({
   "title":"A quantum attacker",
   "blurb":"A quantum computer plus the pre-shared key reads classical mode; quantum-safe mode stays sealed.",
   "explain":{
-    "attacker":"The attacker records the forward channel. It holds the pre-shared key, and a quantum computer gives it every X25519 secret: the identity keys and each era's one-time keys. The recorder stands in for the computer by reading those secrets out of the receiving end, as the threat suite does.",
-    "defence":"In classical mode every era key rests on X25519 alone. In quantum-safe mode each era secret also includes ML-KEM-768 exchanges, and the run's root needs a pair secret held only in the two ends' key files.",
-    "why":"Classical mode is the documented gap: a recording plus the pre-shared key is enough once X25519 falls. Quantum-safe mode closes it. Those packets stay sealed even with every X25519 secret known.",
+    "attacker":"The attacker records the traffic and holds the pre-shared key, and a quantum computer gives it every X25519 secret. The recorder stands in for the computer by reading those secrets out of the receiving end.",
+    "defence":"In classical mode every era key rests on X25519 alone. In quantum-safe mode the keys also need ML-KEM-768 exchanges and a secret held only in the two ends' key files.",
+    "why":"Classical mode is the documented gap: once X25519 falls, a recording plus the pre-shared key is enough. Quantum-safe mode closes it.",
     "spec":"SPEC/PROTOCOL-edge.md, section 5.6"},
   "recorded":{"seed":32,"mode":"classical beside quantum-safe","params":[
       {"label":"Packet size","value":"1,024 bytes forward, 256 backward"},
@@ -20,7 +20,7 @@ CDSDemo.addTrace({
     "ch":[{"id":"fwd","label":"External to Enclave"}, {"id":"bwd","label":"Enclave to External"}],
     "kind":[{"id":"data","label":"application data"}, {"id":"key","label":"key row"}, {"id":"fill","label":"filler (decoy)"}, {"id":"repair","label":"repair"}],
     "wire":[{"id":"ok","label":"untouched"}],
-    "rx":[{"id":"accepted","label":"accepted"}, {"id":"duplicate","label":"opened, already held: discarded"}, {"id":"late","label":"not needed: its block was already done, so it was not opened"}, {"id":"late-opened","label":"opened, but not needed: its block was already done"}, {"id":"bad-tag","label":"refused: authentication failed"}, {"id":"no-key","label":"refused: no key for its era"}, {"id":"old-run","label":"refused unopened: from an earlier run"}, {"id":"untried","label":"refused unopened: unknown run, over the trial budget"}, {"id":"own-run","label":"refused: this end's own run"}, {"id":"wrong-size","label":"refused: wrong size"}, {"id":"bad-version","label":"refused: wrong version byte"}, {"id":"bad-reserved","label":"refused: reserved bytes not zero"}],
+    "rx":[{"id":"accepted","label":"accepted"}, {"id":"duplicate","label":"opened, already held: discarded"}, {"id":"late","label":"not needed and not opened: its block was already done"}, {"id":"late-opened","label":"opened, but not needed: its block was already done"}, {"id":"bad-tag","label":"refused: authentication failed"}, {"id":"no-key","label":"refused: no key for its era"}, {"id":"old-run","label":"refused unopened: from an earlier run"}, {"id":"untried","label":"refused unopened: unknown run, over the trial budget"}, {"id":"own-run","label":"refused: this end's own run"}, {"id":"wrong-size","label":"refused: wrong size"}, {"id":"bad-version","label":"refused: wrong version byte"}, {"id":"bad-reserved","label":"refused: reserved bytes not zero"}],
     "fate":[{"id":"complete","label":"delivered complete"}, {"id":"rebuilt","label":"rebuilt from repair packets"}, {"id":"lost","label":"reported lost"}],
     "spy":[{"id":"opened","label":"the attacker decrypted it"}, {"id":"failed","label":"the attacker could not decrypt it"}]},
   "lanes":[
@@ -1417,7 +1417,7 @@ CDSDemo.addTrace({
         [528,"fwd","repair",47,21,"ok","late",0,null,null,null,null,1024,null,"opened"],
         [528,"bwd","repair",21,11,"ok","late",0,null,null,null,null,256,null,null]]},
       "counters":[
-        {"id":"fwd-accepted","label":"Packets accepted","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
+        {"id":"fwd-accepted","label":"Packets opened","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
         {"id":"fwd-refused","label":"Packets refused","where":{"ch":"fwd","rx":["bad-tag","no-key","old-run","untried","own-run","wrong-size","bad-version","bad-reserved"]},"final":0},
         {"id":"blocks-complete","label":"Blocks complete","where":{"ch":"fwd","fate":["complete"]},"final":48},
         {"id":"blocks-rebuilt","label":"Blocks rebuilt","where":{"ch":"fwd","fate":["rebuilt"]},"final":0},
@@ -2824,7 +2824,7 @@ CDSDemo.addTrace({
         [528,"fwd","repair",47,21,"ok","late",0,null,null,null,null,1024,null,"failed"],
         [528,"bwd","repair",21,11,"ok","late",0,null,null,null,null,256,null,null]]},
       "counters":[
-        {"id":"fwd-accepted","label":"Packets accepted","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
+        {"id":"fwd-accepted","label":"Packets opened","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
         {"id":"fwd-refused","label":"Packets refused","where":{"ch":"fwd","rx":["bad-tag","no-key","old-run","untried","own-run","wrong-size","bad-version","bad-reserved"]},"final":0},
         {"id":"blocks-complete","label":"Blocks complete","where":{"ch":"fwd","fate":["complete"]},"final":48},
         {"id":"blocks-rebuilt","label":"Blocks rebuilt","where":{"ch":"fwd","fate":["rebuilt"]},"final":0},
@@ -2842,7 +2842,7 @@ CDSDemo.addTrace({
     {"t":265,"label":"new keys","kind":"key"}],
   "verdict":{"outcome":"gap",
     "headline":"Classical mode falls to a quantum attacker who holds the pre-shared key; quantum-safe mode does not.",
-    "detail":"Holding the pre-shared key and every X25519 secret, the attacker decrypted 1,008 of 1,008 recorded packets sealed under era keys in classical mode and 0 of 1,008 in quantum-safe mode. The quantum-safe mode closes the gap.","at":528,
+    "detail":"With the pre-shared key and every X25519 secret, the attacker decrypted 1,008 of the 1,008 recorded packets sealed under era keys in classical mode, and 0 of 1,008 in quantum-safe mode.","at":528,
     "checks":[
       {"ok":true,"text":"The classical-mode run delivered 500,000 of 500,000 input bytes, and their SHA-256 equals the input's."},
       {"ok":true,"text":"The quantum-safe run delivered 500,000 of 500,000 input bytes, and their SHA-256 equals the input's."},

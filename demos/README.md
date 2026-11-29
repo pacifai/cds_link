@@ -7,6 +7,8 @@ Two web pages that show the project's two secure links under attack.  Each page 
 | **Edge link** (protocol version 9): the Ethernet link at the edge of the enclave network | [`edge/index.html`](edge/index.html) | blocks of packets filling in as they arrive, under ten attacks |
 | **Guard** (protocol version 10): the pair of devices on the PCIe link between a host and an accelerator | [`guard/index.html`](guard/index.html) | a tape of encrypted cells, one per time slot, under eleven attacks |
 
+Both pages open on the wire: every packet or cell is one grey, as it is from outside, and only what the attacker did stands out.  Point at the traffic, or press **X-ray**, to see inside.
+
 The pages need no server and no build step: open them straight from disk in any current browser. [`index.html`](index.html) is a landing page that links to both.
 
 **Contents:** [Reading a page](#reading-a-page) · [How the recordings are made](#how-the-recordings-are-made) · [The attacks](#the-attacks) · [Regenerating the data](#regenerating-the-data) · [For developers](#for-developers)
@@ -14,11 +16,15 @@ The pages need no server and no build step: open them straight from disk in any 
 ## Reading a page
 
 - **Two lanes, side by side.**  The left lane is the *reference*: the wire untouched.  The right lane is the *attacked* wire.  A few scenarios compare two honest runs instead (an idle link beside a busy one, for example).
-- **The attack picker** is in the right lane.  Choosing an attack replays it from the start.
-- **The transport bar** plays, pauses, steps and changes speed.  The clock under it is *link time*, the time inside the recording, slowed down so you can follow it.
-- **Inside view / Wire view.**  The inside view shows what each packet or cell carries.  The wire view shows only what an eavesdropper on the wire would see.
+- **The page opens on the wire.**  The traffic is drawn as it looks from outside: one grey for every packet or cell, because they are all sealed and all the same size.  Three colours carry the story: **grey** is traffic, **magenta** is what the attacker did (dropped, altered, added, held back, read), and **green** or **red** is what became of the data.  (The guard page adds gold for a HELLO, the one kind of cell that travels in the clear.)
+- **Point at the traffic to see inside.**  A round lens follows the pointer and shows, under it, what each packet or cell carried and what the receiver did with it; the other lane shows the same lens at the same spot, so the two wires can be compared place for place.  A tooltip beside the lens tells the story of the mark in its middle.  On a touch screen, tap; with a keyboard, Tab to the drawing and use the arrow keys.
+- **X-ray**, at the end of the control bar, shows the whole drawing that way, and adds what the wire view leaves out: the edge link's return channel and the receiver's reasons for refusing, the guard's runs and key changes, and the tables behind the request and write strips.  Press it again to go back to the wire.
+- **The control bar** stays in view as you scroll.  It holds everything you operate, and the outcome.
+- **The attack picker** is first in the bar, with a button on each side of it for the attack before and the attack after.  Choosing an attack replays it from the start.
+- **Play and speed** are beside the picker.  Under them, the clock is *link time*, the time inside the recording, slowed down so you can follow it, and the scrubber goes to any moment: its marks are the events of the attack, and the diamond is the verdict.  The Left and Right keys step one event at a time.
 - **The page plays on its own** from the start, and again each time you pick an attack.  (With reduced motion set, it opens on the finished replay.)
-- **The verdict** appears when the replay reaches the end of the attack.  It is one of three words:
+- **The legend**, under the bar, names the marks in use.  It lists only the marks the attack on screen needs.
+- **The verdict** appears when the replay reaches the end of the attack: in the bar, in place of the one-line description of the attack, and with its details in a card under the lanes.  It is one of three words:
 
   | Verdict | Meaning |
   |---|---|
@@ -26,9 +32,9 @@ The pages need no server and no build step: open them straight from disk in any 
   | **contained** | The attack cost something, but the cost was limited and the link reported it (blocks lost, a restart, the link stopped for a while).  Nothing false was delivered and nothing secret leaked. |
   | **known gap** | A known, documented weakness: the attack works under the stated conditions, and the page says what would close it. |
 
-  Under the verdict, one click away, is the list of checks: each is a condition that was tested during the recording.
-- **When the replay ends**, any figure in the right lane that the attack changed is highlighted, with the untouched value beside it.
-- **"About this attack", at the bottom**, explains what the attacker does, how the link responds, why that is enough, and exactly how the recording was made.
+  In the card, one click away, is the list of checks: each is a condition that was tested during the recording.
+- **The counts**, in one table under the lanes, are the receiver's own figures, a row to a lane.  When the replay ends, any figure of the second lane that differs from the first is highlighted.
+- **"About this attack", at the bottom**, says in three short parts what the attacker does, how the link responds and why that is enough.  Under them, one click away each, are the step-by-step log and exactly how the recording was made.
 
 ## How the recordings are made
 
@@ -71,7 +77,7 @@ The edge link sends fixed-size packets at a fixed rate.  It groups them in *bloc
 | | `reorder` | Packets swapped and delayed.  Accepted, as long as they arrive within the reorder window. | held |
 | | `earlier-run` | A recording of a whole earlier session played back.  Refused as an old session. | held |
 | Watching the wire | `watch` | An idle link beside a busy one.  On the wire they look the same: same packet size, same rate. | held |
-| Stolen keys | `stolen-key` | The pre-shared key is stolen.  The thief can neither read the traffic nor pose as one end. | held |
+| Stolen keys | `stolen-key` | The pre-shared key is stolen.  The attacker can neither read the traffic nor pose as one end. | held |
 | | `quantum` | A future quantum computer against classical mode (a documented gap), beside quantum-safe mode.  The simulated attacker is simply handed the classical (X25519) secrets, and the page says so. | gap |
 
 ### Guard
@@ -127,9 +133,9 @@ demos/
 │                      site.js    brand text and links between pages
 │                      KIT.md     reference for page authors
 │                      fixture/   a test page with synthetic data (never bundled)
-├── edge/            index.html, edge.js (draws the block grid), data/ (the recordings)
-└── guard/           index.html, guard.js and guard.css (draw the cell tape, the budget chart and the
-                     request list), data/ (the recordings)
+├── edge/            index.html, edge.js (draws the block grid, from outside and inside), data/ (the recordings)
+└── guard/           index.html, guard.js and guard.css (draw the cell tape from outside and inside, the
+                     budget chart and the requests and writes), data/ (the recordings)
 
 edge/tests/demo_record.c    records the edge demo  (make -C edge/tests demo-data)
 guard/tests/demo_record.c   records the guard demo (make -C guard demo-data)
@@ -196,7 +202,7 @@ CDSDemo.addTrace({
   "demo": "edge", "id": "drop-within-budget", "group": "tamper",
   "title": "Dropping packets", "blurb": "one sentence",
   "explain": {                                      // the page's question-and-answer section
-    "attacker": "what the adversary does, in plain words",
+    "attacker": "what the attacker does, in plain words",
     "defence":  "what the receiving end does about it",
     "why":      "why that is enough, and what it costs",
     "spec":     "SPEC/PROTOCOL-edge.md, section 7"
@@ -207,7 +213,7 @@ CDSDemo.addTrace({
   "legend": {                                       // the allowed values of each named event field
     "ch":   [ { "id": "fwd", "label": "External to Enclave" }, { "id": "bwd", "label": "Enclave to External" } ],
     "kind": [ { "id": "data", "label": "data" }, { "id": "repair", "label": "repair" } ],
-    "wire": [ { "id": "ok", "label": "untouched" }, { "id": "dropped", "label": "dropped by the adversary" } ],
+    "wire": [ { "id": "ok", "label": "untouched" }, { "id": "dropped", "label": "dropped by the attacker" } ],
     "rx":   [ { "id": "accepted", "label": "accepted" }, { "id": "refused", "label": "refused" } ]
   },
   "lanes": [

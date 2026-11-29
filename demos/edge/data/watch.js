@@ -3,9 +3,9 @@ CDSDemo.addTrace({
   "title":"Watching the wire",
   "blurb":"An idle link beside a busy one: same sizes, same rate, same pattern.",
   "explain":{
-    "attacker":"The adversary only watches the wire. It sees every packet's size and time and its cleartext header, and would like to learn when and how much the enclave sends.",
-    "defence":"Each end sends one packet every tick whatever the load: 2,000 a second forward and 500 backward, all of one size per direction. With nothing to send, the data rows carry filler, sealed like everything else. Key rows sit in the same places in every block.",
-    "why":"Size, rate and position say nothing about content or load, and every payload is encrypted. What remains visible is that the link exists and runs. The protocol does not stop other software from sending beside it; the deployment must close that with the boundary controls the spec lists.",
+    "attacker":"The attacker only watches. It sees every packet's size, time and cleartext header, and wants to learn when and how much the enclave sends.",
+    "defence":"Each end sends packets of one size at a fixed rate, whatever the load. With nothing to send they carry filler, sealed like everything else.",
+    "why":"Size, rate and position say nothing about content or load. All that shows is that the link is running. Stopping other software from sending beside the link is left to the deployment's boundary controls.",
     "spec":"SPEC/PROTOCOL-edge.md, section 5.6"},
   "recorded":{"seed":11,"mode":"quantum-safe","params":[
       {"label":"Packet size","value":"1,024 bytes forward, 256 backward"},
@@ -20,7 +20,7 @@ CDSDemo.addTrace({
     "ch":[{"id":"fwd","label":"External to Enclave"}, {"id":"bwd","label":"Enclave to External"}],
     "kind":[{"id":"data","label":"application data"}, {"id":"key","label":"key row"}, {"id":"fill","label":"filler (decoy)"}, {"id":"repair","label":"repair"}],
     "wire":[{"id":"ok","label":"untouched"}],
-    "rx":[{"id":"accepted","label":"accepted"}, {"id":"duplicate","label":"opened, already held: discarded"}, {"id":"late","label":"not needed: its block was already done, so it was not opened"}, {"id":"late-opened","label":"opened, but not needed: its block was already done"}, {"id":"bad-tag","label":"refused: authentication failed"}, {"id":"no-key","label":"refused: no key for its era"}, {"id":"old-run","label":"refused unopened: from an earlier run"}, {"id":"untried","label":"refused unopened: unknown run, over the trial budget"}, {"id":"own-run","label":"refused: this end's own run"}, {"id":"wrong-size","label":"refused: wrong size"}, {"id":"bad-version","label":"refused: wrong version byte"}, {"id":"bad-reserved","label":"refused: reserved bytes not zero"}],
+    "rx":[{"id":"accepted","label":"accepted"}, {"id":"duplicate","label":"opened, already held: discarded"}, {"id":"late","label":"not needed and not opened: its block was already done"}, {"id":"late-opened","label":"opened, but not needed: its block was already done"}, {"id":"bad-tag","label":"refused: authentication failed"}, {"id":"no-key","label":"refused: no key for its era"}, {"id":"old-run","label":"refused unopened: from an earlier run"}, {"id":"untried","label":"refused unopened: unknown run, over the trial budget"}, {"id":"own-run","label":"refused: this end's own run"}, {"id":"wrong-size","label":"refused: wrong size"}, {"id":"bad-version","label":"refused: wrong version byte"}, {"id":"bad-reserved","label":"refused: reserved bytes not zero"}],
     "fate":[{"id":"complete","label":"delivered complete"}, {"id":"rebuilt","label":"rebuilt from repair packets"}, {"id":"lost","label":"reported lost"}]},
   "lanes":[
     {"id":"idle","role":"compare","label":"Idle link","note":"Nothing to send.",
@@ -1416,7 +1416,7 @@ CDSDemo.addTrace({
         [528,"fwd","repair",47,21,"ok","late",0,null,null,null,null,1024,null],
         [528,"bwd","repair",21,11,"ok","late",0,null,null,null,null,256,null]]},
       "counters":[
-        {"id":"fwd-accepted","label":"Packets accepted","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
+        {"id":"fwd-accepted","label":"Packets opened","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
         {"id":"fwd-refused","label":"Packets refused","where":{"ch":"fwd","rx":["bad-tag","no-key","old-run","untried","own-run","wrong-size","bad-version","bad-reserved"]},"final":0},
         {"id":"blocks-complete","label":"Blocks complete","where":{"ch":"fwd","fate":["complete"]},"final":48},
         {"id":"blocks-rebuilt","label":"Blocks rebuilt","where":{"ch":"fwd","fate":["rebuilt"]},"final":0},
@@ -2821,7 +2821,7 @@ CDSDemo.addTrace({
         [528,"fwd","repair",47,21,"ok","late",0,null,null,null,null,1024,null],
         [528,"bwd","repair",21,11,"ok","late",0,null,null,null,null,256,null]]},
       "counters":[
-        {"id":"fwd-accepted","label":"Packets accepted","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
+        {"id":"fwd-accepted","label":"Packets opened","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
         {"id":"fwd-refused","label":"Packets refused","where":{"ch":"fwd","rx":["bad-tag","no-key","old-run","untried","own-run","wrong-size","bad-version","bad-reserved"]},"final":0},
         {"id":"blocks-complete","label":"Blocks complete","where":{"ch":"fwd","fate":["complete"]},"final":48},
         {"id":"blocks-rebuilt","label":"Blocks rebuilt","where":{"ch":"fwd","fate":["rebuilt"]},"final":0},
@@ -2837,7 +2837,7 @@ CDSDemo.addTrace({
     {"t":265,"label":"new keys","kind":"key"}],
   "verdict":{"outcome":"held",
     "headline":"An observer sees the same packets at the same times whether the link is idle or busy.",
-    "detail":"Both runs sent 1,056 forward and 264 backward packets of fixed size on the same schedule. The busy run carried 514 data packets holding 500,000 bytes, where the idle run sent filler.","at":528,
+    "detail":"Both runs sent 1,056 forward and 264 backward packets of fixed size on the same schedule. The busy run carried 514 data packets holding 500,000 bytes; the idle run sent filler.","at":528,
     "checks":[
       {"ok":true,"text":"Every forward packet in both runs was 1,024 bytes and every backward packet 256 bytes."},
       {"ok":true,"text":"Both runs sent the same packets at the same link times: 1,056 forward and 264 backward."},

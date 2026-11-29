@@ -1,11 +1,11 @@
 CDSDemo.addTrace({
   "format":"cds-demo-trace/1","demo":"edge","id":"reorder","group":"tamper",
   "title":"Reordering packets",
-  "blurb":"Packets are shuffled and delayed: the receiver puts them back in order.",
+  "blurb":"The attacker holds packets back and shuffles them. The receiver puts them back in order.",
   "explain":{
-    "attacker":"The adversary holds the forward packets in a pool of 25 and lets a random one go each time a new one arrives, so packets arrive shuffled and delayed by varying amounts.",
-    "defence":"The receiver keeps a reorder window of eight blocks. A packet goes into its block by its counter whatever order it arrives in, and blocks are delivered strictly in order.",
-    "why":"Delay and reordering within the window cost nothing. A packet delayed beyond the window would count as lost and be covered by the repairs. The receiver raises no alarm for delay alone.",
+    "attacker":"The attacker holds packets in a pool of 25 and lets a random one go each time a new one arrives, so they arrive late and out of order.",
+    "defence":"A packet's counter puts it in its block whatever order it arrives in. The receiver keeps a window of eight blocks open and delivers them strictly in order.",
+    "why":"Delay and reordering inside the window cost nothing. A packet delayed beyond it would count as lost, and the repair packets would cover it.",
     "spec":"SPEC/PROTOCOL-edge.md, section 4.2"},
   "recorded":{"seed":19,"mode":"quantum-safe","params":[
       {"label":"Packet size","value":"1,024 bytes forward, 256 backward"},
@@ -20,8 +20,8 @@ CDSDemo.addTrace({
   "legend":{
     "ch":[{"id":"fwd","label":"External to Enclave"}, {"id":"bwd","label":"Enclave to External"}],
     "kind":[{"id":"data","label":"application data"}, {"id":"key","label":"key row"}, {"id":"fill","label":"filler (decoy)"}, {"id":"repair","label":"repair"}],
-    "wire":[{"id":"ok","label":"untouched"}, {"id":"delayed","label":"held back and reordered by the adversary"}],
-    "rx":[{"id":"accepted","label":"accepted"}, {"id":"duplicate","label":"opened, already held: discarded"}, {"id":"late","label":"not needed: its block was already done, so it was not opened"}, {"id":"late-opened","label":"opened, but not needed: its block was already done"}, {"id":"bad-tag","label":"refused: authentication failed"}, {"id":"no-key","label":"refused: no key for its era"}, {"id":"old-run","label":"refused unopened: from an earlier run"}, {"id":"untried","label":"refused unopened: unknown run, over the trial budget"}, {"id":"own-run","label":"refused: this end's own run"}, {"id":"wrong-size","label":"refused: wrong size"}, {"id":"bad-version","label":"refused: wrong version byte"}, {"id":"bad-reserved","label":"refused: reserved bytes not zero"}],
+    "wire":[{"id":"ok","label":"untouched"}, {"id":"delayed","label":"held back and reordered by the attacker"}],
+    "rx":[{"id":"accepted","label":"accepted"}, {"id":"duplicate","label":"opened, already held: discarded"}, {"id":"late","label":"not needed and not opened: its block was already done"}, {"id":"late-opened","label":"opened, but not needed: its block was already done"}, {"id":"bad-tag","label":"refused: authentication failed"}, {"id":"no-key","label":"refused: no key for its era"}, {"id":"old-run","label":"refused unopened: from an earlier run"}, {"id":"untried","label":"refused unopened: unknown run, over the trial budget"}, {"id":"own-run","label":"refused: this end's own run"}, {"id":"wrong-size","label":"refused: wrong size"}, {"id":"bad-version","label":"refused: wrong version byte"}, {"id":"bad-reserved","label":"refused: reserved bytes not zero"}],
     "fate":[{"id":"complete","label":"delivered complete"}, {"id":"rebuilt","label":"rebuilt from repair packets"}, {"id":"lost","label":"reported lost"}]},
   "lanes":[
     {"id":"reference","role":"reference","label":"Untouched wire",
@@ -1417,7 +1417,7 @@ CDSDemo.addTrace({
         [528,"fwd","repair",47,21,"ok","late",0,null,null,null,null,1024,null],
         [528,"bwd","repair",21,11,"ok","late",0,null,null,null,null,256,null]]},
       "counters":[
-        {"id":"fwd-accepted","label":"Packets accepted","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
+        {"id":"fwd-accepted","label":"Packets opened","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
         {"id":"fwd-refused","label":"Packets refused","where":{"ch":"fwd","rx":["bad-tag","no-key","old-run","untried","own-run","wrong-size","bad-version","bad-reserved"]},"final":0},
         {"id":"blocks-complete","label":"Blocks complete","where":{"ch":"fwd","fate":["complete"]},"final":48},
         {"id":"blocks-rebuilt","label":"Blocks rebuilt","where":{"ch":"fwd","fate":["rebuilt"]},"final":0},
@@ -2822,7 +2822,7 @@ CDSDemo.addTrace({
         [528,"fwd","repair",47,21,"ok","late",0,null,null,null,null,1024,null],
         [528,"bwd","repair",21,11,"ok","late",0,null,null,null,null,256,null]]},
       "counters":[
-        {"id":"fwd-accepted","label":"Packets accepted","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":769},
+        {"id":"fwd-accepted","label":"Packets opened","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":769},
         {"id":"fwd-refused","label":"Packets refused","where":{"ch":"fwd","rx":["bad-tag","no-key","old-run","untried","own-run","wrong-size","bad-version","bad-reserved"]},"final":0},
         {"id":"blocks-complete","label":"Blocks complete","where":{"ch":"fwd","fate":["complete"]},"final":10},
         {"id":"blocks-rebuilt","label":"Blocks rebuilt","where":{"ch":"fwd","fate":["rebuilt"]},"final":38},
@@ -2831,14 +2831,14 @@ CDSDemo.addTrace({
       "series":[],
       "log":[
         {"t":0,"level":"info","text":"Era keys are in use on both channels. The sender is given 500,000 bytes to send."},
-        {"t":22.5,"level":"attack","text":"The adversary starts shuffling packets."},
+        {"t":22.5,"level":"attack","text":"The attacker starts shuffling packets."},
         {"t":34.5,"level":"info","text":"The first reordered packet is accepted."},
         {"t":47,"level":"info","text":"Block 2 is rebuilt from repair packets: 4 of its first 16 packets were missing."},
         {"t":49.5,"level":"info","text":"The first reordered packet is not needed, as its block is already done, and is not opened."},
         {"t":54.5,"level":"info","text":"Block 3 is rebuilt from repair packets: 3 of its first 16 packets were missing."},
         {"t":68,"level":"info","text":"Block 4 is rebuilt from repair packets: 5 of its first 16 packets were missing."},
         {"t":270.5,"level":"info","text":"The forward channel moves to the next era key, made by a fresh key exchange."},
-        {"t":440.5,"level":"attack","text":"The adversary stops."},
+        {"t":440.5,"level":"attack","text":"The attacker stops."},
         {"t":528,"level":"good","text":"All 500,000 bytes delivered, identical to the input."}],
       "summary":[{"label":"Bytes delivered","value":"500,000 of 500,000"},{"label":"SHA-256 of the delivered bytes","value":"350c1d38e22fa14f..., equal to the input's"},{"label":"Forward blocks","value":"10 complete, 38 rebuilt, 0 lost"},{"label":"Decryptions by the receiver","value":"945, both channels"}]}],
   "markers":[
@@ -2847,7 +2847,7 @@ CDSDemo.addTrace({
     {"t":440.5,"label":"attack ends","kind":"attack"}],
   "verdict":{"outcome":"held",
     "headline":"Shuffled packets were put back in order inside the reorder window.",
-    "detail":"The adversary held back all 836 packets of the attack and released them in a shuffled order, 641 arriving after a later packet, each delayed by up to 112.0 ms. The receiver delivered all 500,000 bytes in order.","at":528,
+    "detail":"The attacker held back all 836 packets of the attack and released them in a shuffled order, 641 arriving after a later packet, each delayed by up to 112.0 ms. The receiver delivered all 500,000 bytes in order.","at":528,
     "checks":[
       {"ok":true,"text":"The untouched run delivered 500,000 of 500,000 input bytes, and their SHA-256 equals the input's."},
       {"ok":true,"text":"The attacked run delivered 500,000 of 500,000 input bytes, and their SHA-256 equals the input's."},

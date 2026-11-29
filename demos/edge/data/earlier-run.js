@@ -1,11 +1,11 @@
 CDSDemo.addTrace({
   "format":"cds-demo-trace/1","demo":"edge","id":"earlier-run","group":"tamper",
   "title":"Replaying an earlier run",
-  "blurb":"An earlier session is played back after a restart: all of it is refused.",
+  "blurb":"The attacker plays back a recording of an earlier session. All of it is refused.",
   "explain":{
-    "attacker":"The adversary records the forward channel of one run of the sender. The sender restarts with a new run id and higher counters, and the adversary plays 300 of the recorded packets into the new run, in shuffled order.",
-    "defence":"A packet with an unknown run id and a counter at or below the receiver's high-water mark is refused on that comparison alone, before any key is derived or any decryption tried.",
-    "why":"Counters only grow, across restarts too, so every packet of an earlier run sits below the mark. The replay cannot restart the exchange, move the window or cost the receiver any cryptography.",
+    "attacker":"The attacker records one run (one session) of the sender. After the sender restarts, it plays 300 of the recorded packets into the new run, shuffled.",
+    "defence":"A packet with an unknown run id and a counter at or below the highest the receiver has seen is refused on that comparison alone, before any decryption.",
+    "why":"Counters only grow, across restarts too, so every packet of an earlier run is at or below what the receiver has already seen. The replay costs it no cryptography.",
     "spec":"SPEC/PROTOCOL-edge.md, section 5.3"},
   "recorded":{"seed":22,"mode":"quantum-safe","params":[
       {"label":"Packet size","value":"1,024 bytes forward, 256 backward"},
@@ -21,7 +21,7 @@ CDSDemo.addTrace({
     "ch":[{"id":"fwd","label":"External to Enclave"}, {"id":"bwd","label":"Enclave to External"}],
     "kind":[{"id":"data","label":"application data"}, {"id":"key","label":"key row"}, {"id":"fill","label":"filler (decoy)"}, {"id":"repair","label":"repair"}],
     "wire":[{"id":"ok","label":"untouched"}, {"id":"earlier-run","label":"replayed from an earlier run"}],
-    "rx":[{"id":"accepted","label":"accepted"}, {"id":"duplicate","label":"opened, already held: discarded"}, {"id":"late","label":"not needed: its block was already done, so it was not opened"}, {"id":"late-opened","label":"opened, but not needed: its block was already done"}, {"id":"bad-tag","label":"refused: authentication failed"}, {"id":"no-key","label":"refused: no key for its era"}, {"id":"old-run","label":"refused unopened: from an earlier run"}, {"id":"untried","label":"refused unopened: unknown run, over the trial budget"}, {"id":"own-run","label":"refused: this end's own run"}, {"id":"wrong-size","label":"refused: wrong size"}, {"id":"bad-version","label":"refused: wrong version byte"}, {"id":"bad-reserved","label":"refused: reserved bytes not zero"}],
+    "rx":[{"id":"accepted","label":"accepted"}, {"id":"duplicate","label":"opened, already held: discarded"}, {"id":"late","label":"not needed and not opened: its block was already done"}, {"id":"late-opened","label":"opened, but not needed: its block was already done"}, {"id":"bad-tag","label":"refused: authentication failed"}, {"id":"no-key","label":"refused: no key for its era"}, {"id":"old-run","label":"refused unopened: from an earlier run"}, {"id":"untried","label":"refused unopened: unknown run, over the trial budget"}, {"id":"own-run","label":"refused: this end's own run"}, {"id":"wrong-size","label":"refused: wrong size"}, {"id":"bad-version","label":"refused: wrong version byte"}, {"id":"bad-reserved","label":"refused: reserved bytes not zero"}],
     "fate":[{"id":"complete","label":"delivered complete"}, {"id":"rebuilt","label":"rebuilt from repair packets"}, {"id":"lost","label":"reported lost"}]},
   "lanes":[
     {"id":"reference","role":"reference","label":"Untouched wire",
@@ -1417,7 +1417,7 @@ CDSDemo.addTrace({
         [528,"fwd","repair",47,21,"ok","late",0,null,null,null,null,1024,null],
         [528,"bwd","repair",21,11,"ok","late",0,null,null,null,null,256,null]]},
       "counters":[
-        {"id":"fwd-accepted","label":"Packets accepted","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
+        {"id":"fwd-accepted","label":"Packets opened","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
         {"id":"fwd-refused","label":"Packets refused","where":{"ch":"fwd","rx":["bad-tag","no-key","old-run","untried","own-run","wrong-size","bad-version","bad-reserved"]},"final":0},
         {"id":"blocks-complete","label":"Blocks complete","where":{"ch":"fwd","fate":["complete"]},"final":48},
         {"id":"blocks-rebuilt","label":"Blocks rebuilt","where":{"ch":"fwd","fate":["rebuilt"]},"final":0},
@@ -3122,7 +3122,7 @@ CDSDemo.addTrace({
         [528,"fwd","repair",47,21,"ok","late",0,null,null,null,null,1024,null],
         [528,"bwd","repair",21,11,"ok","late",0,null,null,null,null,256,null]]},
       "counters":[
-        {"id":"fwd-accepted","label":"Packets accepted","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
+        {"id":"fwd-accepted","label":"Packets opened","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
         {"id":"fwd-refused","label":"Packets refused","where":{"ch":"fwd","rx":["bad-tag","no-key","old-run","untried","own-run","wrong-size","bad-version","bad-reserved"]},"final":300},
         {"id":"blocks-complete","label":"Blocks complete","where":{"ch":"fwd","fate":["complete"]},"final":48},
         {"id":"blocks-rebuilt","label":"Blocks rebuilt","where":{"ch":"fwd","fate":["rebuilt"]},"final":0},
@@ -3131,10 +3131,10 @@ CDSDemo.addTrace({
       "series":[],
       "log":[
         {"t":0,"level":"info","text":"Era keys are in use on both channels. The sender is given 500,000 bytes to send."},
-        {"t":22.5,"level":"attack","text":"The adversary starts replaying the earlier run."},
+        {"t":22.5,"level":"attack","text":"The attacker starts replaying the earlier run."},
         {"t":23,"level":"info","text":"The first packet replayed from the earlier run is refused without decryption, as a packet of an earlier run."},
         {"t":265,"level":"info","text":"The forward channel moves to the next era key, made by a fresh key exchange."},
-        {"t":440.5,"level":"attack","text":"The adversary stops."},
+        {"t":440.5,"level":"attack","text":"The attacker stops."},
         {"t":528,"level":"good","text":"All 500,000 bytes delivered, identical to the input."}],
       "summary":[{"label":"Bytes delivered","value":"500,000 of 500,000"},{"label":"SHA-256 of the delivered bytes","value":"9f785c341d955e80..., equal to the input's"},{"label":"Forward blocks","value":"48 complete, 0 rebuilt, 0 lost"},{"label":"Decryptions by the receiver","value":"944, both channels"}]}],
   "markers":[
@@ -3143,7 +3143,7 @@ CDSDemo.addTrace({
     {"t":440.5,"label":"attack ends","kind":"attack"}],
   "verdict":{"outcome":"held",
     "headline":"The recorded earlier run was refused on sight, and the current run carried on.",
-    "detail":"The adversary replayed 300 packets it had recorded before the sender restarted. The receiver refused all of them by their counters, with no decryption, and delivered all 500,000 bytes of the current run.","at":528,
+    "detail":"The attacker replayed 300 packets it had recorded before the sender restarted. The receiver refused them all by their counters, with no decryption, and delivered all 500,000 bytes of the current run.","at":528,
     "checks":[
       {"ok":true,"text":"In both runs the receiver adopted the restarted sender's new run before the recording began."},
       {"ok":true,"text":"The untouched run delivered 500,000 of 500,000 input bytes, and their SHA-256 equals the input's."},

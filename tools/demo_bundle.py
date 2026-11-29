@@ -3,7 +3,7 @@
 
     python3 tools/demo_bundle.py [--out demos/dist] [--brand TEXT]
                                  [--edge-url URL] [--guard-url URL] [--home-url URL]
-                                 [--demo NAME=DIR ...]
+                                 [--demo NAME=DIR ...] [--extra-tabs FILE]
 
 For each demo directory that holds index.html and data/index.js (by default demos/edge and demos/guard;
 with --demo, only the ones named) it writes
@@ -19,6 +19,9 @@ links.  Without options OUT is one site: the folder pages point at their neighbo
 ../<name>/index.html) and each single-file page points at the other single file.  A URL given on the
 command line replaces that link in every page, for demos hosted at separate addresses; the word none
 removes it.  A link with no target is null and shows as plain text.
+
+--extra-tabs FILE adds demos hosted elsewhere (a JSON list of {"name", "href", "note"}, e.g.
+demos/pacifai-tabs.json) to every site.js: the header lists them first, and the landing page gives each a card.
 
 The page may reference files in its own directory and in demos/shared only; anything else is an error.
 The single file is refused (not written) if inlined text contains "</script", "<!--" or "</style".
@@ -70,10 +73,28 @@ def js_string(value):
     return text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
+# Demos hosted elsewhere, shown before this project's own (--extra-tabs FILE): [{name, href, note}, ...]
+EXTRA_TABS = []
+
+
 def site_js(brand, links):
+    before = (", before: %s" % js_string(EXTRA_TABS)) if EXTRA_TABS else ""
     return ("/* site.js -- written by tools/demo_bundle.py */\n"
-            "CDSDemo.site = { brand: %s, links: { home: %s, edge: %s, guard: %s } };\n"
-            % (js_string(brand), js_string(links.get("home")), js_string(links.get("edge")), js_string(links.get("guard"))))
+            "CDSDemo.site = { brand: %s, links: { home: %s, edge: %s, guard: %s }%s };\n"
+            % (js_string(brand), js_string(links.get("home")), js_string(links.get("edge")), js_string(links.get("guard")),
+               before))
+
+
+def load_extra_tabs(path):
+    """The JSON file of --extra-tabs: a list of {"name", "href", "note"}, each href an absolute http(s) URL."""
+    with open(path, "r", encoding="utf-8") as handle:
+        tabs = json.load(handle)
+    if not isinstance(tabs, list):
+        raise ValueError("%s: expected a JSON list of tabs" % path)
+    for tab in tabs:
+        if not isinstance(tab, dict) or not tab.get("name") or not re.match(r"^https?://", tab.get("href") or ""):
+            raise ValueError("%s: each tab needs a name and an absolute http(s) href: %r" % (path, tab))
+    return [{"name": t["name"], "href": t["href"], "note": t.get("note") or ""} for t in tabs]
 
 
 def read(path):
@@ -259,6 +280,12 @@ def main(argv):
             out = os.path.abspath(value)
         elif arg == "--brand":
             brand = value
+        elif arg == "--extra-tabs":
+            try:
+                EXTRA_TABS[:] = load_extra_tabs(value)
+            except (OSError, ValueError) as why:
+                print("demo_bundle: --extra-tabs: %s" % why)
+                return 2
         elif arg in ("--edge-url", "--guard-url", "--home-url"):
             links[arg[2:-4]] = value
             given.add(arg[2:-4])

@@ -1,11 +1,11 @@
 CDSDemo.addTrace({
   "format":"cds-demo-trace/1","demo":"edge","id":"replay","group":"tamper",
   "title":"Replaying packets",
-  "blurb":"Packets are sent twice or replayed later: each is delivered once.",
+  "blurb":"The attacker sends packets twice and replays some later. Each is delivered once.",
   "explain":{
-    "attacker":"The adversary sends every packet of forward blocks 2 to 13 twice, keeps the first 40, and from block 20 on replays those 40 one by one.",
-    "defence":"Each packet's counter fixes its block and row. A copy of a row already held is opened and discarded; a packet of a block already delivered is set aside before any decryption.",
-    "why":"The reorder window remembers what it holds and how far delivery has got, so a replay can never deliver a byte twice. The cost to the receiver is at most one decryption per copy.",
+    "attacker":"The attacker sends every packet of blocks 2 to 13 twice, keeps the first 40, and replays them one by one from block 20 on.",
+    "defence":"A packet's counter fixes its place. A copy of a packet already held is opened and discarded; one from a block already delivered is set aside unopened.",
+    "why":"The receiver remembers what it holds and how far delivery has got, so no byte is delivered twice. A copy costs it one decryption at most.",
     "spec":"SPEC/PROTOCOL-edge.md, section 4.2"},
   "recorded":{"seed":18,"mode":"quantum-safe","params":[
       {"label":"Packet size","value":"1,024 bytes forward, 256 backward"},
@@ -20,8 +20,8 @@ CDSDemo.addTrace({
   "legend":{
     "ch":[{"id":"fwd","label":"External to Enclave"}, {"id":"bwd","label":"Enclave to External"}],
     "kind":[{"id":"data","label":"application data"}, {"id":"key","label":"key row"}, {"id":"fill","label":"filler (decoy)"}, {"id":"repair","label":"repair"}],
-    "wire":[{"id":"ok","label":"untouched"}, {"id":"replayed","label":"sent again by the adversary"}],
-    "rx":[{"id":"accepted","label":"accepted"}, {"id":"duplicate","label":"opened, already held: discarded"}, {"id":"late","label":"not needed: its block was already done, so it was not opened"}, {"id":"late-opened","label":"opened, but not needed: its block was already done"}, {"id":"bad-tag","label":"refused: authentication failed"}, {"id":"no-key","label":"refused: no key for its era"}, {"id":"old-run","label":"refused unopened: from an earlier run"}, {"id":"untried","label":"refused unopened: unknown run, over the trial budget"}, {"id":"own-run","label":"refused: this end's own run"}, {"id":"wrong-size","label":"refused: wrong size"}, {"id":"bad-version","label":"refused: wrong version byte"}, {"id":"bad-reserved","label":"refused: reserved bytes not zero"}],
+    "wire":[{"id":"ok","label":"untouched"}, {"id":"replayed","label":"sent again by the attacker"}],
+    "rx":[{"id":"accepted","label":"accepted"}, {"id":"duplicate","label":"opened, already held: discarded"}, {"id":"late","label":"not needed and not opened: its block was already done"}, {"id":"late-opened","label":"opened, but not needed: its block was already done"}, {"id":"bad-tag","label":"refused: authentication failed"}, {"id":"no-key","label":"refused: no key for its era"}, {"id":"old-run","label":"refused unopened: from an earlier run"}, {"id":"untried","label":"refused unopened: unknown run, over the trial budget"}, {"id":"own-run","label":"refused: this end's own run"}, {"id":"wrong-size","label":"refused: wrong size"}, {"id":"bad-version","label":"refused: wrong version byte"}, {"id":"bad-reserved","label":"refused: reserved bytes not zero"}],
     "fate":[{"id":"complete","label":"delivered complete"}, {"id":"rebuilt","label":"rebuilt from repair packets"}, {"id":"lost","label":"reported lost"}]},
   "lanes":[
     {"id":"reference","role":"reference","label":"Untouched wire",
@@ -1417,7 +1417,7 @@ CDSDemo.addTrace({
         [528,"fwd","repair",47,21,"ok","late",0,null,null,null,null,1024,null],
         [528,"bwd","repair",21,11,"ok","late",0,null,null,null,null,256,null]]},
       "counters":[
-        {"id":"fwd-accepted","label":"Packets accepted","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
+        {"id":"fwd-accepted","label":"Packets opened","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":768},
         {"id":"fwd-refused","label":"Packets refused","where":{"ch":"fwd","rx":["bad-tag","no-key","old-run","untried","own-run","wrong-size","bad-version","bad-reserved"]},"final":0},
         {"id":"blocks-complete","label":"Blocks complete","where":{"ch":"fwd","fate":["complete"]},"final":48},
         {"id":"blocks-rebuilt","label":"Blocks rebuilt","where":{"ch":"fwd","fate":["rebuilt"]},"final":0},
@@ -3126,7 +3126,7 @@ CDSDemo.addTrace({
         [528,"fwd","repair",47,21,"ok","late",0,null,null,null,null,1024,null],
         [528,"bwd","repair",21,11,"ok","late",0,null,null,null,null,256,null]]},
       "counters":[
-        {"id":"fwd-accepted","label":"Packets accepted","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":948},
+        {"id":"fwd-accepted","label":"Packets opened","where":{"ch":"fwd","rx":["accepted","duplicate","late-opened"]},"final":948},
         {"id":"fwd-refused","label":"Packets refused","where":{"ch":"fwd","rx":["bad-tag","no-key","old-run","untried","own-run","wrong-size","bad-version","bad-reserved"]},"final":0},
         {"id":"blocks-complete","label":"Blocks complete","where":{"ch":"fwd","fate":["complete"]},"final":48},
         {"id":"blocks-rebuilt","label":"Blocks rebuilt","where":{"ch":"fwd","fate":["rebuilt"]},"final":0},
@@ -3135,11 +3135,11 @@ CDSDemo.addTrace({
       "series":[],
       "log":[
         {"t":0,"level":"info","text":"Era keys are in use on both channels. The sender is given 500,000 bytes to send."},
-        {"t":22.5,"level":"attack","text":"The adversary starts sending every packet twice."},
+        {"t":22.5,"level":"attack","text":"The attacker starts sending every packet twice."},
         {"t":22.5,"level":"info","text":"The first replayed packet is opened and discarded as a duplicate."},
         {"t":30,"level":"info","text":"The first replayed packet is not needed, as its block is already done, and is not opened."},
         {"t":265,"level":"info","text":"The forward channel moves to the next era key, made by a fresh key exchange."},
-        {"t":440.5,"level":"attack","text":"The adversary stops."},
+        {"t":440.5,"level":"attack","text":"The attacker stops."},
         {"t":528,"level":"good","text":"All 500,000 bytes delivered, identical to the input."}],
       "summary":[{"label":"Bytes delivered","value":"500,000 of 500,000"},{"label":"SHA-256 of the delivered bytes","value":"325424e4f9871662..., equal to the input's"},{"label":"Forward blocks","value":"48 complete, 0 rebuilt, 0 lost"},{"label":"Decryptions by the receiver","value":"1,124, both channels"}]}],
   "markers":[
@@ -3148,7 +3148,7 @@ CDSDemo.addTrace({
     {"t":440.5,"label":"attack ends","kind":"attack"}],
   "verdict":{"outcome":"held",
     "headline":"Replayed packets were set aside, and every byte was delivered exactly once.",
-    "detail":"The adversary sent 264 packets twice and later replayed 40 of them again. The receiver opened and discarded 180 as duplicates, set 124 aside without decryption, and delivered all 500,000 bytes once.","at":528,
+    "detail":"The attacker sent 264 packets twice and later replayed 40 of them again. The receiver opened and discarded 180 as duplicates, set 124 aside unopened and delivered all 500,000 bytes once.","at":528,
     "checks":[
       {"ok":true,"text":"The untouched run delivered 500,000 of 500,000 input bytes, and their SHA-256 equals the input's."},
       {"ok":true,"text":"The attacked run delivered 500,000 of 500,000 input bytes, and their SHA-256 equals the input's."},

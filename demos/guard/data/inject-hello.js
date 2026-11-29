@@ -1,11 +1,11 @@
 CDSDemo.addTrace({
 "format": "cds-demo-trace/1", "demo": "guard", "id": "inject-hello", "group": "tamper",
 "title": "Forging a HELLO",
-"blurb": "A forged HELLO, the message that opens a session, is slipped in.",
+"blurb": "The attacker slips in a forged HELLO, the message that starts a run.",
 "explain": {
-  "attacker": "HELLOs open a run and travel in the clear. The adversary makes one up: the accelerator guard's role, a new nonce, and the host guard's own nonce, copied from its HELLO on the wire. It slips the forgery in towards the host guard while the link is up.",
-  "defence": "The host guard takes a HELLO with a new nonce to mean that its peer has started over. It ends the run, draws a fresh nonce of its own, and the two guards settle on a new run with new keys.",
-  "why": "HELLOs are not authenticated, so anyone on the link can end a run this way, as they can by altering one cell. It is a denial of service and nothing more: a fresh nonce on each side means no key recurs and no cell opens under a key the adversary chose.",
+  "attacker": "HELLOs start a run and travel in the clear. The attacker makes one up, with the host guard's own nonce copied from the wire, and slips it in towards the host guard while the link is up.",
+  "defence": "The host guard takes a HELLO with a new nonce to mean that its peer has started over. It ends the run, and the two guards settle on a new run with fresh nonces and new keys.",
+  "why": "HELLOs are not authenticated, so anyone on the link can end a run this way. It is a denial of service and nothing more: with a fresh nonce on each side no key recurs, and no cell opens under a key the attacker chose.",
   "spec": "SPEC/PROTOCOL-guard.md, sections 4.1 and 10"},
 "recorded": {"seed": 20, "mode": "X25519 + ML-KEM-1024, AES-256-GCM", "params": [
   {"label": "Era", "value": "64 cell times (the test suite's short era)"},
@@ -19,7 +19,7 @@ CDSDemo.addTrace({
   "dir": [{"id": "h2a", "label": "Host to accelerator"}, {"id": "a2h", "label": "Accelerator to host"}],
   "guard": [{"id": "host", "label": "Host guard"}, {"id": "acc", "label": "Accelerator guard"}],
   "kind": [{"id": "hello", "label": "HELLO, sent in the clear"}, {"id": "data", "label": "DATA, sealed"}, {"id": "ctrl", "label": "CTRL, a sealed control message"}, {"id": "fill", "label": "FILL, sealed padding"}, {"id": "read", "label": "Memory read request"}, {"id": "write", "label": "Memory write"}, {"id": "cpl", "label": "Completion"}, {"id": "readable", "label": "Readable output"}, {"id": "record", "label": "Sealed record"}],
-  "wire": [{"id": "ok", "label": "Untouched"}, {"id": "altered", "label": "One bit altered by the adversary"}, {"id": "dropped", "label": "Dropped by the adversary"}, {"id": "repeated", "label": "A second copy sent by the adversary"}, {"id": "swapped", "label": "Delivered out of order by the adversary"}, {"id": "delayed", "label": "Held back by the adversary, order kept"}, {"id": "injected", "label": "Made up by the adversary"}, {"id": "replayed", "label": "Played back from an earlier run"}],
+  "wire": [{"id": "ok", "label": "Untouched"}, {"id": "altered", "label": "One bit altered by the attacker"}, {"id": "dropped", "label": "Dropped by the attacker"}, {"id": "repeated", "label": "A second copy sent by the attacker"}, {"id": "swapped", "label": "Delivered out of order by the attacker"}, {"id": "delayed", "label": "Held back by the attacker, order kept"}, {"id": "injected", "label": "Made up by the attacker"}, {"id": "replayed", "label": "Played back from an earlier run"}],
   "rx": [{"id": "opened", "label": "Opened"}, {"id": "hello", "label": "HELLO read"}, {"id": "ended", "label": "Refused: tag alarm, run ended"}, {"id": "closed", "label": "Refused: the run had already ended"}, {"id": "early", "label": "Refused without alarm: no cell of the run had opened yet"}, {"id": "badhello", "label": "HELLO refused"}, {"id": "limit", "label": "Refused: key at its cell limit"}, {"id": "protocol", "label": "Opened, broke a rule: run ended"}],
   "what": [{"id": "run-start", "label": "Run keyed under its bootstrap key K0"}, {"id": "link-up", "label": "Link up: era keys both ways"}, {"id": "key-tx", "label": "New transmit key"}, {"id": "key-rx", "label": "New receive key"}, {"id": "stall", "label": "Stall alarm"}, {"id": "end-tag", "label": "Tag alarm: run ended"}, {"id": "end-protocol", "label": "Protocol alarm: run ended"}, {"id": "end-limit", "label": "Key-limit alarm: run ended"}, {"id": "end-peer", "label": "Peer restarted: run ended"}, {"id": "end-k0", "label": "No era key in time: run ended"}, {"id": "end-late", "label": "Era key outlived its grace: run ended"}, {"id": "cap", "label": "Cap alarm: readable output waits"}, {"id": "filter", "label": "Filter alarm: a request refused"}, {"id": "unseal", "label": "Unseal alarm"}, {"id": "policy", "label": "Policy alarm"}, {"id": "bad-message", "label": "Control message refused"}, {"id": "wiped", "label": "Key wiped by the datapath at its limit"}, {"id": "restart", "label": "Guard restarted by the scenario"}, {"id": "offered", "label": "Offered to the guard"}, {"id": "released", "label": "Released by the governor"}, {"id": "capwait", "label": "Held: the bucket did not cover it"}, {"id": "arrived", "label": "Arrived at the host"}, {"id": "delivered", "label": "Writes delivered, each checked"}, {"id": "refused", "label": "Refused by the allow-list"}, {"id": "answered", "label": "Answered Unsupported Request by the guard"}, {"id": "reached", "label": "Reached the accelerator"}]},
 "lanes": [
@@ -2198,7 +2198,7 @@ CDSDemo.addTrace({
    {"t": 0, "level": "info", "text": "Power on. Each guard sends its HELLO in the clear, one cell per cell time."},
    {"t": 1, "level": "info", "text": "Run 1: the HELLOs have crossed and the host guard keys the run under its bootstrap key K0."},
    {"t": 36, "level": "info", "text": "Run 1: both directions are under era keys and the link is up."},
-   {"t": 160, "level": "attack", "text": "The adversary slips a made-up HELLO towards the host guard: a new nonce, the accelerator's role, and the host guard's own nonce copied from its HELLO on the wire."},
+   {"t": 160, "level": "attack", "text": "The attacker slips a made-up HELLO towards the host guard: a new nonce, the accelerator's role, and the host guard's own nonce copied from its HELLO on the wire."},
    {"t": 160, "level": "alarm", "text": "The host guard reads a HELLO with a new nonce: the peer has started over, so run 1 ends."},
    {"t": 161, "level": "alarm", "text": "The accelerator guard reads a HELLO with a new nonce: the peer has started over, so run 1 ends."},
    {"t": 162, "level": "info", "text": "Run 2: the HELLOs have crossed and the host guard keys the run under its bootstrap key K0."},
@@ -2211,10 +2211,10 @@ CDSDemo.addTrace({
   {"t": 197, "kind": "note", "label": "new run up"}],
 "verdict": {"outcome": "contained",
   "headline": "The forged HELLO ended the run and nothing more: a denial of service, stated in the specification.",
-  "detail": "HELLOs are not authenticated, so the forged one at cell time 160 made the host guard end its run. The pair settled on a new run with fresh nonces and was up again at cell time 197, after 2 runs in all. 260 writes were delivered on the attacked wire, all intact; 0 writes were lost with the ended run.",
+  "detail": "HELLOs are not authenticated, so the forged one at cell time 160 made the host guard end its run. The pair was up again with fresh nonces at cell time 197, after 2 runs in all. The attacked wire delivered 260 writes, all intact; 0 writes were lost with the ended run.",
   "at": 197, "checks": [
     {"ok": true, "text": "On the untouched wire no run ended and no cell was refused."},
-    {"ok": true, "text": "Until the adversary acted, both lanes put the same 320 cells on the wire, byte for byte."},
+    {"ok": true, "text": "Until the attacker acted, both lanes put the same 320 cells on the wire, byte for byte."},
     {"ok": true, "text": "The host guard read the forged HELLO as a peer that had started over, and ended the run at cell time 160."},
     {"ok": true, "text": "Every write delivered on the attacked wire passed its own check: 260 delivered, none altered."},
     {"ok": true, "text": "The next run had a new run id and a new bootstrap key: the forgery made no key recur."},

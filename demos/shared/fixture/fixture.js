@@ -3,16 +3,23 @@
  * It draws one lane of a SYNTHETIC trace: a grid with one row per block (the forward channel's packets in
  * order), and under it a step chart of the lane's "budget" series with the "cap" series as its limit.
  * Every number it draws comes from the trace: positions from the rows, the limit from a series.
+ *
+ * Two views, as on the demo pages: "wire", the opening view (every packet one grey, a missing one in the
+ * attacker's colour), and "inside" (what each packet carried and what the receiver did with it).  In the
+ * wire view the pointer carries a lens, and api.reveal draws the inside view under it.
  */
 (function () {
   "use strict";
 
+  var INSIDE = "inside";
   var GRID_MAX_HEIGHT = 300;   /* CSS pixels: the grid shrinks its cells to fit */
   var CHART_HEIGHT = 120;
   var SIZES = [12, 10, 8, 7, 6, 5, 4];
 
+  function sentence(text) { return text.charAt(0).toUpperCase() + text.slice(1) + "."; }
+
   function createLane(host, api) {
-    var trace = null, lane = null, view = "inside";
+    var trace = null, lane = null, view = "wire";
     var cells = [];            /* one per forward-channel row: { row, blk, idx } */
     var blocks = 0, width = 0; /* blocks in the trace; packets per block (from the rows) */
     var layout = null;
@@ -46,13 +53,15 @@
       return { x: x, y: row * layout.pitch };
     }
 
+    /* a tooltip: what the mark is (the engine sets the first line in bold), then a short line for each
+       thing that happened to it */
     function describe(cell, n) {
       var r = lane.events.rows[cell.row];
-      var head = "Block " + api.fmt(cell.blk) + ", packet " + api.fmt(cell.idx) + " (" + api.label(trace, "kind", r[cols.kind]) + ")";
-      if (cell.row >= n) return head + "\nNot sent yet.";
-      return head + "\nSent at " + api.time(r[0]) +
-        "\nWire: " + api.label(trace, "wire", r[cols.wire]) +
-        "\nReceiver: " + (r[cols.rx] === null ? "nothing arrived" : api.label(trace, "rx", r[cols.rx]));
+      var lines = [sentence(api.label(trace, "kind", r[cols.kind])).slice(0, -1) + " · block " + api.fmt(cell.blk) + ", packet " + api.fmt(cell.idx)];
+      if (cell.row >= n) return lines[0] + "\nNot sent yet.";
+      if (r[cols.wire] !== "ok") lines.push(sentence(api.label(trace, "wire", r[cols.wire])));
+      lines.push(r[cols.rx] === null ? "Nothing arrived." : sentence(api.label(trace, "rx", r[cols.rx])));
+      return lines.join("\n");
     }
 
     var cols = {};
@@ -73,7 +82,7 @@
         var n = api.upto(lane, api.t), list = [];
         for (var i = 0; i < cells.length && cells[i].row < n; i++) {
           var p = cellXY(cells[i]);
-          list.push({ x: p.x + layout.size / 2, y: p.y, text: describe(cells[i], n), index: i });
+          list.push({ x: p.x + layout.size / 2, y: p.y, dy: layout.size / 2, text: describe(cells[i], n), index: i });
         }
         return list;
       },
@@ -82,11 +91,13 @@
       focusItem: function (item) { focused = item ? item.index : -1; api.redraw(); }
     });
 
-    function state(r, sent) {
+    /* style is the view on the page or, under the lens, the inside view */
+    function state(r, sent, style) {
       if (!sent) return { shape: "slot", token: "line-2" };
-      if (view === "wire") {
-        /* an observer on the wire sees ciphertext of one size: only a missing packet stands out */
-        return r[cols.wire] === "dropped" ? { shape: "hollow", token: "attack" } : { shape: "filled", token: "ink-2" };
+      if (style !== INSIDE) {
+        /* from outside every packet is one grey: only what the attacker did to it stands out */
+        if (r[cols.wire] === "dropped") return { shape: "hollow", token: "attack" };
+        return r[cols.wire] === "ok" ? { shape: "filled", token: "sealed" } : { shape: "crossed", token: "attack" };
       }
       var kindToken = { data: "k-data", repair: "k-repair", fill: "k-fill" }[r[cols.kind]] || "k-ctrl";
       if (r[cols.rx] === "refused") return { shape: "crossed", token: "bad" };
@@ -106,7 +117,7 @@
           blocks = Math.max(blocks, r[cols.blk] + 1);
           width = Math.max(width, r[cols.idx] + 1);
         });
-        api.info("Forward channel, one row per block, in the order sent. Point at a packet, or focus the grid and use the arrow keys.");
+        api.info("Forward channel, one row per block, in the order sent.");
         var series = lane.series || [];
         chartBox.hidden = !series.length;
       },
@@ -118,11 +129,18 @@
         var ctx = grid.ctx;
         grid.clear();
         var rows = lane.events.rows;
-        for (var i = 0; i < cells.length; i++) {
-          var cell = cells[i], p = cellXY(cell), st = state(rows[cell.row], cell.row < n);
-          api.shape(ctx, st.shape, p.x, p.y, layout.size, layout.size, api.color(st.token),
-            st.token === "k-repair" ? { edge: api.color("k-repair-edge") } : null);
+        function paint(style, box) {
+          for (var i = 0; i < cells.length; i++) {
+            var cell = cells[i], p = cellXY(cell);
+            if (box && (p.x + layout.pitch < box.x0 || p.x > box.x1 || p.y + layout.pitch < box.y0 || p.y > box.y1)) continue;
+            var st = state(rows[cell.row], cell.row < n, style);
+            api.shape(ctx, st.shape, p.x, p.y, layout.size, layout.size, api.color(st.token),
+              st.token === "k-repair" ? { edge: api.color("k-repair-edge") } : null);
+          }
         }
+        paint(view);
+        /* under the lens (the engine clips to it and wipes the paper), the same cells as the inside view */
+        if (view !== INSIDE) api.reveal(grid, function (box) { paint(INSIDE, box); });
         if (focused >= 0 && focused < cells.length) {
           var f = cellXY(cells[focused]);
           ctx.strokeStyle = api.color("focus");
@@ -147,22 +165,23 @@
   CDSDemo.start({
     demo: "edge",
     current: null,                       /* the fixture is neither demo: mark none in the masthead */
+    view: "wire",                        /* the page opens on the wire view ... */
+    lens: INSIDE,                        /* ... and the pointer carries a lens that shows this one */
     views: [
-      { id: "inside", label: "Inside view", note: "What each packet carries and what the receiver did with it.",
+      { id: "wire", label: "On the wire", note: "What an observer on the wire sees: packets of one size at one rate.",
+        legend: [
+          { shape: "filled", token: "sealed", label: "a packet" },
+          { shape: "hollow", token: "attack", label: "missing" },
+          { shape: "crossed", token: "attack", label: "altered" }
+        ] },
+      { id: INSIDE, label: "X-ray", note: "What each packet carries and what the receiver did with it.",
         legend: [
           { shape: "filled", token: "k-data", field: "kind", id: "data" },
           { shape: "filled", token: "k-repair", edge: "k-repair-edge", field: "kind", id: "repair" },
           { shape: "filled", token: "k-fill", field: "kind", id: "fill" },
           { shape: "hollow", token: "attack", label: "dropped" },
           { shape: "ringed", token: "k-data", label: "rebuilt" },
-          { shape: "crossed", token: "bad", label: "refused" },
-          { shape: "slot", token: "line-2", label: "not sent yet" }
-        ] },
-      { id: "wire", label: "Wire view", note: "What an observer on the wire sees: packets of one size at one rate.",
-        legend: [
-          { shape: "filled", token: "ink-2", label: "a packet" },
-          { shape: "hollow", token: "attack", label: "missing" },
-          { shape: "slot", token: "line-2", label: "not sent yet" }
+          { shape: "crossed", token: "bad", label: "refused" }
         ] }
     ],
     createLane: createLane

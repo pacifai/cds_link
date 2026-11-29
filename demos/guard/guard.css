@@ -9,3 +9,25 @@
 .guard-pending { color: var(--ink-2); }
 .guard-result { display: inline-flex; align-items: center; gap: 4px; margin-right: 10px; }
 .guard-chart-legend { margin: 4px 0 10px; }
+
+/* the strip: the host's requests as a row of marks, or the accelerator's writes as bars over the bars of
+   the records the host received for them */
+.guard-strip { display: grid; gap: 8px; }
+.guard-strip-head { font-size: 14px; line-height: 1.4; color: var(--ink-2); }
+.guard-strip-head b { color: var(--ink); font-weight: 600; }
+.guard-marks { display: flex; flex-wrap: wrap; gap: 5px; }
+.guard-mark { display: block; width: 16px; height: 16px; }
+.guard-bars-row { display: grid; grid-template-columns: minmax(0, 11.5em) minmax(0, 1fr); align-items: end; gap: 4px 12px; }
+.guard-bars-name { align-self: center; font-size: 14px; font-weight: 600; line-height: 1.3; color: var(--ink); }
+.guard-bars { display: flex; align-items: flex-end; gap: 3px; height: 30px; border-bottom: 1px solid var(--line); }
+.guard-bar {
+  flex: 1 1 0;
+  max-width: 12px;
+  min-width: 3px;
+  height: calc(var(--h, 0) * 100%);
+  min-height: 0;
+  background: var(--sealed);
+}
+.guard-bar[data-on="false"] { height: 3px; background: var(--line-2); opacity: 0.6; }
+.guard-bars-attack .guard-bar[data-on="true"] { background: var(--attack); }
+@media (max-width: 520px) { .guard-bars-row { grid-template-columns: minmax(0, 1fr); } }

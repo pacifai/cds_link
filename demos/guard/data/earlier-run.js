@@ -1,11 +1,11 @@
 CDSDemo.addTrace({
 "format": "cds-demo-trace/1", "demo": "guard", "id": "earlier-run", "group": "tamper",
 "title": "Playing back an earlier run",
-"blurb": "A recorded earlier session is played back.",
+"blurb": "The attacker plays back a recording of an earlier run.",
 "explain": {
-  "attacker": "The adversary records the host guard's cells of run 1, from its first HELLO. The host guard later restarts and run 2 begins. During run 2 the adversary withholds the host guard's cells and plays the recording to the accelerator guard in their place.",
-  "defence": "The old HELLO carries a nonce the accelerator guard has not seen in this run, so it ends run 2 and answers from a fresh nonce of its own. The keys of a run come from both nonces, so run 1's keys cannot recur, and every sealed cell of the recording fails to open.",
-  "why": "Not one old cell opens and no old write is delivered again. The cost is one restart and a link that stays down while the adversary withholds the real cells: a denial of service.",
+  "attacker": "The attacker records the host guard's cells of run 1. After a restart, during run 2, it withholds the host guard's cells and plays the recording to the accelerator guard in their place.",
+  "defence": "The old HELLO carries a nonce the accelerator guard has not seen in this run, so it ends run 2 and answers from a fresh nonce of its own. A run's keys come from both nonces, so run 1's keys cannot recur and no recorded cell opens.",
+  "why": "No old cell opens and no old write is delivered again. The cost is one restart, and a link that stays down while the attacker withholds the real cells: a denial of service.",
   "spec": "SPEC/PROTOCOL-guard.md, sections 4.1 and 8"},
 "recorded": {"seed": 18, "mode": "X25519 + ML-KEM-1024, AES-256-GCM", "params": [
   {"label": "Era", "value": "64 cell times (the test suite's short era)"},
@@ -20,7 +20,7 @@ CDSDemo.addTrace({
   "dir": [{"id": "h2a", "label": "Host to accelerator"}, {"id": "a2h", "label": "Accelerator to host"}],
   "guard": [{"id": "host", "label": "Host guard"}, {"id": "acc", "label": "Accelerator guard"}],
   "kind": [{"id": "hello", "label": "HELLO, sent in the clear"}, {"id": "data", "label": "DATA, sealed"}, {"id": "ctrl", "label": "CTRL, a sealed control message"}, {"id": "fill", "label": "FILL, sealed padding"}, {"id": "read", "label": "Memory read request"}, {"id": "write", "label": "Memory write"}, {"id": "cpl", "label": "Completion"}, {"id": "readable", "label": "Readable output"}, {"id": "record", "label": "Sealed record"}],
-  "wire": [{"id": "ok", "label": "Untouched"}, {"id": "altered", "label": "One bit altered by the adversary"}, {"id": "dropped", "label": "Dropped by the adversary"}, {"id": "repeated", "label": "A second copy sent by the adversary"}, {"id": "swapped", "label": "Delivered out of order by the adversary"}, {"id": "delayed", "label": "Held back by the adversary, order kept"}, {"id": "injected", "label": "Made up by the adversary"}, {"id": "replayed", "label": "Played back from an earlier run"}],
+  "wire": [{"id": "ok", "label": "Untouched"}, {"id": "altered", "label": "One bit altered by the attacker"}, {"id": "dropped", "label": "Dropped by the attacker"}, {"id": "repeated", "label": "A second copy sent by the attacker"}, {"id": "swapped", "label": "Delivered out of order by the attacker"}, {"id": "delayed", "label": "Held back by the attacker, order kept"}, {"id": "injected", "label": "Made up by the attacker"}, {"id": "replayed", "label": "Played back from an earlier run"}],
   "rx": [{"id": "opened", "label": "Opened"}, {"id": "hello", "label": "HELLO read"}, {"id": "ended", "label": "Refused: tag alarm, run ended"}, {"id": "closed", "label": "Refused: the run had already ended"}, {"id": "early", "label": "Refused without alarm: no cell of the run had opened yet"}, {"id": "badhello", "label": "HELLO refused"}, {"id": "limit", "label": "Refused: key at its cell limit"}, {"id": "protocol", "label": "Opened, broke a rule: run ended"}],
   "what": [{"id": "run-start", "label": "Run keyed under its bootstrap key K0"}, {"id": "link-up", "label": "Link up: era keys both ways"}, {"id": "key-tx", "label": "New transmit key"}, {"id": "key-rx", "label": "New receive key"}, {"id": "stall", "label": "Stall alarm"}, {"id": "end-tag", "label": "Tag alarm: run ended"}, {"id": "end-protocol", "label": "Protocol alarm: run ended"}, {"id": "end-limit", "label": "Key-limit alarm: run ended"}, {"id": "end-peer", "label": "Peer restarted: run ended"}, {"id": "end-k0", "label": "No era key in time: run ended"}, {"id": "end-late", "label": "Era key outlived its grace: run ended"}, {"id": "cap", "label": "Cap alarm: readable output waits"}, {"id": "filter", "label": "Filter alarm: a request refused"}, {"id": "unseal", "label": "Unseal alarm"}, {"id": "policy", "label": "Policy alarm"}, {"id": "bad-message", "label": "Control message refused"}, {"id": "wiped", "label": "Key wiped by the datapath at its limit"}, {"id": "restart", "label": "Guard restarted by the scenario"}, {"id": "offered", "label": "Offered to the guard"}, {"id": "released", "label": "Released by the governor"}, {"id": "capwait", "label": "Held: the bucket did not cover it"}, {"id": "arrived", "label": "Arrived at the host"}, {"id": "delivered", "label": "Writes delivered, each checked"}, {"id": "refused", "label": "Refused by the allow-list"}, {"id": "answered", "label": "Answered Unsupported Request by the guard"}, {"id": "reached", "label": "Reached the accelerator"}]},
 "lanes": [
@@ -2730,14 +2730,14 @@ CDSDemo.addTrace({
   "series": [],
   "log": [
    {"t": 0, "level": "info", "text": "Power on. Each guard sends its HELLO in the clear, one cell per cell time."},
-   {"t": 0, "level": "attack", "text": "The adversary records every host-to-accelerator cell of run 1, from the first HELLO."},
+   {"t": 0, "level": "attack", "text": "The attacker records every host-to-accelerator cell of run 1, from the first HELLO."},
    {"t": 1, "level": "info", "text": "Run 1: the HELLOs have crossed and the host guard keys the run under its bootstrap key K0."},
    {"t": 36, "level": "info", "text": "Run 1: both directions are under era keys and the link is up."},
    {"t": 128, "level": "info", "text": "The host guard restarts, as after a power cycle, and offers a new run."},
    {"t": 128, "level": "alarm", "text": "The accelerator guard reads a HELLO with a new nonce: the peer has started over, so run 1 ends."},
    {"t": 129, "level": "info", "text": "Run 2: the HELLOs have crossed and the host guard keys the run under its bootstrap key K0."},
    {"t": 164, "level": "good", "text": "Run 2: both directions are under era keys and the link is up."},
-   {"t": 224, "level": "attack", "text": "The adversary starts playing back its recording of run 1, 128 cells, in place of the host guard's own cells."},
+   {"t": 224, "level": "attack", "text": "The attacker starts playing back its recording of run 1, 128 cells, in place of the host guard's own cells."},
    {"t": 224, "level": "alarm", "text": "The accelerator guard reads a HELLO with a new nonce: the peer has started over, so run 2 ends."},
    {"t": 225, "level": "alarm", "text": "The host guard reads a HELLO with a new nonce: the peer has started over, so run 2 ends."},
    {"t": 351, "level": "info", "text": "The playback ends. The host guard's own cells reach the wire again."},
@@ -2752,7 +2752,7 @@ CDSDemo.addTrace({
   {"t": 388, "kind": "note", "label": "link up again"}],
 "verdict": {"outcome": "contained",
   "headline": "Not one cell of the old run opened; the old HELLO cost one restart, a denial of service.",
-  "detail": "The adversary played back 128 cells of run 1 (2 HELLOs and 126 sealed cells) during run 2. The accelerator guard ended its run once, on the old HELLO, and refused all 126 sealed cells; nothing of run 1 was delivered again. The cost: the link was down from cell time 224 until 388, most of it while the adversary withheld the host guard's cells, and 205 writes were delivered on the attacked wire against 340 on the untouched wire, all intact.",
+  "detail": "The attacker played back 128 cells of run 1 (2 HELLOs and 126 sealed cells) during run 2. The accelerator guard ended its run once, on the old HELLO, and refused all 126 sealed cells. The link was down from cell time 224 until 388, most of it while the attacker withheld the host guard's cells. The attacked wire delivered 205 writes, all intact, against 340 on the untouched wire.",
   "at": 388, "checks": [
     {"ok": true, "text": "On the untouched wire no tag alarm was raised: the host guard's restart ended run 1 at both guards, and nothing else ended a run."},
     {"ok": true, "text": "Until the playback, both lanes put the same 448 cells on the wire, byte for byte."},

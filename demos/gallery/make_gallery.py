@@ -17,7 +17,6 @@ with headless Chrome from a bundle built by tools/demo_bundle.py.  Re-run after 
 Standard library only.
 """
 
-import html
 import html.parser
 import json
 import os
