@@ -476,5 +476,9 @@ int peer_start(peer_t *peer, const peer_config_t *config)
         fprintf(stderr, "  WARNING: --insecure-k0-data: data is sent under K0, readable with the keys alone "
                         "(testing only)\n");
     }
+    if (config->mode == MODE_CLASSICAL) {
+        fprintf(stderr, "  WARNING: classical mode is deprecated: a recording of this traffic can be read by someone "
+                        "who later has a quantum computer and the PSK (testing only; use --mode pq)\n");
+    }
     return 0;
 }

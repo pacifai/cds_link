@@ -1,12 +1,17 @@
 #!/bin/sh
 # interop.sh -- the C peer against the Python reference (../../ref),
-# in both directions, in both modes.  Each run pairs one C peer with one
+# in both directions.  Each run pairs one C peer with one
 # Python peer (pipe_tool.py, one end of the link as a raw byte pipe), pipes
 # a file through the link in one direction, and compares what comes out.
 # Both peers send all the time, so every run also exercises the key
 # exchange over the reverse channel; the forward runs last several eras.
 #
-#   ./interop.sh ./cdslink
+#   ./interop.sh ./cdslink                       quantum-safe mode
+#   ./interop.sh ./cdslink_classical classical   classical mode (`make CLASSICAL=1 interop`)
+#
+# The modes to run follow the program's path; with none named it is pq.
+# Classical mode is deprecated and switched off, so it runs only when named,
+# and needs a C program built with the switch on (constants.h section 8).
 #
 # The C --role is the opposite of the Python's, so their channels agree:
 # the enclave sends the backward channel and receives the forward one, the
@@ -17,6 +22,11 @@
 set -e
 
 CDSLINK=${1:-./cdslink}
+if [ $# -gt 0 ]; then shift; fi
+MODES=${*:-pq}
+for mode in $MODES; do
+    case $mode in pq|classical) ;; *) echo "usage: $0 [PATH_TO_CDSLINK [pq|classical ...]]"; exit 2 ;; esac
+done
 PY=${PY:-$HOME/.venvs/cds-vectors/bin/python3}
 PY_REF=../../ref
 SECRET="interop test passphrase"
@@ -80,7 +90,7 @@ run() {
 }
 
 echo "C <-> Python interop ($PY_REF, secret='$SECRET')"
-for mode in classical pq; do
+for mode in $MODES; do
     run "$mode: C external (forward)  -> Python enclave"   external enclave  c2py $mode "$TMP/fwd.bin"
     run "$mode: Python external (fwd) -> C enclave"        enclave  external py2c $mode "$TMP/fwd.bin"
     run "$mode: C enclave (backward)  -> Python external"  enclave  external c2py $mode "$TMP/bwd.bin"

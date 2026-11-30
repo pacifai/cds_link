@@ -44,9 +44,12 @@
  * the scheduler for a tenth of its interval as computation time, and the
  * kernel rejects a reservation under 50 us (src/platform/sender_mac.c).
  *
- * Usage:  test_scale PATH_TO_CDSLINK_DBG [--modes classical,pq] [--pps-list 1000,2000,...]
+ * Usage:  test_scale PATH_TO_CDSLINK_DBG [--modes pq,classical] [--pps-list 1000,2000,...]
  *                    [--seconds S] [--load F] [--record BYTES] [--batch-ms MS]
  *         (`make scale` in this directory, or from the repository root)
+ * The sweep runs quantum-safe mode unless --modes says otherwise.  Classical
+ * mode is deprecated and switched off: sweeping it needs a program built with
+ * the switch on, which `make CLASSICAL=1 scale` builds and uses.
  */
 #define _DEFAULT_SOURCE
 #define _DARWIN_C_SOURCE
@@ -740,7 +743,7 @@ static int run_one(const char *mode, long fwd_pps, char *latency_rows, size_t la
 
 static void usage(const char *self)
 {
-    fprintf(stderr, "usage: %s PATH_TO_CDSLINK_DBG [--modes classical,pq] [--pps-list 2000,5000,...] "
+    fprintf(stderr, "usage: %s PATH_TO_CDSLINK_DBG [--modes pq,classical] [--pps-list 2000,5000,...] "
                     "[--seconds S] [--load F] [--record BYTES] [--batch-ms MS]\n", self);
 }
 
@@ -751,7 +754,7 @@ int main(int argc, char **argv)
         return 2;
     }
     cdslink_path = argv[1];
-    char modes[64]   = "classical,pq";
+    char modes[64]   = "pq";
     char pps_list[256] = "1000,2000,4000,8000,16000";
     for (int i = 2; i < argc; i++) {
         if (i + 1 < argc && strcmp(argv[i], "--modes") == 0) {

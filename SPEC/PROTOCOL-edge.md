@@ -4,6 +4,8 @@ This is the protocol of the link, implemented in [Python](../ref) and in [C](../
 
 The link joins two ends, the *external* and the *enclave*, with one channel in each direction.  On each channel, packets of a fixed size leave at a fixed rate, every one encrypted and authenticated.  When there is no application data, or none that may be sent yet, decoys take its place.
 
+The link is made to cross the open Internet: between two data centers, or between a data center and the Internet at large.  Two data centers may also be joined over some other networking infrastructure, a private line for one; the link is the same there.  A channel that leaves a data center is held to a low rate, which bounds what can be exfiltrated through it; a channel that enters one is not, and can be much faster ([Where the link runs](#where-the-link-runs)).
+
 The design rests on two decisions:
 
 - **Each direction has its own key exchange, driven by its receiver.**  Nothing has to be agreed between the two ends; an end with no key from its peer sends decoys until one arrives.
@@ -15,7 +17,11 @@ The design rests on two decisions:
 
 Sections 1 to 5 apply to both implementations; section 6 to the C one only.
 
+Of the two modes described below, only the quantum-safe one is in use.  **Classical mode is deprecated**, and switched off in both implementations ([section 8]).  This note still describes it, because its code and its tests remain until it is taken out.
+
 - [Terms](#terms)
+- [Where the link runs](#where-the-link-runs)
+  - [A data center's budget](#a-data-centers-budget)
 - [1. Wire format](#1-wire-format)
 - [2. Keys](#2-keys)
   - [2.1 Long-term secrets](#21-long-term-secrets)
@@ -75,6 +81,47 @@ external                                                                    encl
                data rows:  application data, or decoys
              backward channel: 256-byte packets, 500 a second
 ```
+
+---
+
+## Where the link runs
+
+The link crosses a network it does not trust.  The case it is designed against is the open Internet.  Between two data centers the path may instead be some other networking infrastructure, such as a private or leased line; nothing in the link changes with the path, and nothing in it relies on the path being better than the Internet.  The *enclave* is an end inside a data center that holds model weights.  The *external* is the other end: a gateway that faces the Internet, or a second data center.
+
+The two channels are unequal on purpose, and the rule behind that is about data centers:
+
+- **A channel that leaves a data center that holds weights is limited.**  Its packet size and rate are fixed and low, and together they bound what that data center can leak through the link ([5.5]).  The rate is set by the leak that is acceptable, never by the traffic on offer.
+- **A channel that enters one need not be.**  Nothing leaves by it, so its rate is a matter of capacity, and it can be much higher ([3.1]).
+
+Both rates are the operator's to set, one for each channel ([3.1], "Setting the rates").  Two rules say where:
+
+| The two ends | Forward channel (external → enclave) | Backward channel (enclave → external) |
+|---|---|---|
+| **One end holds weights.**  It takes the enclave role; the external is the Internet, or a site that holds none | at least its floor of about 1 Mbit/s, and as much more as wanted | the limit: as low as wanted, down to its floor |
+| **Both ends hold weights** | at its floor of about 1 Mbit/s, since it leaves a data center too | 1 Mbit/s or lower, down to its floor |
+
+The floors are those of [3.1]: 220 forward packets a second, which is 1.2 Mbit/s of goodput, and 125 to 250 backward, 0.10 to 0.20 Mbit/s, depending on the forward rate ([A data center's budget](#a-data-centers-budget) has what each puts on the wire).  The forward channel can go below its floor only if the backward channel is turned down with it.  The presets are a link of the first kind.  In a link of the second kind the data center in the external role can leak at the forward floor, more than twice the backward preset.
+
+A channel's rate bounds a leak only if the channel is run at that rate and nothing else leaves the data center beside it.  The protocol cannot see to either.  For now nothing does: the limits are not enforced, and the operator is assumed to run every link at the right ones ([section 8]).  The boundary controls of [5.6] are the design for enforcing them.
+
+### A data center's budget
+
+The limit that matters belongs to the data center, not to any one of its links.
+
+- **The budget** is the size of the weights divided by the time the data center must hold out.  For 1 TB that must take a year to leave, it is 31.7 kB a second; for six months, 63.4.
+- **Bounds add.**  A data center with several links can leak through each, so what can leave is the sum over every channel that leaves it.  Each link takes a share of the budget.  The share is fixed when the link is set up: a channel's rate is given at start-up, to both ends ([3.1]), and nothing moves from one link to another while they run.
+- **A link counts for its wire rate**: packets a second times the packet size, which is every byte the channel puts on the path.  The sender in this repository is software on a host, and once that host is compromised all of every packet is open to it.  Where the sender is the trusted hardware of [5.6], software in the data center reaches only the application data, and the link counts for its goodput instead.  The two differ by a factor of 2.5 on the backward channel and 1.5 on the forward, so both are given wherever one is:
+
+| A channel that leaves a data center | Packets a second | On the wire | As application data | 1 TB takes, on the wire | 1 TB takes, as application data |
+|---|---|---|---|---|---|
+| backward, at its preset | 500 | 128 kB/s (1.02 Mbit/s) | 51 kB/s (0.41 Mbit/s) | 90 days | 226 days, seven and a half months |
+| backward, at its lowest beside a fast forward channel | 250 | 64 kB/s | 26 kB/s | 181 days | 452 days |
+| backward, at its lowest of all, the forward channel at its floor | 125 | 32 kB/s | 13 kB/s | 362 days | 2.5 years |
+| forward, at its floor: a data center in the external role | 220 | 225 kB/s (1.80 Mbit/s) | 146 kB/s (1.17 Mbit/s) | 51 days | 79 days |
+
+- **The count is of the link's own packets.**  The IP and UDP headers add 28 bytes to each, and a compromised host can vary a few of those bytes too, unless the gate of [5.6] holds them fixed.
+- **The floors cap the number of links.**  No share is smaller than its channel's floor ([3.1]).  A budget of 1 TB a year, counted on the wire, has no room for even one link at 125 backward packets a second, which is 32 kB a second; counted as application data, behind trusted senders, it has room for two.  Four links at 250 count for 256 kB a second on the wire: 1 TB in 45 days.
+- **Nothing enforces it, for now.**  The operator is assumed to run each link at the rate its share allows ([section 8]), and both figures above hold only while every sender keeps to its rate.  [`tools/link_budget.py`](../tools/link_budget.py) (`make budget`) is there to get the rates right: it adds up a data center's links, sets the sum against a budget, and checks each link's pair of rates against [3.1] and [4.1].  It is arithmetic on the numbers it is given.  Holding a data center to the sum would be the work of the boundary controls of [5.6], which are not built.
 
 ---
 
@@ -210,6 +257,29 @@ era_blocks = max( preset_era_blocks × rate / preset_rate, rounded half up,
 - Both ends must use the sender's rate, which the receiver is told (`--peer-pps` in the C, the channel's `interval` in the Python).  A receiver given the wrong rate disagrees about every era number, opens no data and raises the stall alarm.
 - The C (`era_channel_at_rate`) and the Python (`era_blocks_at_rate`) are tested against the same values.
 
+**Setting the rates.**  Each channel's rate is the operator's to set: `--pps` at the end that sends the channel, and the same number as `--peer-pps` at the end that receives it (in the Python, the channel's `interval`).  The two rules of [Where the link runs](#where-the-link-runs) say where to set them; this is how far each can go.
+
+*How low.*  One condition decides it: **the two ends' eras must stay within a factor of two of each other.**  Each end publishes one `EK` per era of its own, and the other drops an `EK` it has held for more than two of *its* eras ([4.1] step 3).  An end whose eras are more than twice its peer's therefore leaves the peer without a key part of the time, and the peer's channel spends those eras under `K0`, its data waiting.  An era is 0.99 s forward and 0.96 s backward at the presets and stays so as a rate rises, but it cannot be shorter than 18 forward or 36 backward blocks (the minimum above), so it lengthens below 400 forward or 450 backward packets a second: 396 / rate seconds forward, 432 / rate backward.  The floors follow:
+
+| Channel | While the other runs at | Lowest rate, in packets a second | Goodput there, and on the wire |
+|---|---|---|---|
+| forward | 450 backward or more | 206; 220 leaves a margin | 1.2 Mbit/s at 220, which is 1.8 Mbit/s on the wire |
+| backward | 400 forward or more | 218; 250 leaves a margin | 0.20 Mbit/s at 250 in quantum-safe mode, 0.24 classical; 0.51 Mbit/s on the wire |
+| backward | the forward floor, 220 | 125 | 0.10 Mbit/s; 0.26 Mbit/s on the wire |
+| both, turned down together | | eras within a factor of two: forward 189 with backward 400, 150 with 250, 90 with 125 | forward 1.0, 0.80 and 0.48 Mbit/s |
+
+Two real C peers ran each of these rates cleanly for 60 to 100 seconds in quantum-safe mode (218 is computed, not run), and stalled as the condition predicts just outside them: with the backward channel at 500, the enclave dropped three `EK`s as stale in 100 seconds at 200 forward packets a second and nine at 189, and backward records waited up to a second; at 2,000 forward against 150 backward the external dropped twenty.
+
+*What is proved, and what is only measured.*  The timing of [4.1] is proved down to 400 forward packets a second with the backward channel at its preset, and down to 250 backward with the forward channel at its preset (`Params.keep_dk_forward_rates`, `keep_dk_backward_rates`).  Below those, in quantum-safe mode, the inequality of [4.1] fails for one end or the other, since the carousels lengthen with the eras.  What that costs has been measured with the Python: the link runs cleanly, but when the reverse channel goes dark for about three seconds the slower end seals one more era to an `EK` whose secret its peer has already wiped, and that era of data is lost.  At the forward floor that is about two seconds of forward data for each such outage of the backward channel; at 400 forward packets a second or more it is none.  [Section 8][section 8] has what would close the gap.
+
+*How high.*  A channel that enters a data center is the one to raise, and the forward preset of 2,000 packets a second is only where it starts.  What is known above the preset:
+
+- The timing of [4.1] is checked up to 50,000 forward packets a second, 410 Mbit/s on the wire (`Params.keep_dk_forward_rates`).
+- The C's own work per packet allows about 166,000 forward packets a second on one core, 1.36 Gbit/s on the wire (`make bench-link`, which leaves out the network).
+- Live, on one host over loopback, the Python has sustained 6,000 packets a second in classical mode, the highest it tried (`link_tests.py sweep`), and the C's `make scale` has gone to 16,000, 75 Mbit/s delivered (the run kept under [`data/`](../data)).  There the rate and its timing held, but the receiving end lost blocks from 4,000 packets a second in classical mode and from 2,000 in quantum-safe mode, so the C has yet to sustain a rate above the preset ([section 8]).
+
+*What the host allows* is set aside for now ([section 8]).  An operating system can put a ceiling of its own on the rate: macOS gives the transmit thread no real-time priority above 2,000 packets a second, and the C peer then runs without it, with a warning.  Linux has no such limit.  The figures above are for the code, on a host that gives the transmit thread what it asks for.
+
 ### 3.2 Two frame kinds
 
 `EK` and `CT` are split into fragments, one per key row:
@@ -277,7 +347,8 @@ Cost per end per era, never on the paced thread ([section 6]): classically two X
 
 - The default eras of about a second leave at least 0.4 s to spare: carousel cycles take 33 / 72 ms (forward / backward) in classical mode and 99 / 432 ms in quantum-safe mode ([`formal/`](../formal), `Params.keep_dk_margin`, `carousel_lengths`).
 - Raising a rate only shortens its carousel, since eras keep their length ([3.1]): the inequality holds in both modes from 400 to 50,000 forward and 250 to 4,000 backward packets a second (`Params.keep_dk_forward_rates`, `keep_dk_backward_rates`).
-- Lowering a rate can break it: at 250 forward or 200 backward packets a second the quantum-safe carousel is too slow (`keep_dk_slow_fails`), and such a channel needs longer eras.
+- Lowering a rate can break it: at 250 forward or 200 backward packets a second the quantum-safe carousel is too slow (`keep_dk_slow_fails`), and such a channel needs longer eras.  The link still runs at such rates, down to the floors of [3.1], which also says what running below this inequality costs.
+- The inequality counts no time on the path, which a local network did not need.  Across the Internet the `EK` crosses the path one way and the `CT` the other, so the round-trip time, 0.1 to 0.3 s between continents, adds to the right side and comes out of the room to spare.
 
 ### 4.2 On every received packet
 
@@ -333,6 +404,7 @@ Of those packets, only the key rows can be read: the keys that opened their data
 
 - **A lost key row** is rebuilt from the block's repairs like any row, while the receiver holds that era's key (repairs are sealed under it).
 - **A lost carousel cycle** costs one cycle of delay; the next era's `CT` is repeated 2 to 30 times per era ([3.3]).
+- **Loss in bursts**, which is how Internet paths tend to lose packets, is repaired only up to `repair_rows` packets in a row: an outage of 3 ms on the forward channel at its preset, 8 ms on the backward.  A longer one loses whole blocks, reported as holes in the stream.  A block is counted in packets, so on a faster channel it is shorter in time and the same outage costs more blocks: at 20,000 packets a second a forward block lasts 1.1 ms.  Interleaving would spread a burst over several blocks; it is not implemented, and is left until a real path has been measured ([section 8]).  How a path loses packets depends on the path, and between data centers that may not be the Internet.
 - **An outage longer than an era** leaves the receiver without the new era's key.  That era's carousel still carries its `CT`, so the first complete copy after the outage unlocks the rest of the era.  Until then the era's data and repairs are dropped, counted `not_ready`.
 - **A receiver without the era key cannot rebuild key rows**, since the repairs are under that key; it relies on carousel repeats.  An on-path attacker who drops exactly the key rows (their positions are public) can keep such a receiver out indefinitely, at one or two packets per block; a receiver that holds the key is unaffected.  This is a denial of service, not a disclosure, and the stall alarm ([5.6]) reports it.
   - Possible hardening: choose the key-row positions per block from `K0` and the block number, so an attacker without `K0` cannot find them.  A few lines on each side; nothing else here changes.
@@ -371,15 +443,15 @@ Only `source_rows` of every block's `block_size` packets carry the stream, and t
 
 The reservation keeps the two directions independent.  If rows were borrowed only when needed, the number of data rows in a block would depend on when the peer's `EK` arrived on the other channel.  With fixed rows, what an end receives changes only the encrypted contents of fixed rows, never its work per tick, the shape of a block, or when a packet leaves.
 
-Goodput at the default rates:
+Goodput at the default rates, beside what each channel puts on the wire whether or not it has traffic (its packets alone, before the IP and UDP headers):
 
-| Channel | Mode | Key rows | Goodput |
-|---|---|---|---|
-| forward | either | 1 of 16 | 10.6 Mbit/s |
-| backward | classical | 1 of 8 | 0.48 Mbit/s |
-| backward | quantum-safe | 2 of 8 | 0.41 Mbit/s |
+| Channel | Mode | Key rows | Goodput | On the wire |
+|---|---|---|---|---|
+| forward | either | 1 of 16 | 10.6 Mbit/s | 16.4 Mbit/s |
+| backward | classical | 1 of 8 | 0.48 Mbit/s | 1.02 Mbit/s |
+| backward | quantum-safe | 2 of 8 | 0.41 Mbit/s | 1.02 Mbit/s |
 
-The backward channel is the exfiltration bound, so less goodput there costs no security.
+The backward channel leaves a data center, and its rate is that data center's exfiltration bound on this link ([Where the link runs](#where-the-link-runs)), so less goodput there costs no security.  The bound is the wire rate, 128 kB a second at the preset: that is what a gate at the boundary can hold the channel to ([5.6]), and all of it is open to a sender on a compromised host.  The goodput is the part a correct sender gives to application data, 51 kB a second in quantum-safe mode and 60 in classical; it is the bound only where the sender is trusted hardware.  [A data center's budget](#a-data-centers-budget) gives both figures at each rate, and says how they add over several links.  The forward figures are for the preset rate, which a channel entering a data center can leave far behind ([3.1]).  Where the external holds weights too, the forward channel's rate is its bound, and the floor of [3.1] is the lowest that bound goes while the backward channel keeps its preset: 1.8 Mbit/s on the wire, 225 kB a second, of which 146 kB a second is application data.
 
 ### 5.6 Security properties
 
@@ -387,20 +459,21 @@ The backward channel is the exfiltration bound, so less goodput there costs no s
 |---|---|
 | Confidentiality, integrity | ChaCha20-Poly1305 on every packet, header authenticated |
 | Traffic analysis | fixed size and rate, decoys.  Key-row positions are public, but key rows are always present and encrypted, so they reveal nothing |
+| Metadata | **not hidden**: the two addresses, the packet size and rate, the `run_id` and the counter travel in the clear.  On the Internet any network on the path learns which data centers are linked and when an end restarts.  A tunnel around the link would hide them |
 | Loss repair | the erasure code ([5.2]) |
 | Forward secrecy | an era key needs the receiver's `EK` secret (wiped after three eras) and the sender's one-time secret (wiped at once); the receiver's copy of the era key is wiped four eras later by the peer's counter ([4.2]), whatever key later packets open under, or after three eras of silence.  Compromising an end exposes at most about four seconds of the traffic it received |
 | Recovery after compromise | once the compromise ends, the next era uses fresh key pairs |
 | Replay within a run | the reorder window |
 | Replay across runs | counters never repeat ([5.1]), and the receiver drops `counter` ≤ `high_counter` before any key work ([5.3]) |
 | A replayed packet resetting the exchange | impossible: there is no reset; adopting a run needs a higher counter and authentication |
-| Receiver CPU under junk | one comparison and one decryption check per packet; for unknown run ids, one trial per `block_size` packets per kind of row |
+| Receiver CPU under junk | one comparison and one decryption check per packet; for unknown run ids, one trial per `block_size` packets per kind of row.  On the Internet the junk can come from any host, not only from the path; a flood that fills the receiver's queue or its access line is a denial of service, to be shed before it reaches the receiver |
 | Recording now, decrypting later with a quantum computer and a leaked PSK | quantum-safe mode: each era secret includes an ML-KEM exchange with a one-time key, and `root` needs the pair secret.  Even with one end's key file as well, recorded traffic stays sealed once the one-time keys are wiped |
 | A leaked PSK | it is two shares in two places, and one leaked location gives nothing.  With the whole PSK an attacker still needs one end's key file for `K0`: classically its X25519 identity key; in quantum-safe mode the pair secret, which a quantum computer cannot derive from public values |
 | Stolen long-term keys of one end, used to pose as the other | the `es` and `se` terms need the other end's identity key, so the thief cannot; what it can do is below |
 | Application data under `K0` | none: decoys only, and a receiver delivers no data from a block in which any data row or repair opened under `K0`, decided per packet as it arrives ([4.2]) |
 | Key rows singled out | attackable, but rebuilt from the repairs while the era key is held; see [5.2] for the rest |
 | Coupling between the two directions | one object, the peer's newest `EK`, read by the sending side once per era ([section 6]) |
-| Other traffic on the same physical link | **not provided by the protocol**, which governs only what a peer sends and accepts.  The deployment must add the three boundary controls below |
+| A channel run faster than its limit, or other traffic leaving the data center | **not prevented by the protocol**, which governs only what a peer sends and accepts, at the rates it is given.  For now the operator is assumed to run the right limits ([section 8]).  The three boundary controls below are what would enforce them |
 
 **Stolen long-term keys of one end.**  The thief holds `K0`.
 
@@ -418,18 +491,27 @@ This is accepted: the protocol does not defend against a holder of the PSK and a
 
 A stalled or rolled-back link, an attacker dropping packets, and targeted loss of key rows ([5.2]) remain denials of service in both modes; no key protects against an attacker who drops everything.
 
-**The physical channel.**  The protocol limits what the link itself carries: fixed-size packets at a fixed rate, all sealed.  It does not stop other traffic on the same wire:
+**The physical channel.**  The protocol limits what the link itself carries: fixed-size packets at a fixed rate, all sealed.  It does not stop other traffic between a data center and the Internet:
 
-- Inbound, an outside attacker's packets fail authentication and are never delivered, but their presence, or a pattern of drops, is visible to software in the enclave that watches the interface or the link's counters, and could serve it as a command channel.
-- Outbound, malware in the enclave needs no key to leak data: an accomplice on the wire only has to watch.  The malware can send packets of its own beside the link's, or vary what a compromised host still controls about the link's packets: which ticks are missed, when the sender restarts, the cleartext `run_id`, and the counter file's jumps and pauses ([5.1]).  These channels are slow, but real (`timing_channel/` measures channels of this kind).
+- Inbound, an outside attacker's packets fail authentication and are never delivered, but their presence, or a pattern of drops, is visible to software in the data center that watches the interface or the link's counters, and could serve it as a command channel.
+- Outbound, malware in the data center needs no key to leak data: an accomplice anywhere on the path only has to watch.  The malware can send packets of its own beside the link's, or vary what a compromised host still controls about the link's packets: which ticks are missed, when the sender restarts, the cleartext `run_id`, and the counter file's jumps and pauses ([5.1]).  These channels are slow, but real (`timing_channel/` measures channels of this kind).
 
-So the deployment must provide three boundary controls.  **None is implemented, tested or modelled in this repository** ([section 8]):
+What would hold a data center to its limit is three boundary controls at each data center.  They are what would make the limit on a channel a limit on the data center ([Where the link runs](#where-the-link-runs)).  **None is implemented, tested or modelled in this repository, and for now none is to be**: the limits are not enforced, and the operator is assumed to run every link at the right ones ([section 8]).  They stay here as the design to come back to:
 
-1. **A single exit through trusted hardware.**  The enclave host has no network interface of its own.  Its only way out is the CDS sender (the FPGA target of [section 6]), behind a physical one-way diode, so nothing else on the host can put a packet on the wire.
+1. **A single exit through trusted hardware.**  The data center has no other route to the Internet.  Its only ways out are the CDS senders of its links (the FPGA target of [section 6]), each behind a physical one-way diode, so nothing else inside can put a packet on the path.
 2. **A gate that re-times and filters at the boundary.**  It admits only packets of the channel's exact size, addresses and rate, releases them on its own clock, and drops and counts anything else.  Host timing, including missed ticks, then no longer reaches the wire.
 3. **An outer authentication tag the gate checks.**  The trusted sender adds a MAC (message authentication code) under a key only it and the gate hold, and the gate forwards only packets with a valid one.  A parallel stream shaped exactly like the link's is then refused, which size and rate checks alone cannot do.
 
-With these, software in the enclave can still influence only the link's own content, up to its goodput ([5.5]), and the few fields the sender takes at start-up.  Drawing `run_id` from the trusted hardware's random source, and alarming on restarts and counter jumps, would close the latter.
+With these, software in the data center can still influence only the link's own content, up to its goodput ([5.5]), and the few fields the sender takes at start-up.  Drawing `run_id` from the trusted hardware's random source, and alarming on restarts and counter jumps, would close the latter.
+
+**The open Internet.**  The protocol has always assumed an attacker who owns the path, so its properties stand as they are.  What the Internet changes is how much of that attacker is real:
+
+- **Every network on the path can record everything.**  Recording now, to decrypt later with a quantum computer and a leaked PSK, is then an ordinary threat, and only quantum-safe mode answers it.  That is why classical mode is deprecated and switched off ([section 8]).
+- **Any host can send to an end's address.**  Its packets fail the checks at the cost given above for junk, but neither implementation turns away a source address, so nothing in a peer sheds a flood.  A filter in front of the receiver has to: by source address, which can be forged, or by the outer tag of control 3, which cannot.
+- **Loss comes in bursts** ([5.2]), and outages of seconds happen with no one attacking.  The link rides them out ([5.4]) and the stall alarm reports the longer ones; on such a path an alarm is no longer evidence of an attack by itself.
+- **The addresses are public**, with the rest of the metadata in the table above.
+
+Where two data centers are joined by some other networking infrastructure, less of this may be real: fewer networks on the path, fewer hosts that can reach an end, another pattern of loss.  The protocol does not count on that.
 
 **Bootstrap window and the stall alarm.**  A run's first era, and any era prepared without a peer `EK`, is under `K0`: long-term secrets only, no forward secrecy.  At a restart that is about two seconds ([5.4]).  No application data travels in it: the sender holds its stream back and sends decoys until the first era key is ready ([2.5]).  The receiver counts consecutive eras under `K0` or without a key, and raises a stall alarm past `STALL_ERAS` = 3.
 
@@ -484,6 +566,8 @@ The transmit snapshot has three buffers: the engine fills one that is neither pu
 
 ## 7. Tests
 
+The end-to-end tests, the threat suites and the interop test run in quantum-safe mode.  Their classical runs remain, and run only when asked for: `make CLASSICAL=1 link` (likewise `interop` and `threats`) for the C, with programs built with the switch on, and `link_tests.py threats classical` for the Python.  The unit tests check both modes on every run.
+
 | Test | Checks |
 |---|---|
 | unit `exchange` (C), `TestExchange` (Python) | both modes: `EK`, `CT` and era secret against shared vectors made with fixed identities; a low-order point (as `EK`, `CT` or identity) gives nothing; a corrupted `CT` gives another secret; identity binding: a `CT` made without the sender's identity key, or an `EK` replaced without the receiver's, gives the victim a different secret; the quantum attacker: with every X25519 secret but neither end's static ML-KEM key, both attempts fail in quantum-safe mode (and succeed in classical mode, so the test means something) |
@@ -492,15 +576,17 @@ The transmit snapshot has three buffers: the engine fills one that is neither pu
 | unit `keyframe`, `wire`, `block`, `stream`, `ring`, `persist` (C) | fragments and a sealed packet byte for byte against the Python; a block holding `source_rows` packets is delivered, never pushed out of the window; the mailboxes and the snapshot buffers under two threads; the counter files |
 | `TestPeerReceiving`, `TestPeerLossAndAlarms`, `TestCounterFiles` (Python) | [5.3] step by step: lower counter dropped without key work, the two trial budgets, adoption, `EK` secrets kept, `rejoin`; key rows rebuilt from repairs reach reassembly; the stall alarm; the high-water mark advances over delivered blocks and is saved; an end's own packet reflected back is dropped; era keys age under `K0` and are wiped after silence |
 | `TestPeerReceiving` (Python) | a block forged under `K0` by a holder of `K0`, with the era key arriving before the block is delivered, delivers nothing ([4.2] step 5) |
-| end-to-end `test_end_to_end_both_channels` (C) | two real peers, both channels, both modes, five eras: the relay opens every data row under `K0` and sees them all leave it from era 2 on |
+| end-to-end `test_end_to_end_both_channels` (C) | two real peers, both channels, five eras: the relay opens every data row under `K0` and sees them all leave it from era 2 on |
 | end-to-end `test_old_run_is_not_replayed`, `test_persisted_counters_survive_restarts` (C) | a restarted sender's old run, replayed into the new one, is dropped below the high-water mark, with and without a receiver restart and the counter files |
 | end-to-end `test_unknown_run_costs_no_more_than_a_bad_tag` (C) | the receiving peer's CPU time per made-up run id against per bad tag |
-| end-to-end adversary, loss, timing (C) | an adversarial relay (drop, tamper, duplicate, reorder, replay, forge, junk, made-up run ids); losses of `repair_rows` and `repair_rows` + 1 per block; a Welch test of departure times |
+| end-to-end adversary, loss, timing (C) | an adversarial relay (drop, tamper, duplicate, reorder, replay, forge, junk, made-up run ids), its random loss kept to `repair_rows` packets a block; losses of `repair_rows` and `repair_rows` + 1 per block; a Welch test of departure times |
 | end-to-end `test_wrong_passphrase_delivers_nothing` (C) | with no era key possible, the sender never puts its data on the wire and the receiver writes nothing; the receiver, flooded with packets it can never authenticate, raises the stall alarm by packet count |
 | end-to-end `test_silence_raises_stall_alarm` (C) | a sending peer frozen for more than `STALL_ERAS` eras: the receiver raises the stall alarm from its poll timeouts, with no packet to prompt it |
-| threat suite `link_tests.py` (Python) | 24 scenarios per mode, including key rows destroyed with and without the era key, recording now and decrypting later, a peer break-in, a peer restart, the holder of one end's identity key and the PSK failing to key or inject into the other end, a quantum attacker with the PSK (passive and active), and a live attack on both directions |
-| threat suite `make threats` (C) | the same 24 scenarios per mode: 22 drive both ends in one process from the C sources (`test_threats.c` includes `peer.c`, `sender.c` and `receiver.c`), 2 run real peers over loopback.  Where the C receiver differs, it tests the C: a half-delivered block in the reorder window ([4.2]) is given up after `LOSS_TIMEOUT_BLOCKS` blocks of later packets rather than after a time, and a delayed stream is checked for delivery only, with no delay alarm |
-| interop | C peer against Python peer, both modes, both directions |
+| threat suite `link_tests.py` (Python) | 24 scenarios, including key rows destroyed with and without the era key, recording now and decrypting later, a peer break-in, a peer restart, the holder of one end's identity key and the PSK failing to key or inject into the other end, a quantum attacker with the PSK (passive and active), and a live attack on both directions |
+| threat suite `make threats` (C) | the same 24 scenarios: 22 drive both ends in one process from the C sources (`test_threats.c` includes `peer.c`, `sender.c` and `receiver.c`), 2 run real peers over loopback.  Where the C receiver differs, it tests the C: a half-delivered block in the reorder window ([4.2]) is given up after `LOSS_TIMEOUT_BLOCKS` blocks of later packets rather than after a time, and a delayed stream is checked for delivery only, with no delay alarm |
+| interop | C peer against Python peer, both directions, both channels |
+| unit `modes` (C), `TestClassicalSwitch` (Python) | the switch for classical mode: quantum-safe mode is the default; classical mode is refused as each implementation is shipped, with the switch off, and accepted with it on, as the programs for the classical runs are built |
+| `TestLinkBudget` (Python) | the calculator of [A data center's budget](#a-data-centers-budget), `tools/link_budget.py`: its numbers against the reference's presets; the two figures of each rate in that table; the floors of [3.1]; the timing of [4.1] at every rate `Params.keep_dk_forward_rates` and `keep_dk_backward_rates` list, and its failure at the two of `keep_dk_slow_fails`; the sum, the budget and the exit status |
 
 ---
 
@@ -508,8 +594,14 @@ The transmit snapshot has three buffers: the engine fills one that is neither pu
 
 Decided:
 
+- The link crosses the open Internet, between two data centers or between a data center and the Internet.  Between data centers the path may also be some other networking infrastructure; the link is the same, and the Internet stays the case it is designed against.  A channel that leaves a data center is limited, and its rate is that data center's exfiltration bound on the link; a channel that enters one can be much faster ([Where the link runs](#where-the-link-runs)).
+- Both rates are the operator's to set, and two rules place them ([Where the link runs](#where-the-link-runs)).  Where one end holds weights, it takes the enclave role: the backward channel is its limit, as low as wanted down to its floor, and the forward channel is at least its floor of about 1 Mbit/s.  Where both ends hold weights, the forward channel runs at that floor and the backward channel at 1 Mbit/s or lower.  The floors are those of [3.1].
 - Counters are persisted in a file ([5.1]); a hardware counter is a possible later hardening.
-- Classical mode is kept alongside quantum-safe mode.
+- Quantum-safe mode is the only mode in use, now that the link crosses the open Internet ([5.6]).  Classical mode is deprecated and switched off: both implementations run quantum-safe mode unless told otherwise, and refuse classical mode unless a switch is on (`CLASSICAL_MODE`, in `edge/include/constants.h` section 8 and in `secure_link.py`).  The unit tests go on checking the classical code until it is taken out.  Its end-to-end tests remain too, but nothing runs them unless asked ([section 7]).
+- A data center's limit is a budget for the sum of its links ([A data center's budget](#a-data-centers-budget)): the size of the weights divided by the time it must hold out.  Each link takes a share fixed when it is set up, and counts for its wire rate, or for its goodput where its sender is trusted hardware.  A calculator adds a data center's links up and checks their rates (`tools/link_budget.py`).
+- Loss in bursts is left as it is, for now ([5.2]): a block repairs an outage of 3 ms forward and 8 ms backward at the presets, and a longer one is a hole in the stream, reported.  Interleaving is not designed.  What it should cover depends on how the real path loses packets, which has not been measured and may not be the Internet's way (see Open).
+- Limits that an operating system imposes on the rate are set aside, for now.  The link is to run on Linux hosts as well as on the Mac it was developed on, and a ceiling one of them imposes, such as macOS giving the transmit thread no real-time priority above 2,000 packets a second, is that host's matter and not the link's.  How fast a channel can go is asked of the code alone (see Open).
+- The limits are not enforced, for now.  A rate is a number each end is given (`--pps` in the C, the channel's `interval` in the Python), and the operator is assumed to give the right ones: for every link, the share of its data center's budget.  The calculator is there to work those out and check them.  Nothing holds a sender to them, so nothing here stops a host that is compromised, or set up wrongly, from sending faster or by another route.  The boundary controls of [5.6] are the design for that, and are set aside until it is wanted (see Open).
 - In quantum-safe mode, breaking the link needs the PSK and at least one end's key file, as classically ([5.6]).  Two mechanisms provide this: the pair secret in the static secret, which keeps `root` and `K0` from an attacker with only the PSK and a quantum computer, at no cost on the wire; and static ML-KEM identities in each era secret (`kem_es`, `kem_se`), which stop the holder of one end's keys from posing as the other, at 1,088 bytes more per key object.  The backward channel keeps two key rows: its carousel is 36 fragments, 2.2 cycles per era, and goodput is unchanged.
 - The era secret binds both identities through the `es` and `se` terms ([2.3]), so one end's stolen long-term keys do not let the thief pose as the other end, classically.  No application data travels under `K0`.
 - Production keys come from files, with the PSK split into two shares kept apart; the passphrase mode is for tests.
@@ -518,9 +610,13 @@ Decided:
 Open:
 
 - Key rows on the backward channel in quantum-safe mode: 2 (now; 0.41 Mbit/s, 2.2 carousel cycles per era) or 3 (0.34 Mbit/s, 3.3 cycles).
-- Whether classical mode should also use the pair secret: it costs nothing on the wire and would keep `K0` from an attacker with the PSK and a quantum computer, though classical era keys stay breakable by one.
+- Taking classical mode out, now that it is switched off: how much goes with it.  The programs' `--mode` option and both suites' classical runs certainly; whether also the classical vectors, the classical theorems of [`formal/`](../formal), and the demo's classical lane, which are the record of why it was not enough.  The earlier question, whether classical mode should also use the pair secret, lapses with it.
 - Whether to adopt the key-row position hardening of [5.2].
-- The boundary controls of [5.6], "The physical channel": a single exit through trusted hardware, a re-timing and filtering gate, and an outer authentication tag the gate checks.  Required of a deployment, but not yet designed in detail, implemented or tested; the outer tag also needs its key provisioned to the sender and the gate.
+- Enforcing the limits, set aside for now by the decision above.  It is the boundary controls of [5.6], "The physical channel": a single exit through trusted hardware, a re-timing and filtering gate, and an outer authentication tag the gate checks.  None is designed in detail, implemented or tested; the outer tag would also need its key provisioned to the sender and the gate.  Holding a data center with several links to the sum of their shares is part of the same work and is not designed either: the calculator only adds them up.
+- Making the low rates sound.  Below 400 forward or 250 backward packets a second the rates rest on measurement, and an outage of the reverse channel can cost an era of data ([3.1]).  An era's minimum of two carousel cycles is what leaves [4.1] no room at those rates; by the same arithmetic a minimum of three would restore it for two ends whose eras are alike, at the price of eras half as long again there.  The rates of [3.1] are also not in any test: `make scale` holds the backward channel at its preset.
+- A forward channel below its floor without turning the backward channel down.  It keeps its 1,024-byte packets, so its floor is more than twice the backward preset.  The backward channel's smaller packets and blocks would lower it; they are per-channel settings in the Python (`Peer` runs with the backward preset on both channels, though no test does) and fixed per role in the C (`channel_for`).  With two backward-shaped channels the two backward carousels leave [4.1] 0.10 s to spare where the presets leave 0.43 s, less than a long path's round trip; longer eras, or the third key row above (0.38 s), would give it back.
+- How fast a channel that enters a data center can go, as far as the code decides it; what an operating system allows is set aside by the decision above.  The C has yet to sustain a rate above the forward preset live ([3.1]), and the blocks lost in that sweep have not been traced to the host or to the code.  What is the code's own: several sizes are counted in packets, blocks or bytes and were chosen for the presets, so they cover less time as the rate rises: the reorder window (8 blocks), the C's receive queue (4 MiB) and input stream (256 KiB), and the counter reserve (2^22 counters: 35 minutes at the preset, 84 seconds at 50,000 packets a second).
+- Whether to interleave blocks against loss in bursts ([5.2]), left for now by the decision above.  To be taken up once a real path, the Internet or other infrastructure between data centers, has been measured: an interleaver's depth has to be sized from how long that path's outages are.
 
 [section 1]: #1-wire-format
 [2.3]: #23-era-keys

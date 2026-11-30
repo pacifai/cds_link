@@ -31,6 +31,10 @@ against themselves:
 
 Each test class covers one component; each test method states, in its docstring,
 exactly what property is being checked.
+
+Classical mode is deprecated and switched off in secure_link (CLASSICAL_MODE).
+These tests go on checking its code until it is taken out, so they switch it
+on, below; TestClassicalSwitch checks the switch itself.
 """
 
 import argparse
@@ -51,6 +55,8 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 import secure_link as L
+
+L.CLASSICAL_MODE = True      # deprecated and off in secure_link; on here so that both modes are still tested
 
 # ---------------------------------------------------------------------------
 # Seeding
@@ -2105,6 +2111,236 @@ class TestMakeLink(SeededTest):
         self.assertNotEqual(enclave.run_id, external.run_id)
         self.assertNotEqual(enclave.K0, external.K0)
         enclave.close(); external.close()
+
+
+# ===========================================================================
+# The switch for classical mode (deprecated, and off in secure_link itself)
+# ===========================================================================
+class TestClassicalSwitch(SeededTest):
+    """secure_link.CLASSICAL_MODE: off as shipped, which this file turns on for its other tests."""
+
+    def setUp(self):
+        super().setUp()
+        self._was = L.CLASSICAL_MODE
+
+    def tearDown(self):
+        L.CLASSICAL_MODE = self._was
+
+    def test_shipped_setting_is_off(self):
+        """A fresh copy of the module, as any program imports it, has the switch off and 'pq' as
+        the mode its tools run by default."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("secure_link_as_shipped", L.__file__)
+        fresh = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fresh)
+        self.assertIs(fresh.CLASSICAL_MODE, False)
+        self.assertEqual(fresh.DEFAULT_MODE, "pq")
+        self.assertIsNotNone(fresh.classical_mode_off("classical"))
+        self.assertIsNone(fresh.classical_mode_off("pq"))
+
+    def test_off_refuses_a_classical_peer(self):
+        """With the switch off no Peer is made in classical mode, by Peer(), make_link() or
+        make_peer(), and the refusal says the mode is deprecated."""
+        L.CLASSICAL_MODE = False
+        sk, pk = L.Exchange.generate_identity()
+        with self.assertRaisesRegex(ValueError, "deprecated and switched off"):
+            L.Peer("enclave", b"k" * 32, L.backward_config(), L.forward_config(), lambda b: None, sk, pk)
+        with self.assertRaisesRegex(ValueError, "deprecated and switched off"):
+            L.Peer("enclave", b"k" * 32, L.backward_config(), L.forward_config(), lambda b: None, sk, pk,
+                   mode="classical")
+        with self.assertRaisesRegex(ValueError, "deprecated and switched off"):
+            L.make_link("classical")
+        with self.assertRaisesRegex(ValueError, "deprecated and switched off"):
+            L.make_peer("external", b"k" * 32, sk, pk, "classical", ("127.0.0.1", 0), None, lambda b: None)
+
+    def test_off_leaves_quantum_safe_mode_alone(self):
+        """The switch concerns classical mode only: a quantum-safe link is made with it off."""
+        self.need_kem()
+        L.CLASSICAL_MODE = False
+        enclave, external, _ = L.make_link("pq")
+        self.assertEqual((enclave.mode, external.mode), ("pq", "pq"))
+        enclave.close(); external.close()
+
+    def test_on_accepts_a_classical_peer(self):
+        """With the switch on, as these tests have it, a classical Peer is made as before."""
+        L.CLASSICAL_MODE = True
+        enclave, external, _ = L.make_link("classical")
+        self.assertEqual((enclave.mode, external.mode), ("classical", "classical"))
+        enclave.close(); external.close()
+
+    def test_the_tools_default_to_quantum_safe_and_refuse_classical(self):
+        """secure_link.py and network_tests.py, run as programs, refuse --mode classical with the
+        switch off, and say why; neither names classical as its default."""
+        import subprocess
+        here = os.path.dirname(os.path.abspath(L.__file__))
+        for tool, args in (("secure_link.py", ["--external", "127.0.0.1:9", "--mode", "classical", "--seconds", "0.1"]),
+                           ("network_tests.py", ["echo", "--duration", "3", "--seed", "1", "--mode", "classical"])):
+            run = subprocess.run([sys.executable, os.path.join(here, tool), *args],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+            self.assertNotEqual(run.returncode, 0, tool)
+            self.assertIn(b"deprecated and switched off", run.stderr, tool)
+            usage = subprocess.run([sys.executable, os.path.join(here, tool), "--help"],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60).stdout
+            self.assertIn(b"default: pq", b" ".join(usage.split()), tool)      # the help text may wrap
+
+
+# ===========================================================================
+# tools/link_budget.py: what leaves a data center by its links
+# ===========================================================================
+class TestLinkBudget(SeededTest):
+    """tools/link_budget.py, the calculator of PROTOCOL-edge.md "A data center's budget": its numbers
+    against this reference's presets, its arithmetic against the figures the documents give, and
+    its two checks on a link's rates against the cases the specification and formal/ state."""
+
+    def setUp(self):
+        super().setUp()
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(L.__file__)), os.pardir, "tools", "link_budget.py")
+        if not os.path.exists(path):
+            self.skipTest("tools/link_budget.py not found")
+        spec = importlib.util.spec_from_file_location("link_budget", path)
+        self.B = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.B)
+
+    def run_tool(self, *args):
+        """(exit status, what it printed) for one run of the calculator."""
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = self.B.main(list(args))
+        return status, out.getvalue()
+
+    def test_its_numbers_are_the_presets(self):
+        """Every number the calculator holds is the one the reference's presets hold, in
+        quantum-safe mode: it has copies, and this is what keeps them from drifting."""
+        B = self.B
+        for ch, cfg in ((B.FORWARD, L.forward_config()), (B.BACKWARD, L.backward_config())):
+            self.assertEqual((ch.packet, ch.block, ch.source), (cfg.packet_size, cfg.m, cfg.k), ch.name)
+            self.assertEqual(ch.key_rows, cfg.key_rows("pq"), ch.name)
+            self.assertEqual(ch.fragments, L.Peer.carousel_fragments(cfg, "pq"), ch.name)
+            self.assertEqual(ch.preset_pps, round(1 / cfg.interval), ch.name)
+            self.assertEqual(ch.preset_era_blocks, cfg.era_blocks, ch.name)
+            self.assertEqual(ch.packet - B.OVERHEAD - B.SYMBOL_HEADER, cfg.app_per_symbol, ch.name)
+            self.assertEqual(B.KEEP_DK, cfg.keep_dk, ch.name)
+        self.assertEqual((B.cycle_blocks(B.FORWARD), B.cycle_blocks(B.BACKWARD)), (9, 18))
+
+    def test_eras_and_goodput_follow_the_reference_at_any_rate(self):
+        """At rates from 50 to 50,000 packets a second its era length is era_blocks_at_rate's, and
+        its goodput and wire rate are the ones the reference's configuration gives."""
+        B = self.B
+        for ch, preset in ((B.FORWARD, L.forward_config), (B.BACKWARD, L.backward_config)):
+            for pps in (50, 90, 100, 125, 150, 189, 200, 206, 218, 220, 250, 399, 400, 449, 450, 500, 1000, 2000,
+                        3333, 4000, 8000, 16000, 50000):
+                cfg = preset(interval=1.0 / pps)
+                self.assertEqual(B.era_blocks(ch, pps), cfg.era_blocks, f"{ch.name} at {pps}")
+                good = (cfg.k - cfg.key_rows("pq")) * cfg.app_per_symbol / (cfg.m * cfg.interval)
+                self.assertAlmostEqual(B.goodput(ch, pps), good, delta=good * 1e-9, msg=f"{ch.name} at {pps}")
+                self.assertAlmostEqual(B.wire(ch, pps), cfg.packet_size / cfg.interval, delta=1e-6 * pps)
+
+    def test_the_figures_of_the_documents(self):
+        """The two figures of each setting the documents name (PROTOCOL-edge.md 5.5 and "A data
+        center's budget"): the presets, the backward floors, the forward floor."""
+        B = self.B
+        self.assertEqual((B.wire(B.BACKWARD, 500), B.goodput(B.BACKWARD, 500)), (128000, 51250))       # 1.02, 0.41 Mbit/s
+        self.assertEqual((B.wire(B.BACKWARD, 250), B.goodput(B.BACKWARD, 250)), (64000, 25625))
+        self.assertEqual((B.wire(B.BACKWARD, 125), B.goodput(B.BACKWARD, 125)), (32000, 12812.5))      # 0.10 Mbit/s
+        self.assertEqual((B.wire(B.FORWARD, 220), B.goodput(B.FORWARD, 220)), (225280, 145950))        # 1.80, 1.17 Mbit/s
+        self.assertEqual(B.wire(B.FORWARD, 2000), 2048000)                                             # 16.4 Mbit/s
+        self.assertAlmostEqual(B.goodput(B.FORWARD, 2000) * 8 / 1e6, 10.6, places=1)
+        days = lambda bytes_per_second: 1e12 / bytes_per_second / 86400
+        self.assertAlmostEqual(days(B.wire(B.BACKWARD, 500)), 90.4, places=1)          # 1 TB: three months
+        self.assertAlmostEqual(days(B.goodput(B.BACKWARD, 500)), 225.8, places=1)      # seven and a half
+        self.assertAlmostEqual(days(B.wire(B.FORWARD, 220)), 51.4, places=1)
+        self.assertAlmostEqual(days(B.goodput(B.FORWARD, 220)), 79.3, places=1)        # about 80 days
+
+    def test_the_floors_are_those_of_the_specification(self):
+        """PROTOCOL-edge.md 3.1: the forward floor is 206 beside a backward channel at 450 or more,
+        the backward floor 218 beside a forward channel at 400 or more and 120 beside one at its
+        own floor of 220; rates the specification records as run are not below a floor, and the
+        ones it records as stalling are."""
+        B = self.B
+        self.assertEqual([B.lowest_rate(B.FORWARD, B.BACKWARD, b) for b in (450, 500, 1000)], [206, 206, 206])
+        self.assertEqual([B.lowest_rate(B.BACKWARD, B.FORWARD, f) for f in (400, 2000, 16000)], [218, 218, 218])
+        self.assertEqual(B.lowest_rate(B.BACKWARD, B.FORWARD, 220), 120)
+        for f, b in ((2000, 500), (220, 500), (206, 500), (2000, 250), (2000, 218), (220, 125), (189, 400),
+                     (150, 250), (90, 125)):
+            self.assertNotEqual(B.check_rates(f, b).verdict, "fails", f"{f} forward, {b} backward")
+        for f, b, slow, lowest in ((200, 500, B.FORWARD, 206), (189, 500, B.FORWARD, 206), (2000, 150, B.BACKWARD, 218)):
+            r = B.check_rates(f, b)
+            self.assertEqual((r.verdict, r.slow, r.lowest), ("fails", slow, lowest), f"{f} forward, {b} backward")
+            self.assertGreater(r.ratio, 2.0)
+        self.assertFalse(B.check_rates(220, 500).at_floor)            # 220 and 250 leave a margin
+        self.assertFalse(B.check_rates(2000, 250).at_floor)
+        self.assertTrue(B.check_rates(206, 500).at_floor)             # the floors themselves leave none
+        self.assertTrue(B.check_rates(2000, 218).at_floor)
+        self.assertTrue(B.check_rates(220, 125).at_floor)
+
+    def test_the_timing_check_agrees_with_the_proofs(self):
+        """PROTOCOL-edge.md 4.1 as formal/CdsLink/Params.lean states it (keepDkAt): it holds at
+        every rate keep_dk_forward_rates and keep_dk_backward_rates list, fails at the two of
+        keep_dk_slow_fails, and at the presets has the 0.43 s to spare the specification gives."""
+        B = self.B
+        for f in (400, 500, 1000, 2000, 4000, 5000, 8000, 10000, 16000, 20000, 25000, 40000, 50000):
+            self.assertEqual(B.check_rates(f, 500).verdict, "holds", f"{f} forward")
+        for b in (250, 400, 500, 1000, 2000, 4000):
+            self.assertEqual(B.check_rates(2000, b).verdict, "holds", f"{b} backward")
+        for f, b in ((2000, 200), (250, 500)):
+            r = B.check_rates(f, b)
+            self.assertLess(r.spare, 0, f"{f} forward, {b} backward")
+            self.assertNotEqual(r.verdict, "holds")
+        self.assertAlmostEqual(B.check_rates(2000, 500).spare, 0.429, places=3)
+        self.assertEqual(B.check_rates(220, 500).verdict, "measured")      # the forward floor: run, not proved
+        self.assertEqual(B.check_rates(220, 125).verdict, "measured")
+
+    def test_a_link_counts_on_the_wire_unless_its_sender_is_trusted(self):
+        """The enclave's end leaves by the backward channel and the external's by the forward one;
+        a link counts for its wire rate, or its goodput with :trusted; the rate that enters
+        defaults to that channel's preset; a link it cannot read is refused."""
+        B = self.B
+        row = B.assess(B.parse_link("enclave:500:2000"))
+        self.assertEqual((row.leaves, row.wire, row.goodput, row.counts), (B.BACKWARD, 128000, 51250, 128000))
+        self.assertEqual(B.assess(B.parse_link("enclave:500:2000:trusted")).counts, 51250)
+        row = B.assess(B.parse_link("external:220:500"))
+        self.assertEqual((row.leaves, row.counts), (B.FORWARD, 225280))
+        self.assertEqual(B.assess(B.parse_link("external:220:500:trusted")).counts, 145950)
+        self.assertEqual(B.parse_link("enclave:500"), B.Link("enclave", 500, 2000, False))
+        self.assertEqual(B.parse_link("external:220:trusted"), B.Link("external", 220, 500, True))
+        self.assertEqual(B.assess(B.parse_link("enclave:250")).rates, B.check_rates(2000, 250))
+        self.assertEqual(B.assess(B.parse_link("external:220")).rates, B.check_rates(220, 500))
+        for bad in ("gateway:500", "enclave", "enclave:0", "enclave:fast", "enclave:500:2000:1:trusted",
+                    "external:220:500:untrusted", "enclave:-5", ""):
+            with self.assertRaises(ValueError, msg=bad):
+                B.parse_link(bad)
+
+    def test_the_sum_the_budget_and_the_exit_status(self):
+        """Bounds add: three links give their sum and the time the weights take at it.  The exit
+        status is 1 when the sum is over the budget or a link is below its floor, 2 for a link
+        it cannot read, 0 otherwise; with no link named it prints the reference rows and no sum."""
+        status, out = self.run_tool("enclave:500:2000", "enclave:250:2000", "external:220:500")
+        self.assertEqual(status, 0)
+        self.assertIn("417.3 kB/s", out)                         # 128.0 + 64.0 + 225.3
+        self.assertIn("the weights take 28 days", out)
+        self.assertNotIn("budget:", out)
+        status, out = self.run_tool("--hold-days", "365", "enclave:250:2000", "enclave:250:2000:trusted")
+        self.assertEqual(status, 1)                              # 89.6 kB/s against 31.7
+        self.assertIn("31.7 kB/s", out)
+        self.assertIn("OVER THE BUDGET", out)
+        status, out = self.run_tool("--hold-days", "365", "enclave:125:220:trusted", "enclave:125:220:trusted")
+        self.assertEqual(status, 0)                              # 25.6 kB/s against 31.7
+        self.assertIn("within the budget", out)
+        status, out = self.run_tool("--weights-gb", "100", "--hold-days", "365", "enclave:125:220:trusted")
+        self.assertEqual(status, 1)                              # a tenth of the weights: a tenth of the budget
+        status, out = self.run_tool("enclave:150:2000")
+        self.assertEqual(status, 1)
+        self.assertIn("BELOW THE FLOOR of 218", out)
+        status, out = self.run_tool()
+        self.assertEqual(status, 0)
+        self.assertNotIn("the sum", out)
+        self.assertEqual(sum(text in out for _, text in self.B.REFERENCE), len(self.B.REFERENCE))
+        import io
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as refused:
+            self.B.main(["gateway:500"])
+        self.assertEqual(refused.exception.code, 2)
 
 
 # ===========================================================================

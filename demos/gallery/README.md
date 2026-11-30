@@ -8,7 +8,7 @@
 
 ### Can an attacker corrupt data across these links?
 
-Both links connect the model-weight enclave of an SL5 data center to something outside it: an external user (edge link) or a host CPU (guard).
+The edge link joins SL5 data centers to one another across the open Internet or other networking infrastructure. The guard sits inside one, between a host CPU and an accelerator that holds model weights.
 
 Two demos replay the project's code side by side: untouched on the left, with an attacker on the wire on the right. Pick an attack and see what gets through.
 
@@ -48,7 +48,7 @@ Training-step verification checks that each step of an LLM training run used the
 
 ## 04 · Edge link
 
-<sub>Enclave ↔ external user · protocol version 9, recorded 2026-11-29</sub>
+<sub>Data center ↔ data center · protocol version 9, recorded 2026-11-29</sub>
 
 Every packet is encrypted, the same size and sent at a fixed rate, so the link can be neither read nor used covertly. Lost or corrupted packets are rebuilt.
 

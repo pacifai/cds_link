@@ -14,12 +14,12 @@
     <p class="cds-tag">Replay demos</p>
     <h1>Cross-Domain Solution – secure links under attack</h1>
     <p class="cds-question">Can an attacker <span class="cds-mark">corrupt data</span> across these links?</p>
-    <p>Both links connect the model-weight enclave of an SL5 data center to something outside it: an external user (edge link) or a host CPU (guard).</p>
+    <p>The edge link joins SL5 data centers to one another across the open Internet or other networking infrastructure. The guard sits inside one, between a host CPU and an accelerator that holds model weights.</p>
     <p>Two demos replay the project's code side by side: untouched on the left, with an attacker on the wire on the right. <span class="cds-mark">Pick an attack and see what gets through.</span></p>
   </section>
   <div class="cds-page cds-demos">
     <section class="cds-demo" data-demo="edge" aria-labelledby="demo-edge-h">
-      <p class="cds-num">01 · Enclave ↔ external user</p>
+      <p class="cds-num">01 · Data center ↔ data center</p>
       <h2 id="demo-edge-h">Edge link</h2>
       <p>Every packet is encrypted, the same size and sent at a fixed rate, so the link can be neither read nor used covertly. Lost or corrupted packets are rebuilt.</p>
       <a class="cds-demo-link" data-demo="edge" href="edge/index.html">Open the edge link demo</a>

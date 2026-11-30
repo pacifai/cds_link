@@ -226,6 +226,26 @@ ROLES = ("enclave", "external")
 MODES = ("classical", "pq")
 EXCHANGES = MODES          # the mode names, for command-line choices
 
+# Classical mode is DEPRECATED, and switched off.  The link crosses the open Internet, where any network on
+# the path can record the traffic, and classical mode does not protect a recording from someone who later
+# has a quantum computer and the PSK (PROTOCOL-edge.md 5.6 and section 8).  Quantum-safe mode ("pq") is the
+# only mode to deploy and the default of every tool here.
+#   False (off): a Peer refuses mode="classical", so no link runs in it.
+#   True  (on):  it is accepted, with a warning.  For the tests only, which go on checking the classical code
+#                until it is taken out: unit_tests.py sets secure_link.CLASSICAL_MODE = True, and the
+#                end-to-end tests (link_tests.py, pipe_tool.py) set it only when classical is named.
+# The C peer has the same switch (edge/include/constants.h section 8).
+CLASSICAL_MODE = False
+DEFAULT_MODE = "pq"        # what the command-line tools run when --mode is not given
+
+
+def classical_mode_off(mode):
+    """The refusal to give when `mode` is the classical one and the switch above is off, or None."""
+    if mode == "classical" and not CLASSICAL_MODE:
+        return ("classical mode is deprecated and switched off: use the quantum-safe mode, 'pq' "
+                "(secure_link.CLASSICAL_MODE; PROTOCOL-edge.md section 8)")
+    return None
+
 
 # =============================================================================
 # Wire format
@@ -557,9 +577,13 @@ class Peer:
         the counter starts from the wall clock and no high-water mark is kept: a testing mode,
         reported on standard error.  insecure_k0_data (testing only) lets data go out before an
         era key exists, under K0, for a peer that has no partner.  warnings=False silences the
-        testing-mode warnings (for the in-process test links of make_link)."""
+        testing-mode warnings (for the in-process test links of make_link).
+        mode: classical mode is deprecated and refused unless CLASSICAL_MODE is switched on, as the
+        tests switch it; every link is to run mode="pq"."""
         if role not in ROLES:
             raise ValueError("role must be 'enclave' or 'external'")
+        if classical_mode_off(mode):
+            raise ValueError(classical_mode_off(mode))
         send_cfg.validate(); recv_cfg.validate()
         self.role, self.psk, self.mode = role, psk, mode
         self.scfg, self.rcfg, self.on_data = send_cfg, recv_cfg, on_data
@@ -613,6 +637,9 @@ class Peer:
                 print(f"[{role}] WARNING: no {what} (testing only)", file=sys.stderr)
         if insecure_k0_data and warnings:
             print(f"[{role}] WARNING: insecure_k0_data: data is sent under K0 (testing only)", file=sys.stderr)
+        if mode == "classical" and warnings:
+            print(f"[{role}] WARNING: classical mode is deprecated: a recording of this traffic can be read by "
+                  f"someone who later has a quantum computer and the PSK (testing only; use mode 'pq')", file=sys.stderr)
         if counter_file is not None:
             self._counter = read_u64_file(counter_file)
             self._reserved_to = self._counter + COUNTER_RESERVE
@@ -1250,7 +1277,8 @@ def generate_keys(directory):
     except Exception:
         kem_keys = None
         print("generate_keys: no ML-KEM library: the key files hold no ML-KEM identity and work in classical "
-              "mode only", file=sys.stderr)
+              "mode only, which is deprecated and switched off; install pqcrypto or kyber-py and make them again",
+              file=sys.stderr)
 
     def write(name, text):
         fd = os.open(os.path.join(directory, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -1275,6 +1303,9 @@ def hostport(s):
 def _selftest():
     """Both peers in this process over loopback."""
     for mode in MODES:
+        if classical_mode_off(mode):
+            print("[classical] skipped: deprecated and switched off (CLASSICAL_MODE)")
+            continue
         if mode == "pq":
             try:
                 kem()
@@ -1559,7 +1590,8 @@ def _cli(argv):
                       help="run as the enclave and initiate the link to the external at host:port")
     role.add_argument("--external", metavar="ENCLAVE_ADDR",
                       help="run as the external and wait for the enclave at host:port")
-    ap.add_argument("--mode", choices=MODES, default="classical", help="key-exchange mode (default: classical)")
+    ap.add_argument("--mode", choices=MODES, default=DEFAULT_MODE,
+                    help="key-exchange mode (default: pq; classical is deprecated and switched off)")
     ap.add_argument("--key-file", help="this end's key file (see --keygen); production keys")
     ap.add_argument("--psk-share-file", help="the PSK's second share, kept apart from the key file")
     ap.add_argument("--keygen", metavar="DIR", help="write enclave.key, external.key and psk-share-b.key into DIR, then exit")
@@ -1577,6 +1609,8 @@ def _cli(argv):
     ap.add_argument("--msg-rate", type=float, default=2.0, help="plaintext lines generated per second (default: 2)")
     ap.add_argument("--seconds", type=float, default=0.0, help="run for this long then stop (default: 0 = until Ctrl-C)")
     a = ap.parse_args(argv)
+    if classical_mode_off(a.mode):
+        ap.error("--mode classical: " + classical_mode_off(a.mode))
     if a.keygen:
         generate_keys(a.keygen)
         print(f"wrote {a.keygen}/enclave.key, external.key, psk-share-b.key", file=sys.stderr)

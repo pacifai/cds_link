@@ -4,7 +4,7 @@ Two web pages that show the project's two secure links under attack.  Each page 
 
 | Demo | Open this file | What you watch |
 |---|---|---|
-| **Edge link** (protocol version 9): the Ethernet link at the edge of the enclave network | [`edge/index.html`](edge/index.html) | blocks of packets filling in as they arrive, under ten attacks |
+| **Edge link** (protocol version 9): the link that joins data centers across the open Internet or other networking infrastructure | [`edge/index.html`](edge/index.html) | blocks of packets filling in as they arrive, under ten attacks |
 | **Guard** (protocol version 10): the pair of devices on the PCIe link between a host and an accelerator | [`guard/index.html`](guard/index.html) | a tape of encrypted cells, one per time slot, under eleven attacks |
 
 Both pages open on the wire: every packet or cell is one grey, as it is from outside, and only what the attacker did stands out.  Point at the traffic, or press **X-ray**, to see inside.
@@ -78,7 +78,7 @@ The edge link sends fixed-size packets at a fixed rate.  It groups them in *bloc
 | | `earlier-run` | A recording of a whole earlier session played back.  Refused as an old session. | held |
 | Watching the wire | `watch` | An idle link beside a busy one.  On the wire they look the same: same packet size, same rate. | held |
 | Stolen keys | `stolen-key` | The pre-shared key is stolen.  The attacker can neither read the traffic nor pose as one end. | held |
-| | `quantum` | A future quantum computer against classical mode (a documented gap), beside quantum-safe mode.  The simulated attacker is simply handed the classical (X25519) secrets, and the page says so. | gap |
+| | `quantum` | A future quantum computer against classical mode (a documented gap), beside quantum-safe mode.  Classical mode is now deprecated and switched off in the programs; the recorder still runs it, in process, to show why.  The simulated attacker is simply handed the classical (X25519) secrets, and the page says so. | gap |
 
 ### Guard
 

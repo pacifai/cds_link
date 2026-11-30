@@ -16,8 +16,14 @@
  *         make DEBUG=1   (adds the statistics on standard error)
  * Run:    ./cdslink --role enclave|external --key-file F --psk-share-file F
  *                   --listen PORT --dest IP:PORT --pps N
- *                   [--mode classical|pq] [--cpu N] [--counter-file F] [--high-water-file F]
+ *                   [--mode pq] [--cpu N] [--counter-file F] [--high-water-file F]
  *                   [--peer-pps N] [--exit-after-eof] < input > output
+ *
+ * --mode is pq, the quantum-safe exchange, and that is the default.  The
+ * classical mode is deprecated and switched off: --mode classical is refused
+ * unless the program was built with CLASSICAL_MODE on (constants.h section 8),
+ * as the tests build it for their classical runs, which run only when asked
+ * (`make CLASSICAL=1 link` in tests/).
  *
  * --peer-pps is the other end's packet rate, which must equal that end's
  * --pps: it sets the era length of the channel this end receives (eras keep
@@ -84,7 +90,7 @@ static void usage(const char *program)
     fprintf(stderr,
             "usage: %s --role enclave|external (--key-file F --psk-share-file F | --secret PHRASE)\n"
             "          --listen PORT --dest IP:PORT --pps N\n"
-            "          [--mode classical|pq] [--cpu N] [--counter-file F] [--high-water-file F] [--exit-after-eof]\n"
+            "          [--mode pq] [--cpu N] [--counter-file F] [--high-water-file F] [--exit-after-eof]\n"
             "          [--peer-pps N] [--insecure-k0-data] < input > output\n",
             program);
 }
@@ -136,7 +142,7 @@ static bool parse_arguments(int argc, char **argv, peer_config_t *config, bool *
 
     memset(config, 0, sizeof *config);
     config->cpu  = -1;
-    config->mode = MODE_CLASSICAL;
+    config->mode = MODE_PQ;                      /* the quantum-safe exchange: the default, and the only mode to deploy */
     *exit_after_eof = take_flag(&argc, argv, "--exit-after-eof");
     config->insecure_k0_data = take_flag(&argc, argv, "--insecure-k0-data");
 
@@ -205,12 +211,18 @@ static bool parse_arguments(int argc, char **argv, peer_config_t *config, bool *
         config->peer_packets_per_second = number;   /* else the preset of the channel the peer sends */
     }
     if (take_option(&argc, argv, "--mode", &text)) {
-        if (strcmp(text, "classical") == 0) {
-            config->mode = MODE_CLASSICAL;
-        } else if (strcmp(text, "pq") == 0) {
+        if (strcmp(text, "pq") == 0) {
             config->mode = MODE_PQ;
+        } else if (strcmp(text, "classical") == 0) {
+            /* Deprecated, and off unless this build switched it on (constants.h section 8). */
+            if (!CLASSICAL_MODE) {
+                fprintf(stderr, "--mode classical is deprecated and switched off in this build: use --mode pq "
+                                "(CLASSICAL_MODE, constants.h section 8)\n");
+                return false;
+            }
+            config->mode = MODE_CLASSICAL;
         } else {
-            fprintf(stderr, "--mode must be classical or pq\n");
+            fputs(CLASSICAL_MODE ? "--mode must be pq, or classical (deprecated)\n" : "--mode must be pq\n", stderr);
             return false;
         }
     }

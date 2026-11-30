@@ -6,7 +6,7 @@
 #
 # Both links
 #   make test        every test suite, in order: the primitives (13 programs), the edge link's unit
-#                    tests (9 programs), the guard's (6 programs), then the edge link's end-to-end
+#                    tests (11 programs), the guard's (6 programs), then the edge link's end-to-end
 #                    tests (two real peers over loopback)
 #   make unit        the same without the end-to-end tests: no network, no real-time priority needed
 #   make asan        the sanitizer builds (AddressSanitizer + UndefinedBehaviorSanitizer): the
@@ -22,20 +22,27 @@
 #                    PYTHON=... selects the interpreter
 #   make clean       remove everything the Makefiles built
 #
-# The edge link (protocol version 9: enclave to outside, over Ethernet)
+# The edge link (protocol version 9: between data centers, over the open Internet or another network)
 #   make link        its end-to-end tests only (need real-time priority; see below)
 #   make tsan        its lock-free mailboxes (stream, ring) under ThreadSanitizer
 #   make interop     the C peer against the Python reference (needs the Python above; see
 #                    edge/tests/interop.sh and the PY variable)
 #   make threats     its threat suite, the counterpart of ref/link_tests.py threats: one scenario per
-#                    adversary capability, both modes, reported PASS, GAP (a documented weakness) or
+#                    adversary capability, reported PASS, GAP (a documented weakness) or
 #                    FAIL (not part of `make test`; needs real-time priority like `make link`;
-#                    THREATS_ARGS="pq --offline" passes options)
+#                    THREATS_ARGS="--offline" passes options)
 #   make scale       the live throughput and latency sweep: two C peers over loopback, the forward
 #                    rate stepped up (a measurement, not part of `make test`;
-#                    SCALE_ARGS="--modes pq --pps-list 1000,2000" passes options)
+#                    SCALE_ARGS="--pps-list 1000,2000" passes options)
 #   make bench-link  processor time per packet on the link's own paths and per era's key exchange:
-#                    Tables 1 and 3 of docs/Overview.pptx for the C (BENCH_ARGS="pq" picks a mode)
+#                    Table 3 of docs/Overview.pptx for the C
+#   make budget      what can leave a data center by its edge links (tools/link_budget.py): each link on
+#                    the wire and as application data, the sum, the time the weights would take, and
+#                    whether each link's rates are ones the protocol holds at.  BUDGET_ARGS names the
+#                    links: BUDGET_ARGS="--hold-days 365 enclave:250:2000 external:220:500"
+#   make CLASSICAL=1 link    the end-to-end tests in classical mode, which is deprecated and switched off:
+#                    they remain, but nothing runs them unless asked.  CLASSICAL=1 does the same for
+#                    interop, threats, scale and bench-link (see edge/tests/README.md)
 #
 # The guard (protocol version 10: host to accelerator, over PCIe)
 #   make guard          its unit tests and the guard pair (both guards in one process; a part of
@@ -160,6 +167,9 @@ bench:
 bench-link:
 	$(MAKE) -C $(LINK_TESTS) bench-link BENCH_ARGS="$(BENCH_ARGS)"
 
+budget:
+	$(PYTHON) tools/link_budget.py $(BUDGET_ARGS)
+
 vectors:
 	$(MAKE) -C $(PRIM) vectors
 	$(MAKE) -C $(PRIM) vectors-v10
@@ -170,4 +180,4 @@ clean:
 	$(MAKE) -C $(GUARD) clean
 
 .PHONY: all help test unit link longtest crosscheck libtest asan tsan interop scale threats guard guard-threats \
-        guard-demo guard-bench rcalc proofs demo-data demo-check demos bench bench-link vectors clean
+        guard-demo guard-bench rcalc proofs demo-data demo-check demos bench bench-link budget vectors clean

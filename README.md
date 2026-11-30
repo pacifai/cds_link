@@ -1,10 +1,10 @@
-# Cross-Domain Solution for an SL5 data center
+# Cross-Domain Links for SL5 data centers
 
-Projects related to the SL5 CDS work at Pacifai: two secure links for an [SL5](https://sl5.org/) data center, and an instrument for measuring the covert channels such links must bound.
+Projects related to the SL5 CDS work at Pacifai: a secure link that joins [SL5](https://sl5.org/) data centers across the open Internet, an instrument for measuring the covert channels such a link must bound, and a guard for the PCIe link between a host and an accelerator.
 
-**The edge link** (protocol version 9) joins a Weights Enclave to the External environment over Ethernet.  It is two one-way data diodes.  Each sends fixed-size packets at a constant rate, authenticated and encrypted under keys that change about once a second, with losses repaired by erasure coding and never by acknowledgements.  The backward channel's rate is the exfiltration bound.
+**The edge link** (protocol version 9) is the cross-domain link.  It joins data centers to one another across the open Internet, and can also join a data center to the Internet itself.  Between data centers the path may also be some other networking infrastructure, such as a private line; the link is the same.  It is two one-way data diodes.  Each sends fixed-size packets at a constant rate, authenticated and encrypted under keys that change about once a second, with losses repaired by erasure coding and never by acknowledgements.  The key exchange is quantum-safe (X25519 with ML-KEM-768); the older classical mode is deprecated and switched off.  A channel that leaves a data center is held to a low rate, and that rate is the bound on what can be exfiltrated through it; a channel that enters one is under no such bound and can be much faster.  Both rates are the operator's to set.  Where only one end holds weights, its channel is the low one and the other runs at about 1 Mbit/s or more; where both do, one direction runs at about 1 Mbit/s, the lowest that channel goes, and the other at that or lower.  A data center's limit is a budget for the sum of its links, and a link counts for what it puts on the wire, 128 kB a second at the limited channel's preset; the 51 kB a second of application data in that is what it counts for only where its sender is trusted hardware ([`tools/link_budget.py`](tools/link_budget.py) adds a data center's links up).  Nothing enforces a limit for now: the operator is assumed to run every link at the right rates.
 
-**The guard** (protocol version 10) sits in the PCIe link between a host and an accelerator, as a pair of devices: one at the host's root port, one at the accelerator.  Between them every byte travels in sealed cells of one size, one per cell time, under the same once-a-second key schedule.  At the accelerator's side a governor sorts what leaves into sealed output, which the host cannot read, and readable output, which is metered.  What is here is the protocol, a bit-exact C model of the datapath, the control plane as firmware, and `softguard`, which runs the two as a program; there is no hardware design yet.
+**The guard** (protocol version 10) sits in the PCIe link between a host and an accelerator, as a pair of devices: one at the host's root port, one at the accelerator.  Between them every byte travels in sealed cells of one size, one per cell time, under the same once-a-second key schedule.  At the accelerator's side a governor sorts what leaves into sealed output, which the host cannot read, and readable output, which is metered.  What is here is the protocol, a bit-exact C model of the datapath, the control plane as firmware, and `softguard`, which runs the two as a program; there is no hardware design yet.  The guard works inside one data center, not between them, and is left as it stands for now.
 
 The two links share their key schedule, their primitives and their conventions, and share no key.
 
@@ -34,8 +34,9 @@ cds_link/
 ├── ref/                      the Python references the C is checked against byte for byte
 ├── formal/                   Lean 4 proofs of both protocols' properties
 ├── demos/                    replay demos of both links: recorded runs, an untouched wire beside an attacked one
-├── tools/                    rcalc.py (the guard's budgets), guard_keygen (key files), tlp.py (TLP streams),
-│                             demo_check.py and demo_bundle.py (the demos' validator and packager)
+├── tools/                    link_budget.py (what can leave a data center by its edge links), rcalc.py (the guard's
+│                             budgets), guard_keygen (key files), tlp.py (TLP streams), demo_check.py and
+│                             demo_bundle.py (the demos' validator and packager)
 ├── timing_channel/           a testbed that measures how much a network covert channel can carry
 ├── docs/                     the slides, and the build and test guide
 ├── cds_link.xcworkspace      the Xcode workspace

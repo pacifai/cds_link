@@ -8,14 +8,18 @@
 #   make tsan         the lock-free rings (stream, ring) under ThreadSanitizer
 #   make scale        the live throughput and latency sweep: two peers (a DEBUG build, cdslink_dbg)
 #                     over loopback, the forward rate stepped up; a measurement, not part of `make test`.
-#                     SCALE_ARGS passes options, e.g. SCALE_ARGS="--modes pq --pps-list 2000,4000 --seconds 10"
+#                     SCALE_ARGS passes options, e.g. SCALE_ARGS="--pps-list 2000,4000 --seconds 10"
 #   make threats      the threat suite, the counterpart of ref/link_tests.py threats: one scenario
-#                     per adversary capability, both modes; 22 run both ends in this process from the
+#                     per adversary capability; 22 run both ends in this process from the
 #                     program's sources, 2 run two real peers (cdslink_dbg) over loopback.  Not part of
-#                     `make test`.  THREATS_ARGS passes options, e.g. THREATS_ARGS="pq --offline"
+#                     `make test`.  THREATS_ARGS passes options, e.g. THREATS_ARGS="--offline"
 #   make bench-link   processor time per packet (send, receive, receive with 10 % loss) and per era's key
-#                     exchange, both ends in this process: Tables 1 and 3 of Overview.pptx for the C, the
-#                     counterpart of ref/link_tests.py bench.  BENCH_ARGS="pq" picks a mode
+#                     exchange, both ends in this process: Table 3 of Overview.pptx for the C (Table 1
+#                     with CLASSICAL=1), the counterpart of ref/link_tests.py bench
+#   make CLASSICAL=1 link     the same end-to-end tests in classical mode, which is deprecated and switched
+#                     off: they remain, but nothing runs them unless asked.  It works the same way with
+#                     interop, threats, scale and bench-link.  The programs these runs need are built with
+#                     the switch on and named apart (cdslink_classical, cdslink_classical_dbg)
 #   make demo-data    record the scenarios of the edge link replay demo (demo_record.c, both ends in this
 #                     process through link_sim.h) into ../../demos/edge/data; DEMO_SOURCE and DEMO_DATE
 #                     name the source revision and the date written into the traces
@@ -32,6 +36,7 @@
 #   exchange  the classical and quantum-safe exchanges, vs Python vectors    (src/exchange.c)
 #   era       the engine: era schedule, carousel, key objects -> era keys    (src/era.c)
 #   persist   the counter files                                              (src/persist.c)
+#   modes     the mode the program runs in, and the switch for classical mode (main.c)
 #
 # The link tests run the real program, whose transmit thread needs real-time
 # priority and locked memory.  On macOS an ordinary user usually has both.  On Linux, run
@@ -50,8 +55,27 @@ ifeq ($(DEBUG),1)
 CFLAGS += -DDEBUG
 endif
 
+# Classical mode is deprecated and switched off in the program (../include/constants.h section 8,
+# CLASSICAL_MODE).  Everything here is built as the program is shipped, with the switch off, and the
+# end-to-end tests run in quantum-safe mode.  The classical runs of those tests remain, but only
+# CLASSICAL=1 runs them.  A classical run needs a program that accepts --mode classical, so it uses
+# its own builds with the switch on (cdslink_classical, cdslink_classical_dbg): a program built one
+# way is never run the other.  The unit tests need no switch: they call the classical code directly.
+CLASSICAL_ON = -DCLASSICAL_MODE=1
+ifeq ($(CLASSICAL),1)
+PEER          = cdslink_classical
+PEER_DBG      = cdslink_classical_dbg
+MODE_ARG      = classical
+SCALE_MODES   = --modes classical
+else
+PEER          = cdslink
+PEER_DBG      = cdslink_dbg
+MODE_ARG      =
+SCALE_MODES   =
+endif
+
 # The modules each test program links, besides libcrypto.a.
-UNIT_TESTS    = stream ring wire block session keyframe exchange era persist
+UNIT_TESTS    = stream ring wire block session keyframe exchange era persist modes
 MODS_stream   = stream
 MODS_ring     =
 MODS_wire     = wire
@@ -61,6 +85,9 @@ MODS_keyframe = keyframe
 MODS_exchange = exchange
 MODS_era      = era exchange schedule channel keyframe session
 MODS_persist  = persist
+# test_modes.c #includes main.c itself (to reach its command-line parser), so it links the rest of the program.
+MODS_modes    = peer sender receiver era channel keyframe persist stream wire block exchange session schedule \
+                platform/common platform/sender_linux platform/sender_mac
 # (the platform files let it check for real-time priority, as the peer will, before the tests that need it)
 MODS_link     = wire session exchange schedule channel block stream keyframe era persist \
                 platform/common platform/sender_linux platform/sender_mac
@@ -69,7 +96,7 @@ MODS_scale    =
 MODS_threats  = era exchange schedule channel keyframe session block stream wire persist \
                 platform/common platform/sender_linux platform/sender_mac
 
-UNIT_BINS = $(UNIT_TESTS:%=test_%)
+UNIT_BINS = $(UNIT_TESTS:%=test_%) test_modes_on
 ASAN_BINS = $(UNIT_TESTS:%=test_%_asan)
 TSAN_BINS = test_stream_tsan test_ring_tsan
 HEADERS   = $(PRIM)/tests/check.h link_sim.h $(PRIM)/tests/test_main.h $(wildcard $(SRC)/include/*.h) \
@@ -94,22 +121,22 @@ unit: $(UNIT_BINS)
 $(UNIT_TESTS): %: test_%
 	./test_$*
 
-link: test_link cdslink
-	./test_link ./cdslink
+link: test_link $(PEER)
+	./test_link ./$(PEER) $(MODE_ARG)
 
-interop: cdslink
-	./interop.sh ./cdslink
+interop: $(PEER)
+	./interop.sh ./$(PEER) $(MODE_ARG)
 
-scale: test_scale cdslink_dbg
-	./test_scale ./cdslink_dbg $(SCALE_ARGS)
+scale: test_scale $(PEER_DBG)
+	./test_scale ./$(PEER_DBG) $(SCALE_MODES) $(SCALE_ARGS)
 
-threats: test_threats cdslink_dbg
-	./test_threats ./cdslink_dbg $(THREATS_ARGS)
+threats: test_threats $(PEER_DBG)
+	./test_threats ./$(PEER_DBG) $(MODE_ARG) $(THREATS_ARGS)
 
 test_threats: $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiver.c
 
 bench-link: bench_link
-	./bench_link $(BENCH_ARGS)
+	./bench_link $(MODE_ARG) $(BENCH_ARGS)
 
 # bench_link.c, like test_threats.c, builds both ends from the program's sources (link_sim.h).
 bench_link: bench_link.c $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiver.c \
@@ -147,6 +174,12 @@ test_%_asan: test_%.c $$(call modpath,$$(MODS_$$*)) $(HEADERS) $(LIBCRYPTO)
 test_%_tsan: test_%.c $$(call modpath,$$(MODS_$$*)) $(HEADERS) $(LIBCRYPTO)
 	$(CC) $(CFLAGS) $(TSAN_CFLAGS) $(LDFLAGS) $< $(call modpath,$(MODS_$*)) $(LIBCRYPTO) -o $@
 
+# test_modes is built as the program is shipped, so constants.h's own setting is what it tests.
+# test_modes_on is the same test with the switch on, which is how the programs for CLASSICAL=1 are built.
+test_modes test_modes_asan test_modes_on: $(SRC)/main.c
+test_modes_on: test_modes.c $(call modpath,$(MODS_modes)) $(HEADERS) $(LIBCRYPTO)
+	$(CC) $(CFLAGS) $(CLASSICAL_ON) -DEXPECT_CLASSICAL_MODE=1 $(LDFLAGS) $< $(call modpath,$(MODS_modes)) $(LIBCRYPTO) -o $@ -lm
+
 # The program under test (one end of the link), built here from its sources.
 LINK_SOURCES = $(SRC)/main.c $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiver.c $(SRC)/src/era.c \
                $(SRC)/src/channel.c $(SRC)/src/keyframe.c $(SRC)/src/persist.c $(SRC)/src/stream.c \
@@ -160,7 +193,15 @@ cdslink: $(LINK_SOURCES) $(HEADERS) $(LIBCRYPTO)
 cdslink_dbg: $(LINK_SOURCES) $(HEADERS) $(LIBCRYPTO)
 	$(CC) $(CFLAGS) -DDEBUG $(LDFLAGS) $(LINK_SOURCES) $(LIBCRYPTO) -o $@
 
+# The two programs again with classical mode switched on, for the runs CLASSICAL=1 asks for.
+cdslink_classical: $(LINK_SOURCES) $(HEADERS) $(LIBCRYPTO)
+	$(CC) $(CFLAGS) $(CLASSICAL_ON) $(LDFLAGS) $(LINK_SOURCES) $(LIBCRYPTO) -o $@
+
+cdslink_classical_dbg: $(LINK_SOURCES) $(HEADERS) $(LIBCRYPTO)
+	$(CC) $(CFLAGS) $(CLASSICAL_ON) -DDEBUG $(LDFLAGS) $(LINK_SOURCES) $(LIBCRYPTO) -o $@
+
 clean:
-	rm -rf $(UNIT_BINS) $(ASAN_BINS) $(TSAN_BINS) test_link test_scale test_threats bench_link demo_record cdslink cdslink_dbg *.dSYM
+	rm -rf $(UNIT_BINS) $(ASAN_BINS) $(TSAN_BINS) test_link test_scale test_threats bench_link demo_record \
+	       cdslink cdslink_dbg cdslink_classical cdslink_classical_dbg *.dSYM
 
 .PHONY: all test unit link interop scale threats bench-link demo-data asan tsan clean force $(UNIT_TESTS)

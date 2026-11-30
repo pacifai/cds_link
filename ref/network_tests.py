@@ -1291,7 +1291,8 @@ def main(argv=None):
     g = ap.add_argument_group("every test")
     g.add_argument("--duration", type=float, required=True, metavar="SECONDS", help="how long to measure (scale: in total, shared equally between the steps)")
     g.add_argument("--seed", type=int, required=True, help="fixes record contents and sizes and every random decision of the attacks")
-    g.add_argument("--mode", choices=list(L.EXCHANGES), default="classical", help="key exchange (default: classical)")
+    g.add_argument("--mode", choices=list(L.EXCHANGES), default=L.DEFAULT_MODE,
+                   help="key exchange (default: pq; classical is deprecated and switched off)")
     g.add_argument("--secret", help="passphrase both ends derive their keys from (default: the built-in demo passphrase)")
     g.add_argument("--record-size", default="1000", metavar="BYTES|LO-HI", help="size of each record, or a range to draw sizes from (default: 1000)")
     g.add_argument("--echo", choices=["full", "receipt"], help="full: the end that returns the records sends back each record's data (default for echo and attack). "
@@ -1341,6 +1342,8 @@ def main(argv=None):
     t.add_argument("--fault-every", type=int, default=50, metavar="N", help="apply --fault to every Nth returned record (default: 50)")
     ap.add_argument("--child", action="store_true", help=argparse.SUPPRESS)     # the second process that --role local starts
     a = ap.parse_args(argv)
+    if L.classical_mode_off(a.mode):
+        ap.error("--mode classical: " + L.classical_mode_off(a.mode))
 
     P = Params(a)
     errs = P.check()
@@ -1356,7 +1359,7 @@ def main(argv=None):
         if P.mode == "pq" and "kyber" in msg:
             msg = ("--mode pq needs the kyber-py package on BOTH hosts (pip install kyber-py): both ends derive their "
                    "quantum-safe identity keys from the passphrase (the --secret, or the built-in demo passphrase), and "
-                   "only kyber-py can do that reproducibly.  Or run with --mode classical.")
+                   "only kyber-py can do that reproducibly.")
         print(f"ERROR: {msg}", flush=True)
         return 2
     except ValueError as e:

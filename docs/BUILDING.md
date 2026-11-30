@@ -1,6 +1,6 @@
 # Building and testing
 
-The C in this repository implements two links for an [SL5](https://sl5.org/) data center: the edge link between a Weights Enclave and the External environment ([`edge/`](../edge), from the Python in [`ref/`](../ref)), and the guard between a host and an accelerator ([`guard/`](../guard)).  Both are written with hardware in mind, and keep to these guidelines where feasible:
+The C in this repository implements two links for [SL5](https://sl5.org/) data centers: the edge link, which joins data centers to one another across the open Internet or other networking infrastructure, or a data center to the Internet ([`edge/`](../edge), from the Python in [`ref/`](../ref)), and the guard between a host and an accelerator inside one ([`guard/`](../guard); left as it stands for now).  Both are written with hardware in mind, and keep to these guidelines where feasible:
 - Avoid dynamic memory allocation / deallocation at runtime.  Similarly avoid recursion, function pointers, and system calls.
 - Prefer fixed-sized loops.
 - Prefer fixed-point arithmetic.
@@ -34,11 +34,11 @@ cds_link/
 │   ├── CdsLink/             one file per group of properties; Guard/ holds the guard's
 │   └── scripts/             the axioms check and the K0 key-row demonstration
 ├── demos/                   the two replay demos: the kit, the pages and the recorded traces
-├── tools/                   rcalc.py, guard_keygen.c, tlp.py, demo_check.py, demo_bundle.py
+├── tools/                   link_budget.py, rcalc.py, guard_keygen.c, tlp.py, demo_check.py, demo_bundle.py
 └── secure_cds_C.xcodeproj   the Xcode project: the folders above, and schemes that run `make`
 ```
 
-- [SPEC/PROTOCOL-edge.md](../SPEC/PROTOCOL-edge.md): a persisted packet counter that orders everything, one independent key exchange per direction, key frames in fixed rows of every block, eras that keep their length in seconds at any rate, and the C peer's separation of transmit, receive and key work.
+- [SPEC/PROTOCOL-edge.md](../SPEC/PROTOCOL-edge.md): where the link runs and which of its channels is limited, how the limits of a data center's links add up to its budget, a persisted packet counter that orders everything, one independent key exchange per direction, key frames in fixed rows of every block, eras that keep their length in seconds at any rate, and the C peer's separation of transmit, receive and key work.
 - [SPEC/PROTOCOL-guard.md](../SPEC/PROTOCOL-guard.md): sealed cells of one size at one per cell time, runs keyed from two fresh nonces, the same per-direction exchange, the hand-over of keys by an epoch bit, the datapath's own key limit, and the accelerator guard's policy.
 - [core/primitives](../core/primitives): the low-level algorithms (hashing, the two AEADs, X25519, ML-KEM-768 and -1024, Reed-Solomon, the key derivations), each read against its specification and tested against the Python references, independent vectors and the vendored libraries.
 - [core](../core): what the two links' key management has in common.
@@ -56,7 +56,7 @@ Every target is available from the repository's top directory; `make help` lists
 | Target | What it does |
 |---|---|
 | `make` | builds `core/primitives/libcrypto.a`, `edge/cdslink`, `guard/softguard/softguard` and `tools/guard_keygen` |
-| `make test` | every suite: the 13 [primitives](../core/primitives) test programs, the 9 [edge](../edge/tests) unit-test programs, the 6 [guard](../guard) test programs, then the edge link's end-to-end tests (two real peers over loopback: an adversarial relay, the move of the data rows onto era keys, restarts of either end, replay of an earlier run, the persisted counters) |
+| `make test` | every suite: the 13 [primitives](../core/primitives) test programs, the 11 [edge](../edge/tests) unit-test programs, the 6 [guard](../guard) test programs, then the edge link's end-to-end tests (two real peers over loopback: an adversarial relay, the move of the data rows onto era keys, restarts of either end, replay of an earlier run, the persisted counters) |
 | `make unit` | the same without the end-to-end tests: no network, no real-time priority needed |
 | `make longtest` | the primitives tests over far more inputs (about a minute) |
 | `make crosscheck`, `make libtest` | the in-house primitives against the vendored third-party libraries, and the whole primitives suite run against those libraries |
@@ -69,12 +69,14 @@ The edge link:
 
 | Target | What it does |
 |---|---|
-| `make link` | the end-to-end tests only (the transmit thread needs real-time priority and locked memory: fine for an ordinary user on macOS, usually root on Linux) |
+| `make link` | the end-to-end tests only, in quantum-safe mode (the transmit thread needs real-time priority and locked memory: fine for an ordinary user on macOS, usually root on Linux) |
 | `make tsan` | the lock-free mailboxes (stream, ring) under ThreadSanitizer |
-| `make interop` | the C peer against the Python reference, in both directions, in both modes |
+| `make interop` | the C peer against the Python reference, in both directions, on both channels |
 | `make scale` | the live throughput and latency sweep of two C peers over loopback, the C counterpart of `link_tests.py sweep` (a measurement, about two minutes; see [edge/tests/README.md](../edge/tests/README.md)) |
-| `make threats` | the threat suite, the C counterpart of `link_tests.py threats`: 24 scenarios per mode, one per adversary capability, reported PASS, GAP (a documented weakness) or FAIL; 22 drive both ends of the link in one process from the program's own sources, 2 run real peers over loopback (about 30 seconds; real-time priority as for `make link`) |
-| `make bench-link` | processor time per packet on the link's own paths (send; receive with no loss and with 10 % loss) and per era's key exchange, both ends in one process: Tables 1 and 3 of `Overview.pptx` for the C, the counterpart of `link_tests.py bench` (a few seconds, no privileges) |
+| `make threats` | the threat suite, the C counterpart of `link_tests.py threats`: 24 scenarios, one per adversary capability, reported PASS, GAP (a documented weakness) or FAIL; 22 drive both ends of the link in one process from the program's own sources, 2 run real peers over loopback (about 15 seconds; real-time priority as for `make link`) |
+| `make bench-link` | processor time per packet on the link's own paths (send; receive with no loss and with 10 % loss) and per era's key exchange, both ends in one process: Table 3 of `Overview.pptx` for the C, the counterpart of `link_tests.py bench` (a few seconds, no privileges) |
+| `make budget` | what can leave a data center by its edge links ([`tools/link_budget.py`](../tools/link_budget.py)): each link on the wire and as application data, what it counts for, the sum, the time the weights would take, and whether each link's pair of rates is one the protocol holds at.  `BUDGET_ARGS` names the links, as in `BUDGET_ARGS="--hold-days 365 enclave:250:2000 external:220:500"`; with none it prints the presets and the floors.  Arithmetic only: nothing is measured or enforced |
+| the mode | both programs run the quantum-safe exchange, and so does every target above.  Classical mode is deprecated and switched off (`CLASSICAL_MODE` in [`edge/include/constants.h`](../edge/include/constants.h) section 8 and in [`ref/secure_link.py`](../ref/secure_link.py)).  The unit tests still check its code.  Its end-to-end tests remain, but only `CLASSICAL=1` runs them: `make CLASSICAL=1 link`, and likewise `interop`, `threats`, `scale` and `bench-link`, each with programs built with the switch on ([`edge/tests/README.md`](../edge/tests/README.md)) |
 | `python3 ref/secure_link.py --keygen DIR` | writes a set of production key files: one per end, plus the PSK's second share to keep apart from them (both programs take `--key-file` and `--psk-share-file`; `--secret` is for tests) |
 
 The guard:

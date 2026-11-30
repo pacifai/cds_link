@@ -2,6 +2,8 @@
 
 This folder is one end of the link as one program, `cdslink`.  Each end sends one channel and receives the other: the **external** sends the forward channel and receives the backward one, the **enclave** the reverse.  It implements the protocol in [`../SPEC/PROTOCOL-edge.md`](../SPEC/PROTOCOL-edge.md), shared byte for byte with the Python reference in [`../ref`](../ref).
 
+The link is made to cross the open Internet; between data centers the path may also be some other networking infrastructure, and the link is the same there.  The enclave is inside a data center that holds model weights, and the backward channel, which leaves that data center, is held to a low rate that bounds what can leak out through the link.  The external is a gateway facing the Internet, or another data center; the forward channel enters the enclave's data center and can be much faster, or, when the external holds weights too, is turned down to its floor of about 1 Mbit/s (PROTOCOL-edge.md, "Where the link runs").
+
 ```
 stdin ─▶ feeder ─▶ stream ─▶ transmit thread ─▶ UDP      (the channel this role sends)
                              block build, key rows, seal, one packet per tick
@@ -66,7 +68,7 @@ edge/
 | [`src/channel.c`](src/channel.c) | role to channel, key rows per channel and mode |
 | [`include/ring.h`](include/ring.h) | the mailboxes: the SPSC ring and the triple-buffered snapshot box (a seqlock over atomic words) |
 | [`src/platform/`](src/platform), [`include/platform.h`](include/platform.h) | what differs between Linux and macOS (clock, sleep, real-time priority, locked memory, core pinning, don't-fragment), plus the shared entropy call |
-| [`include/constants.h`](include/constants.h) | every number the link depends on, with its range and reason |
+| [`include/constants.h`](include/constants.h) | every number the link depends on, with its range and reason; the switch that keeps the deprecated classical mode off (section 8) |
 | [`include/util.h`](include/util.h) | command-line parsing shared by [`main.c`](main.c) and the tests |
 
 ## Building and running
@@ -82,21 +84,21 @@ make clean
 
 ```sh
 ./cdslink --role enclave|external --key-file F --psk-share-file F --listen PORT --dest IP:PORT --pps N
-          [--mode classical|pq] [--cpu N] [--counter-file F] [--high-water-file F]
+          [--mode pq] [--cpu N] [--counter-file F] [--high-water-file F]
           [--exit-after-eof] < input > output
 ```
 
 | Option | Meaning |
 |---|---|
-| `--role enclave\|external` | which end this is; fixes which channel is sent and which received |
+| `--role enclave\|external` | which end this is; fixes which channel is sent and which received.  The enclave sends the limited one |
 | `--key-file F` | this end's key file: its identity secret, the peer's public key, the PSK's first share |
 | `--psk-share-file F` | the PSK's second share, kept apart from the key file |
 | `--secret PHRASE` | testing only, in place of the two files: every key from one passphrase |
 | `--insecure-k0-data` | testing only: send data under `K0`, for a peer with no partner (the single-peer timing tests) |
 | `--listen PORT` | the UDP port to receive on |
 | `--dest IP:PORT` | where the other end receives |
-| `--pps N` | packets per second on the channel this end sends (presets: 2,000 forward, 500 backward).  Eras keep the preset's length in seconds at any rate, so the other end must be given the same number as `--peer-pps` |
-| `--mode classical\|pq` | the exchange: X25519, or X25519 + ML-KEM-768.  Default `classical`; both ends must agree |
+| `--pps N` | packets per second on the channel this end sends (presets: 2,000 forward, 500 backward).  On a channel that leaves a data center this is the exfiltration bound, set by the leak that is acceptable; on one that enters, by what the hosts sustain.  The lowest are 220 forward and 250 backward (see "Across the Internet").  Eras are sized from the rate (the preset's length in seconds, longer at low rates), so the other end must be given the same number as `--peer-pps` |
+| `--mode pq` | the exchange: X25519 with ML-KEM-768, the quantum-safe mode.  It is the default, so the option can be left out.  `classical` (X25519 alone) is deprecated and switched off: the program refuses it unless it was built with `CLASSICAL_MODE` on ([`include/constants.h`](include/constants.h) section 8), as the tests build it |
 | `--cpu N` | the core for the transmit thread (Linux; chosen automatically if absent) |
 | `--counter-file F` | persists this end's packet counter across restarts |
 | `--high-water-file F` | persists the highest counter accepted from the peer |
@@ -104,6 +106,35 @@ make clean
 | `--exit-after-eof` | exit once standard input has ended and everything fed has been sent |
 
 Standard input goes out on the channel this role sends; what is recovered from the channel it receives comes out on standard output.  Ctrl-C or `kill` ends the run cleanly.  On Linux the transmit thread's real-time priority and locked memory usually need root, `CAP_SYS_NICE` and `CAP_IPC_LOCK`, or matching `ulimit`s; on macOS an ordinary user can have both.
+
+### Across the Internet
+
+The path between two data centers may be the open Internet or some other networking infrastructure, such as a private line.  What follows is written for the Internet, the harder case, and holds for either.
+
+- **Addresses.**  Each end sends UDP over IPv4 to the fixed `--dest` and receives on `--listen`, so each needs an address and a port the other can reach.  There is no IPv6, no name lookup and nothing to cross a NAT.
+- **Packet size.**  Packets leave with don't-fragment set.  The largest is 1,024 bytes, 1,052 with the IP and UDP headers, which ordinary paths carry whole; a path that cannot drops them, and the far end raises the stall alarm.
+- **Mode.**  The program runs the quantum-safe exchange, with or without `--mode pq`.  Any network on the path can record the traffic, and classical mode does not protect a recording from someone who later has a quantum computer and the PSK (PROTOCOL-edge.md 5.6), so classical mode is deprecated and switched off: `--mode classical` is refused.
+- **Rates.**  Both are yours to set: `--pps` for the channel this end sends and `--peer-pps` for the one it receives.  Each end must be given the other's number; a receiver told another opens no data and raises the stall alarm.  Two rules say where to set them (PROTOCOL-edge.md, "Where the link runs"):
+  - **One end holds weights.**  It is the enclave, and the backward channel it sends is the limit: the preset of 500 packets a second, or lower, down to 250 (down to 125 if the forward channel is at its floor).  The forward channel runs at 220 packets a second or more, which is 1.2 Mbit/s of goodput, and can be raised well above its preset of 2,000; how far is not settled.  A ceiling that a host's operating system imposes is that host's matter and set aside for now: macOS gives the transmit thread no real-time priority above 2,000 packets a second, and Linux has no such limit.
+  - **Both ends hold weights.**  The forward channel runs at its floor of 220, since it leaves a data center too, and the backward channel at 1,220 (1 Mbit/s) or lower, down to 125.
+
+  ```sh
+  # both ends hold weights: forward at its floor, backward at its preset
+  ./cdslink --role external --pps 220 --peer-pps 500 ...
+  ./cdslink --role enclave  --pps 500 --peer-pps 220 ...
+  ```
+
+  The floors keep the two ends' eras within a factor of two of each other, and both rates can go lower if they go down together: forward 90 with backward 125, for one.  Below 400 forward or 250 backward packets a second the rates are measured, not proved, and an outage of the reverse channel can cost an era of data (PROTOCOL-edge.md 3.1, "Setting the rates").
+- **A data center's budget.**  The limit belongs to the data center, not to a link: bounds add over its links.  Each link counts for what its leaving channel puts on the wire, 128 kB a second at the backward preset, or for its application data, 51 kB a second, where its sender is trusted hardware (PROTOCOL-edge.md, "A data center's budget").  [`../tools/link_budget.py`](../tools/link_budget.py) adds a data center's links up, sets the sum against a budget, and checks each link's pair of rates:
+
+  ```sh
+  # a data center that is the enclave on two links and the external on one; its 1 TB must take a year to leave
+  python3 ../tools/link_budget.py --hold-days 365 enclave:250:2000 enclave:250:2000 external:220:500
+  ```
+
+  A link is written as the options its end here is started with, `ROLE:PPS:PEER_PPS`, with `:trusted` added where the sender is trusted hardware.  With no link named it prints the presets and the floors.  `make budget BUDGET_ARGS="..."` at the repository root runs the same.
+- **Floods.**  The receiver takes datagrams from any source address and cheaply rejects what does not authenticate.  Shedding a flood is left to a filter in front of it.
+- **Nothing enforces the limits, for now.**  `--pps` is a number this program is given, and the calculator above only adds such numbers up.  You are assumed to run every link at the right ones (PROTOCOL-edge.md section 8).  Nothing stops a host that is compromised, or set up wrongly, from sending faster or by another route.  The boundary controls of PROTOCOL-edge.md 5.6 are the design for that; they are set aside, and not in this repository.
 
 ### Counter files
 

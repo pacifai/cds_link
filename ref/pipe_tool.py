@@ -5,7 +5,7 @@ the C implementation against this Python reference.
 
     python3 pipe_tool.py --role enclave|external --listen PORT --dest HOST:PORT
                          (--secret PHRASE | --key-file F --psk-share-file F)
-                         [--idle SECONDS] [--mode classical|pq]
+                         [--idle SECONDS] [--mode pq|classical]
 
 Bytes read on stdin are fed into the link; bytes delivered by the link are
 written to stdout, exactly as received, with no framing added.  Both roles
@@ -16,6 +16,12 @@ of a C `cdslink` peer running with the *other* role.
 Keys come from key files (secure_link.py --keygen) or, for testing, from a
 passphrase the same way secure_link.py's --secret derives them; the C side
 must use the same files or the same phrase.
+
+--mode is pq unless given.  Classical mode is deprecated and switched off in
+secure_link (CLASSICAL_MODE).  This tool is a test harness, and the interop
+test can still check the classical code against the C when asked
+(`make CLASSICAL=1 interop`), so --mode classical switches it on here, as that
+target builds the C peer it runs against with the switch on.
 
 The process ends when stdin has hit end-of-file, everything fed has been
 sent, and two block times have passed; or, if --idle is given, when no
@@ -38,11 +44,13 @@ def main(argv):
     keys.add_argument("--secret", help="testing only: shared passphrase")
     keys.add_argument("--key-file", help="this end's key file")
     ap.add_argument("--psk-share-file", help="the PSK's second share (with --key-file)")
-    ap.add_argument("--mode", choices=L.EXCHANGES, default="classical")
+    ap.add_argument("--mode", choices=L.EXCHANGES, default=L.DEFAULT_MODE)
     ap.add_argument("--idle", type=float, default=0.0, metavar="SECONDS",
                     help="exit after this long without a received packet (0 = never)")
     ap.add_argument("--bind", default="127.0.0.1", help="local interface (default 127.0.0.1)")
     a = ap.parse_args(argv)
+    if a.mode == "classical":
+        L.CLASSICAL_MODE = True      # deprecated and off in secure_link; on here for the interop test (see above)
 
     if a.key_file is not None:
         if a.psk_share_file is None:

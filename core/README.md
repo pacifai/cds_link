@@ -14,7 +14,7 @@ core/
 
 | Module | Edge link | Guard |
 |---|---|---|
-| `exchange` | modes `classical` (X25519) and `pq` (X25519 + ML-KEM-768), "udp-link/v9" labels | mode `pq1024` (X25519 + ML-KEM-1024), "cds-link/v10" labels |
+| `exchange` | modes `classical` (X25519; deprecated, and switched off in the edge link's programs) and `pq` (X25519 + ML-KEM-768), "udp-link/v9" labels | mode `pq1024` (X25519 + ML-KEM-1024), "cds-link/v10" labels |
 | `session` | roles `enclave` and `external`; one run's root and `K0` | roles `host` and `accelerator`; its roots are per direction and derived by its control plane |
 | `schedule` | driven by [edge/src/era.c](../edge/src/era.c), which adds the carousel of key rows | driven by [guard/fw/fw.c](../guard/fw/fw.c), which sends each object in one control cell |
 

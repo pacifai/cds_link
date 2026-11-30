@@ -1,7 +1,8 @@
 /*
  * test_threats.c -- the threat suite: the C counterpart of
  * `ref/link_tests.py threats`, one scenario per adversary
- * capability, run against both modes.
+ * capability.  It runs against quantum-safe mode; classical mode, which is
+ * deprecated and switched off, is run only when it is named.
  *
  *   PASS  the protocol held
  *   GAP   a documented, expected weakness (printed so it stays visible)
@@ -30,8 +31,10 @@
  *   - it has no delay alarm; a delayed stream is checked for intact delivery
  *     only ("Delaying the stream").
  *
- * Usage:  test_threats PATH_TO_CDSLINK_DBG [--offline] [classical|pq ...]
- *         (`make threats` in this directory)
+ * Usage:  test_threats PATH_TO_CDSLINK_DBG [--offline] [pq|classical ...]
+ *         (`make threats` in this directory; `make CLASSICAL=1 threats` for
+ *         classical mode, whose two live scenarios need a program built with
+ *         the switch on, constants.h section 8)
  * The live scenarios need real-time priority and locked memory, as `make link`
  * does.  THREATS_VERBOSE=1 shows the receivers' alarms and the peers' reports.
  */
@@ -2005,7 +2008,7 @@ static void (*const offline[])(link_mode_t) = {
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s PATH_TO_CDSLINK_DBG [--offline] [classical|pq ...]\n", argv[0]);
+        fprintf(stderr, "usage: %s PATH_TO_CDSLINK_DBG [--offline] [pq|classical ...]\n", argv[0]);
         return 2;
     }
     cdslink_path = argv[1];
@@ -2014,20 +2017,23 @@ int main(int argc, char **argv)
     link_mode_t modes[2];
     int         n_modes = 0;
     for (int i = 2; i < argc; i++) {
+        bool classical = strcmp(argv[i], "classical") == 0;
         if (strcmp(argv[i], "--offline") == 0) {
             live = false;
-        } else if (strcmp(argv[i], "classical") == 0 && n_modes < 2) {
-            modes[n_modes++] = MODE_CLASSICAL;
-        } else if (strcmp(argv[i], "pq") == 0 && n_modes < 2) {
-            modes[n_modes++] = MODE_PQ;
+        } else if (classical || strcmp(argv[i], "pq") == 0) {
+            link_mode_t mode = classical ? MODE_CLASSICAL : MODE_PQ;
+            if (n_modes == 0 || modes[0] != mode) {            /* a mode named twice runs once */
+                if (n_modes < 2) {
+                    modes[n_modes++] = mode;
+                }
+            }
         } else {
-            fprintf(stderr, "usage: %s PATH_TO_CDSLINK_DBG [--offline] [classical|pq ...]\n", argv[0]);
+            fprintf(stderr, "usage: %s PATH_TO_CDSLINK_DBG [--offline] [pq|classical ...]\n", argv[0]);
             return 2;
         }
     }
     if (n_modes == 0) {
-        modes[n_modes++] = MODE_CLASSICAL;
-        modes[n_modes++] = MODE_PQ;
+        modes[n_modes++] = MODE_PQ;        /* classical mode is deprecated and switched off: only when named */
     }
     signal(SIGPIPE, SIG_IGN);
     sim_stdout = fopen("/dev/null", "w");

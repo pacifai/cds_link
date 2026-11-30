@@ -27,7 +27,12 @@
  * key work, that a made-up run id costs no more than a bad tag, and that the
  * persisted counters survive a restart of either end.
  *
- * Usage:  test_link PATH_TO_CDSLINK     (`make link` in this directory)
+ * Every test runs in one mode: quantum-safe, unless `classical` is named.
+ * Classical mode is deprecated and switched off, so a classical run needs a
+ * program built with the switch on (`make CLASSICAL=1 link` builds one and
+ * runs this file against it).
+ *
+ * Usage:  test_link PATH_TO_CDSLINK [pq|classical]     (`make link` in this directory)
  * The transmit thread needs real-time priority and locked memory and refuses
  * to run without them; on Linux that usually means root (see main.c).
  */
@@ -102,6 +107,10 @@ enum {
 
 static const char *cdslink_path;
 static int         verbose_children;     /* CDSLINK_VERBOSE set: children keep their standard error */
+
+/* The mode every peer of this run is started in, and the same for this process's own key derivations. */
+static const char *link_mode    = "pq";
+static link_mode_t link_mode_id = MODE_PQ;
 
 /* ------------------------------------------------------------------------ */
 /* The byte stream fed in                                                   */
@@ -224,7 +233,7 @@ static uint16_t free_port(void)
 typedef struct {
     role_t      role;
     const char *passphrase;
-    const char *mode;              /* "classical" or "pq"                                  */
+    const char *mode;              /* "pq" or "classical"; NULL: the run's (link_mode)     */
     uint16_t    listen;            /* its own port                                         */
     uint16_t    dest;              /* where it sends (the other peer, or a relay)          */
     long        pps;
@@ -252,7 +261,7 @@ static pid_t spawn_peer(const peer_spec_t *s)
     argv[n++] = "--listen"; argv[n++] = listen_text;
     argv[n++] = "--dest";   argv[n++] = dest_text;
     argv[n++] = "--pps";    argv[n++] = pps_text;
-    argv[n++] = "--mode";   argv[n++] = s->mode != NULL ? s->mode : "classical";
+    argv[n++] = "--mode";   argv[n++] = s->mode != NULL ? s->mode : link_mode;
     if (s->exit_after_eof) {
         argv[n++] = "--exit-after-eof";
     }
@@ -539,10 +548,10 @@ static received_t *new_received(size_t total)
         exit(2);
     }
     identity_t id;
-    session_identity((const uint8_t *)PASSPHRASE, strlen(PASSPHRASE), ROLE_ENCLAVE, MODE_CLASSICAL, &id);
+    session_identity((const uint8_t *)PASSPHRASE, strlen(PASSPHRASE), ROLE_ENCLAVE, link_mode_id, &id);
     memcpy(r->psk, id.psk, 32);
     memcpy(r->static_ss, id.static_ss, 32);
-    r->key_rows = channel_key_rows(CH, MODE_CLASSICAL);
+    r->key_rows = channel_key_rows(CH, link_mode_id);
     rs_init(&r->rs, CH->k, CH->m);
     return r;
 }
@@ -910,9 +919,13 @@ typedef struct {
  * (bad tag: the real run id and a flipped ciphertext byte; bogus run: a run
  * id the receiver has never seen).  `record` keeps every forwarded packet;
  * `inject` sends one recorded packet of an earlier run per real packet.
+ * `budget`, when not 0, is the most packets of any one block the random
+ * `drop` and `tamper` may erase between them: the loss stays one the code
+ * can repair, whatever the seed and however long the run.
  */
 typedef struct {
     double       drop, tamper, duplicate, reorder, replay, forge, junk, bogus_run;
+    unsigned     budget;
     int64_t      burst_block;     /* -1, or the block (from the first seen) whose first `burst_len` packets are dropped */
     unsigned     burst_len;
     unsigned     bad_tag_copies, bogus_run_copies;
@@ -935,6 +948,8 @@ typedef struct {
     int                have_old;
     unsigned           forwarded, dropped, tampered, duplicated, reordered, replayed, forged, junked, bogus;
     unsigned           injected_bad_tag, injected_bogus, injected_old;
+    uint64_t           erased_block;          /* the block whose erasures `erased` counts (attack.budget)  */
+    unsigned           erased, spared;        /* erased of that block; packets the budget saved, in all    */
     /* watching the keys: which data rows still open under K0, by era from the first seen */
     int                have_run;
     uint8_t            run_id[RUN_ID_BYTES];
@@ -999,6 +1014,27 @@ static void relay_watch_keys(relay_t *r, const uint8_t *packet)
     }
 }
 
+/**
+ * Whether the random loss may erase one more packet of `block`: always, unless
+ * the attack has a budget per block and this block has used it.
+ */
+static int relay_may_erase(relay_t *r, uint64_t block)
+{
+    if (r->attack.budget == 0) {
+        return 1;
+    }
+    if (block != r->erased_block) {
+        r->erased_block = block;
+        r->erased       = 0;
+    }
+    if (r->erased >= r->attack.budget) {
+        r->spared++;
+        return 0;
+    }
+    r->erased++;
+    return 1;
+}
+
 /** One packet through the adversary. */
 static void relay_packet(relay_t *r, uint8_t *packet)
 {
@@ -1037,7 +1073,7 @@ static void relay_packet(relay_t *r, uint8_t *packet)
         r->dropped++;
         return;
     }
-    if (relay_rand(r) < a->drop) {
+    if (relay_rand(r) < a->drop && relay_may_erase(r, counter / r->ch->m)) {
         r->dropped++;
         return;
     }
@@ -1072,7 +1108,7 @@ static void relay_packet(relay_t *r, uint8_t *packet)
         relay_send(r, bogus, n);
         r->bogus++;
     }
-    if (relay_rand(r) < a->tamper) {                      /* one flipped bit anywhere: an erasure */
+    if (relay_rand(r) < a->tamper && relay_may_erase(r, counter / r->ch->m)) {   /* one flipped bit anywhere: an erasure */
         size_t at = (size_t)(relay_rand(r) * (double)n);
         packet[at] ^= (uint8_t)(1u << (unsigned)(relay_rand(r) * 8));
         r->tampered++;
@@ -1205,7 +1241,7 @@ static int e2e_send(e2e_t *e, size_t total, size_t base, long pace_us, const att
         r->to.sin_port        = htons(e->recv_port);
         r->to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         r->ch       = ch;
-        r->mode     = strcmp(e->mode != NULL ? e->mode : "classical", "pq") == 0 ? MODE_PQ : MODE_CLASSICAL;
+        r->mode     = strcmp(e->mode != NULL ? e->mode : link_mode, "pq") == 0 ? MODE_PQ : MODE_CLASSICAL;
         r->key_rows = channel_key_rows(ch, r->mode);
         r->attack   = *attack;
         r->prng     = UINT64_C(0x9E3779B97F4A7C15);
@@ -1436,23 +1472,21 @@ static void check_era_keys(const relay_t *r, unsigned eras_wanted)
 /* ---- the tests ---------------------------------------------------------- */
 
 /**
- * Both channels, both modes: the receiving peer's output equals the bytes
- * fed, and over a run of more than three eras the relay sees the data rows
- * leave K0 from era 2 on (the exchange ran over the reverse channel).
+ * Both channels, in the run's mode: the receiving peer's output equals the
+ * bytes fed, and over a run of more than three eras the relay sees the data
+ * rows leave K0 from era 2 on (the exchange ran over the reverse channel).
  */
 static void test_end_to_end_both_channels(void)
 {
-    static const struct { role_t sender; const char *mode; size_t total; long pace_us; const char *what; } runs[] = {
-        { ROLE_EXTERNAL, "classical", E2E_LONG_FWD, 0,    "forward channel, classical: external -> enclave" },
-        { ROLE_ENCLAVE,  "classical", E2E_LONG_BWD, 0,    "backward channel, classical: enclave -> external" },
-        { ROLE_EXTERNAL, "pq",        E2E_LONG_FWD, 0,    "forward channel, quantum-safe" },
-        { ROLE_ENCLAVE,  "pq",        E2E_LONG_BWD, 0,    "backward channel, quantum-safe" },
+    static const struct { role_t sender; size_t total; long pace_us; const char *what; } runs[] = {
+        { ROLE_EXTERNAL, E2E_LONG_FWD, 0, "forward channel: external -> enclave" },
+        { ROLE_ENCLAVE,  E2E_LONG_BWD, 0, "backward channel: enclave -> external" },
     };
     attack_t transparent = { .burst_block = -1 };
     for (size_t i = 0; i < sizeof runs / sizeof runs[0]; i++) {
         e2e_t e;
-        section("%s", runs[i].what);
-        if (run_pair(runs[i].sender, PASSPHRASE, runs[i].mode, runs[i].total, runs[i].pace_us, &transparent, &e) != 0) {
+        section("%s, %s mode", runs[i].what, link_mode_id == MODE_PQ ? "quantum-safe" : "classical");
+        if (run_pair(runs[i].sender, PASSPHRASE, link_mode, runs[i].total, runs[i].pace_us, &transparent, &e) != 0) {
             checks_failed++;
             note("The peers could not be run.");
             continue;
@@ -1476,7 +1510,7 @@ static void test_wrong_passphrase_delivers_nothing(void)
     e2e_t e;
     memset(&e, 0, sizeof e);
     e.sender_max_s = 10;
-    if (run_pair(ROLE_EXTERNAL, "not the " PASSPHRASE, "classical", E2E_FWD_BYTES / 4, 0, NULL, &e) != 0) {
+    if (run_pair(ROLE_EXTERNAL, "not the " PASSPHRASE, link_mode, E2E_FWD_BYTES / 4, 0, NULL, &e) != 0) {
         checks_failed++;
         note("The peers could not be run.");
         return;
@@ -1506,13 +1540,13 @@ static void test_silence_raises_stall_alarm(void)
     enum { RUN_MS = 1500, SILENCE_MS = 4500 };
     e2e_t e;
     memset(&e, 0, sizeof e);
-    if (e2e_open(&e, ROLE_ENCLAVE, PASSPHRASE, "classical", NULL) != 0) {
+    if (e2e_open(&e, ROLE_ENCLAVE, PASSPHRASE, link_mode, NULL) != 0) {
         checks_failed++;
         note("The receiving peer could not be run.");
         return;
     }
     /* The sending peer, fed nothing: key rows and decoys at the forward rate. */
-    peer_spec_t spec = { .role = ROLE_EXTERNAL, .passphrase = PASSPHRASE, .mode = "classical", .listen = e.send_port,
+    peer_spec_t spec = { .role = ROLE_EXTERNAL, .passphrase = PASSPHRASE, .mode = link_mode, .listen = e.send_port,
                          .dest = e.recv_port, .pps = E2E_FWD_PPS, .stdin_fd = -1, .stdout_fd = -1 };
     pid_t sender = spawn_peer(&spec);
     if (sender < 0) {
@@ -1549,6 +1583,14 @@ static void test_silence_raises_stall_alarm(void)
  * duplicates, reordering, replays, forgeries, junk and made-up run ids, all
  * at once, on each channel.  The stream still arrives intact; nothing
  * injected is delivered.
+ *
+ * "Within the budget" is kept by the relay, not left to the seed: it erases
+ * (drops or tampers with) at most r packets of any one block.  At these
+ * rates the limit is rarely reached.  With the fixed seed it is reached once
+ * in a backward run's first 400 blocks, in block 128, which would lose five
+ * packets where r is four.  A classical run ends before that block; a
+ * quantum-safe run, whose blocks carry six data rows in place of seven and
+ * so needs more of them for the same bytes, has data in it.
  */
 static void test_adversary_within_budget(void)
 {
@@ -1561,12 +1603,15 @@ static void test_adversary_within_budget(void)
     for (size_t i = 0; i < sizeof runs / sizeof runs[0]; i++) {
         e2e_t e;
         section("%s", runs[i].what);
-        if (run_pair(runs[i].sender, PASSPHRASE, "classical", runs[i].total, 0, &attack, &e) != 0) {
+        attack.budget = channel_for(runs[i].sender, true)->r;    /* the channel this sender sends */
+        if (run_pair(runs[i].sender, PASSPHRASE, link_mode, runs[i].total, 0, &attack, &e) != 0) {
             checks_failed++;
             note("The peers could not be run.");
             continue;
         }
         note_relay(&e.relay);
+        note("Loss kept to r = %u packets a block: %u packet%s spared that the random loss would have erased beyond it.",
+             attack.budget, e.relay.spared, e.relay.spared == 1 ? "" : "s");
         row(e.relay.tampered > 0 && e.relay.replayed > 0 && e.relay.forged > 0 && e.relay.reordered > 0
             && e.relay.bogus > 0,
             "Every kind of attack was exercised: tampered %u, replayed %u, forged %u, reordered %u, bogus run %u (want: all > 0).",
@@ -1585,7 +1630,7 @@ static void test_loss_beyond_budget_is_one_hole(void)
      * block a little into that era: r + 1 of its packets. */
     attack_t attack = { .burst_block = 2 * ch->era_blocks + 6, .burst_len = ch->r + 1 };
     e2e_t e;
-    if (run_pair(ROLE_EXTERNAL, PASSPHRASE, "classical", E2E_FWD_BYTES, 0, &attack, &e) != 0) {
+    if (run_pair(ROLE_EXTERNAL, PASSPHRASE, link_mode, E2E_FWD_BYTES, 0, &attack, &e) != 0) {
         checks_failed++;
         note("The peers could not be run.");
         return;
@@ -1602,7 +1647,7 @@ static void test_loss_at_budget_is_repaired(void)
     const channel_t *ch = &CHANNEL_FORWARD;
     attack_t attack = { .burst_block = 2 * ch->era_blocks + 6, .burst_len = ch->r };   /* the same block, r packets */
     e2e_t e;
-    if (run_pair(ROLE_EXTERNAL, PASSPHRASE, "classical", E2E_FWD_BYTES, 0, &attack, &e) != 0) {
+    if (run_pair(ROLE_EXTERNAL, PASSPHRASE, link_mode, E2E_FWD_BYTES, 0, &attack, &e) != 0) {
         checks_failed++;
         note("The peers could not be run.");
         return;
@@ -1635,7 +1680,7 @@ static void test_old_run_is_not_replayed(void)
     attack_t    record = { .burst_block = -1, .record = &rec };
     attack_t    inject = { .burst_block = -1, .inject = &rec };
     e2e_t e;
-    if (e2e_open(&e, ROLE_ENCLAVE, PASSPHRASE, "classical", NULL) != 0) {
+    if (e2e_open(&e, ROLE_ENCLAVE, PASSPHRASE, link_mode, NULL) != 0) {
         checks_failed++;
         note("The receiving peer could not be run.");
         return;
@@ -1672,9 +1717,9 @@ static void test_unknown_run_costs_no_more_than_a_bad_tag(void)
     attack_t bad_tag = { .burst_block = -1, .bad_tag_copies = FLOOD_COPIES };
     attack_t bogus   = { .burst_block = -1, .bogus_run_copies = FLOOD_COPIES };
     e2e_t    base, tag, run;
-    if (run_pair(ROLE_EXTERNAL, PASSPHRASE, "classical", RUN_BYTES, 0, &none, &base) != 0 ||
-        run_pair(ROLE_EXTERNAL, PASSPHRASE, "classical", RUN_BYTES, 0, &bad_tag, &tag) != 0 ||
-        run_pair(ROLE_EXTERNAL, PASSPHRASE, "classical", RUN_BYTES, 0, &bogus, &run) != 0) {
+    if (run_pair(ROLE_EXTERNAL, PASSPHRASE, link_mode, RUN_BYTES, 0, &none, &base) != 0 ||
+        run_pair(ROLE_EXTERNAL, PASSPHRASE, link_mode, RUN_BYTES, 0, &bad_tag, &tag) != 0 ||
+        run_pair(ROLE_EXTERNAL, PASSPHRASE, link_mode, RUN_BYTES, 0, &bogus, &run) != 0) {
         checks_failed++;
         note("The peers could not be run.");
         return;
@@ -1725,7 +1770,7 @@ static void test_persisted_counters_survive_restarts(void)
 
     e2e_t a, b;
     section("Run A: sending peer with --counter-file, receiving peer with --high-water-file");
-    if (e2e_open(&a, ROLE_ENCLAVE, PASSPHRASE, "classical", high_file) != 0 ||
+    if (e2e_open(&a, ROLE_ENCLAVE, PASSPHRASE, link_mode, high_file) != 0 ||
         e2e_send(&a, RUN_BYTES, 0, 0, &record, counter_file) != 0) {
         checks_failed++;
         note("The peers could not be run.");
@@ -1747,7 +1792,7 @@ static void test_persisted_counters_survive_restarts(void)
         (unsigned long long)high, (unsigned long long)last_a);
 
     section("Both restart; run B with every packet of run A replayed into it");
-    if (e2e_open(&b, ROLE_ENCLAVE, PASSPHRASE, "classical", high_file) != 0 ||
+    if (e2e_open(&b, ROLE_ENCLAVE, PASSPHRASE, link_mode, high_file) != 0 ||
         e2e_send(&b, RUN_BYTES, RUN_BYTES, 0, &inject, counter_file) != 0) {
         checks_failed++;
         note("The peers could not be run.");
@@ -1794,8 +1839,8 @@ static const link_test_t tests[] = {
     { TEST(test_stall_drops_missed_ticks),
       "A peer that is held up drops the ticks it missed instead of catching up.", 1 },
     { TEST(test_end_to_end_both_channels),
-      "Two real peers deliver the stream intact both ways in both modes; over three\n"
-      "eras the data rows move from K0 to era keys agreed over the reverse channel.", 1 },
+      "Two real peers deliver the stream intact both ways; over three eras the data\n"
+      "rows move from K0 to era keys agreed over the reverse channel.", 1 },
     { TEST(test_wrong_passphrase_delivers_nothing),
       "A receiving peer with a different passphrase authenticates and writes nothing.", 0 },
     { TEST(test_silence_raises_stall_alarm),
@@ -1875,13 +1920,22 @@ static int realtime_available(char *why, size_t size)
 
 int main(int argc, char **argv)
 {
-    if (argc != 2) {
-        fprintf(stderr, "usage: %s PATH_TO_CDSLINK\n", argv[0]);
+    if (argc < 2 || argc > 3 || (argc == 3 && strcmp(argv[2], "pq") != 0 && strcmp(argv[2], "classical") != 0)) {
+        fprintf(stderr, "usage: %s PATH_TO_CDSLINK [pq|classical]\n", argv[0]);
         return 2;
     }
     cdslink_path     = argv[1];
     verbose_children = getenv("CDSLINK_VERBOSE") != NULL;
     signal(SIGPIPE, SIG_IGN);
+    if (argc == 3 && strcmp(argv[2], "classical") == 0) {
+        link_mode    = "classical";
+        link_mode_id = MODE_CLASSICAL;
+        printf("Every test below runs in classical mode, which is deprecated and switched off: the program\n"
+               "under test must be one built with the switch on (CLASSICAL_MODE; `make CLASSICAL=1 link`\n"
+               "builds and uses one).  A program built as shipped refuses the mode, and every test fails.\n\n");
+    } else {
+        printf("Every test below runs in quantum-safe mode.\n\n");
+    }
 
     size_t n_tests = sizeof tests / sizeof tests[0];
     size_t n_needing = 0;

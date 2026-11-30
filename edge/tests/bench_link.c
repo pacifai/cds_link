@@ -25,7 +25,9 @@
  * is timed on its own (one key generation, encapsulation and decapsulation,
  * as exchange.c does them once per era per direction).
  *
- * Usage:  bench_link [classical|pq ...]      (`make bench-link` in this directory)
+ * Usage:  bench_link [pq|classical ...]      (`make bench-link` in this directory)
+ * With no mode named it measures quantum-safe mode; classical mode, which is
+ * deprecated and switched off, only when named (`make CLASSICAL=1 bench-link`).
  * Run it on an otherwise idle machine; it needs no privileges.
  */
 #if defined(__linux__)
@@ -446,14 +448,14 @@ static void bench_mode(link_mode_t mode, uint64_t seed)
 
 int main(int argc, char **argv)
 {
-    bool want[2] = { argc < 2, argc < 2 };
+    bool want[2] = { false, argc < 2 };        /* classical, quantum-safe */
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "classical") == 0) {
             want[0] = true;
         } else if (strcmp(argv[i], "pq") == 0) {
             want[1] = true;
         } else {
-            fprintf(stderr, "usage: %s [classical|pq ...]\n", argv[0]);
+            fprintf(stderr, "usage: %s [pq|classical ...]\n", argv[0]);
             return 2;
         }
     }

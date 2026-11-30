@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """
-Test harness for secure_link.py (classical and quantum-safe modes).
+Test harness for secure_link.py: end-to-end, both ends of the link in one process.
 
-  python3 link_tests.py                    # threat suite + scalability, both modes
+  python3 link_tests.py                    # threat suite + scalability
   python3 link_tests.py threats [MODE]     # threat suite only
   python3 link_tests.py bench [MODE]       # micro-benchmarks only
   python3 link_tests.py sweep [MODE]       # live loopback throughput sweep only
   python3 link_tests.py scale [MODE]       # bench + sweep
 
-Part (i)  THREAT SUITE: one scenario per adversary capability, run against both
-          modes.  PASS = the protocol held; GAP = a documented, expected weakness
+MODE is pq, the quantum-safe mode, and that is what runs when none is named.
+Classical mode is deprecated and switched off in secure_link (CLASSICAL_MODE):
+its runs remain, but only `classical` on the command line runs them, as in
+`python3 link_tests.py threats classical`, and only then is the switch turned on.
+
+Part (i)  THREAT SUITE: one scenario per adversary capability.  PASS = the
+          protocol held; GAP = a documented, expected weakness
           (printed so the gap stays visible); FAIL = unexpected.
 Part (ii) SCALABILITY: micro-benchmarks of the send/receive pipeline and of the
           per-era key exchange, then a live loopback sweep that raises the
@@ -904,7 +909,7 @@ def rate_independence(mode, seconds=1.2):
             f"idle {counts[0]} packets vs busy {counts[1]} in {seconds}s (ratio {ratio:.3f})")
 
 
-def run_threats(modes=L.MODES):
+def run_threats(modes=(L.DEFAULT_MODE,)):
     for mode in modes:
         print(f"\n=== THREAT SUITE — {mode} mode ===")
         rows = scenario_results(mode) + [rate_independence(mode), live_attack(mode)]
@@ -1027,7 +1032,7 @@ def live_sweep(mode, seconds=1.5):
     return best
 
 
-def run_scale(modes=L.MODES, what="scale"):
+def run_scale(modes=(L.DEFAULT_MODE,), what="scale"):
     for mode in modes:
         if what in ("scale", "bench"):
             microbench(mode)
@@ -1037,9 +1042,11 @@ def run_scale(modes=L.MODES, what="scale"):
 
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else "all"
-    modes = tuple(sys.argv[2:]) or L.MODES
+    modes = tuple(dict.fromkeys(sys.argv[2:])) or (L.DEFAULT_MODE,)      # a mode named twice runs once
     if what not in ("all", "threats", "scale", "bench", "sweep") or any(m not in L.MODES for m in modes):
-        sys.exit(f"usage: {sys.argv[0]} [all|threats|scale|bench|sweep] [{'|'.join(L.MODES)} ...]")
+        sys.exit(f"usage: {sys.argv[0]} [all|threats|scale|bench|sweep] [pq|classical ...]")
+    if "classical" in modes:
+        L.CLASSICAL_MODE = True      # deprecated and off in secure_link: on here only because it was named
     print(f"host: {os.cpu_count()} CPU core(s) visible")
     if what in ("all", "threats"):
         run_threats(modes)

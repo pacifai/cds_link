@@ -2,9 +2,9 @@
 
 > **The Python reference.** This directory is the Python implementation of the link, and the reference for the C port in [`../edge`](../edge); [`core/primitives/tests/gen_vectors.py`](../core/primitives/tests/gen_vectors.py) and the interop test read it.  It implements the protocol written up in [`PROTOCOL-edge.md`](../SPEC/PROTOCOL-edge.md) (version 9).  The original implementation (protocol version 7) is in this repository's git history.  [`pipe_tool.py`](pipe_tool.py) runs one end of the link as a raw byte pipe for the interop test.
 
-The slides, [`Overview.pptx`](../Overview.pptx) in the repository root, present the approach, with the measured results of the threat suite, the micro-benchmarks and the live throughput sweep.  The figures are those of [`link_tests.py`](link_tests.py) here, measured on 2026-11-20 on an Apple M3 Pro; the slide notes say how.
+The slides, [`Overview.pptx`](../docs/Overview.pptx) in [`docs`](../docs), present the approach, with the measured results of the threat suite, the micro-benchmarks and the live throughput sweep.  The figures are those of [`link_tests.py`](link_tests.py) here, measured on 2026-11-20 on an Apple M3 Pro; the slide notes say how.
 
-A secure link across a hostile network between two hosts: the **external**, on the outside, and the **enclave**, a protected host (for example, one holding model weights).
+A secure link across the open Internet between two ends: the **enclave**, inside a data center that holds model weights, and the **external**, which is a gateway facing the Internet or another data center. Between data centers the path may also be some other networking infrastructure; the link is the same.
 
 The link is two independent one-way UDP channels (data diodes):
 
@@ -15,6 +15,8 @@ The link is two independent one-way UDP channels (data diodes):
              backward: 256-byte packets, 500 per second            (defaults)
 ```
 
+The defaults are unequal on purpose.  A channel that leaves a data center is held to a low rate, which bounds what can be exfiltrated through it; a channel that enters one is not, and can be much faster (PROTOCOL-edge.md, "Where the link runs").
+
 Each channel sends fixed-size packets at a constant rate, with decoys (symbol type `dummy`) when idle, so traffic analysis reveals neither timing nor volume. Every packet is sealed with AEAD. Losses are repaired by forward error correction (FEC), never retransmission; nothing is acknowledged. Keys are renewed about once a second, in numbered **eras**, by an independent key exchange per direction, which gives forward secrecy and post-compromise security.
 
 Two modes differ only in the key exchange:
@@ -23,6 +25,8 @@ Two modes differ only in the key exchange:
 |---|---|
 | `classical` | X25519 |
 | `pq` (quantum-safe) | Hybrid X25519 + ML-KEM-768 |
+
+Only `pq` is in use. **Classical mode is deprecated and switched off** (`secure_link.CLASSICAL_MODE`): across the open Internet any network on the path can record the traffic, and classical mode does not protect a recording from someone who later has a quantum computer and the PSK. `secure_link.py` and `network_tests.py` run `pq` unless told otherwise and refuse `--mode classical`, and `Peer` refuses `mode="classical"`. The classical code remains until it is taken out. `unit_tests.py` switches the mode on and goes on checking it; the end-to-end tests (`link_tests.py`, and `pipe_tool.py` for the interop test) run `pq`, and run classical mode only when it is named, turning the switch on for that run.
 
 > **Status.** A complete, tested reference implementation in Python, not a hardened production library. See [Limitations](#limitations).
 
@@ -66,8 +70,8 @@ Two modes differ only in the key exchange:
 |---|---|
 | [`secure_link.py`](secure_link.py) | The protocol, as a Python module. Run directly: a smoke test, or one end of a two-machine demo. |
 | [`network_tests.py`](network_tests.py) | End-to-end tests of a running link, across two hosts or two local processes. |
-| [`unit_tests.py`](unit_tests.py) | 100 seeded unit tests of the components. |
-| [`link_tests.py`](link_tests.py) | The threat suite and benchmarks, run in one process. |
+| [`unit_tests.py`](unit_tests.py) | 116 seeded unit tests of the components, of the switch for classical mode, and of the link budget calculator in [`../tools`](../tools/link_budget.py). |
+| [`link_tests.py`](link_tests.py) | The threat suite and benchmarks, run in one process, in quantum-safe mode unless `classical` is named. |
 | [`pipe_tool.py`](pipe_tool.py) | One end of the link as a raw byte pipe (stdin in, stdout out), for the C interop test. |
 | [`guard_ref.py`](guard_ref.py) | The reference for the *guard* (protocol version 10, [`../SPEC/PROTOCOL-guard.md`](../SPEC/PROTOCOL-guard.md)): its key derivations, the exchange with ML-KEM-1024, the cell codec, packing of TLPs into cells, sealed records, a policy's canonical bytes.  Not part of the link this README describes; it writes the vectors the C guard is checked against, and `python3 guard_ref.py selftest` checks it against itself. |
 | [`reqs.sh`](reqs.sh) | Installs the Python packages: `numpy`, `cryptography`, `pqcrypto`, `kyber-py`. |
@@ -85,25 +89,25 @@ pip install pqcrypto             # quantum-safe mode: ML-KEM-768, fast
 pip install kyber-py             # quantum-safe mode: ML-KEM-768, pure Python
 ```
 
-Quantum-safe mode needs either ML-KEM library; `pqcrypto` is used when both are installed. Classical mode needs no ML-KEM library, for its key files or for the passphrase derivation. Quantum-safe identities include ML-KEM-768 keys, so deriving them from a passphrase needs `kyber-py`.
+Every link runs in quantum-safe mode, so one of the two ML-KEM libraries is needed; `pqcrypto` is used when both are installed. Quantum-safe identities include ML-KEM-768 keys, so deriving them from a passphrase needs `kyber-py`. Classical mode, which needs neither, is deprecated and switched off.
 
 If `pip` refuses a system-wide install, use a virtual environment: `python3 -m venv linkenv && source linkenv/bin/activate`.
 
 ### Check that it works
 
 ```bash
-python3 secure_link.py                                 # smoke test: a short transfer in each mode
+python3 secure_link.py                                 # smoke test: a short transfer each way
 python3 unit_tests.py                                  # unit tests
 python3 network_tests.py echo --duration 10 --seed 1   # end-to-end, two local processes
 ```
 
 | Command | Expected |
 |---|---|
-| [`secure_link.py`](secure_link.py) | One line per mode, with `intact=True` for each channel. |
+| [`secure_link.py`](secure_link.py) | One line for quantum-safe mode, with `intact=True` for each channel, and one saying that classical mode is skipped. |
 | [`unit_tests.py`](unit_tests.py) | Ends with `OK`. |
 | [`network_tests.py`](network_tests.py) | Ends with `VERDICT: PASS`. |
 
-Without an ML-KEM library, the first two skip their quantum-safe parts and still pass.
+Without an ML-KEM library the smoke test has nothing to run, the unit tests skip their quantum-safe parts, and `network_tests.py` stops with an error.
 
 ---
 
@@ -118,7 +122,7 @@ Without an ML-KEM library, the first two skip their quantum-safe parts and still
 | [`network_tests.py`](network_tests.py) | Does a deployed link deliver data intact, at what rate, and under attack? |
 | [`secure_link.py`](secure_link.py) | Does it run (smoke test)? What does a live link look like (two-machine demo)? |
 
-All four cover both modes. Options are listed in the [Command-line reference](#command-line-reference).
+All four run quantum-safe mode. `unit_tests.py` also checks the classical code, and `link_tests.py` runs classical mode when it is named. Options are listed in the [Command-line reference](#command-line-reference).
 
 ### Component tests: `unit_tests.py` and `link_tests.py`
 
@@ -128,10 +132,11 @@ python3 unit_tests.py --seeds 999 -j 0   # seeds 0..999, in parallel
 python3 link_tests.py threats            # threat suite (a few minutes)
 python3 link_tests.py bench              # per-packet CPU cost
 python3 link_tests.py sweep              # live throughput sweep
+python3 link_tests.py threats classical  # the same suite in classical mode: deprecated, run only when named
 ```
 
 - **Unit tests** are seeded. A failure report names the seed and test, so it can be reproduced. Quantum-safe tests are skipped without an ML-KEM library.
-- **The threat suite** runs 24 scenarios per mode and reports each as **PASS**, **FAIL** or **GAP** (a known limitation, shown on every run). Expect no FAIL, two GAPs in classical mode (a quantum adversary with the PSK, passive and active) and none in quantum-safe mode; see [Limitations](#limitations). It requires an ML-KEM library.
+- **The threat suite** runs 24 scenarios and reports each as **PASS**, **FAIL** or **GAP** (a known limitation, shown on every run). Expect no FAIL and no GAP in quantum-safe mode. A classical run, which happens only when `classical` is named, shows two GAPs (a quantum adversary with the PSK, passive and active); see [Limitations](#limitations). It requires an ML-KEM library.
 - **`bench` and `sweep`** measure one host, with both ends in one process. For a real link, use `network_tests.py scale`.
 
 ### Testing a real link: `network_tests.py`
@@ -140,7 +145,7 @@ Tests a deployed link, across two hosts or two local processes.
 
 The **origin** sends numbered, checksummed **records** (1,000 bytes by default). The other end verifies each record and echoes it, and the origin compares. One host can therefore report which records were lost, in which direction, and any that returned corrupted, duplicated or reordered.
 
-The origin is the External by default: records go out on the forward channel to the Weight Enclave and back on the backward. `--origin-role enclave` swaps the ends.
+The origin is the external by default: records go out on the forward channel to the enclave and back on the backward. `--origin-role enclave` swaps the ends.
 
 #### The three tests
 
@@ -182,9 +187,9 @@ The report also lists each lost record (time sent, direction), both ends' link c
 
 A host that cannot hold the configured rate looks healthy at first, then drops data. If one is flagged, find the sustainable rate with `scale` and set `--external-pps` or `--enclave-pps`.
 
-#### Quantum-safe mode
+#### The mode
 
-Add `--mode pq` on both ends. The key objects grow from 32 bytes to 2,304 (`EK`) and 2,208 (`CT`) bytes, so the backward channel reserves two key rows per block instead of one: its goodput at the defaults is 0.41 Mbit/s instead of 0.48 (the forward channel keeps one row either way, 10.6 Mbit/s). The tests size their load accordingly. Compare the modes by sustained packet rate, not Mbit/s.
+The tests run quantum-safe mode, with or without `--mode pq`; `--mode classical` is refused. The key objects are 2,304 (`EK`) and 2,208 (`CT`) bytes, so the backward channel reserves two key rows per block: its goodput at the defaults is 0.41 Mbit/s (the forward channel needs one row, 10.6 Mbit/s). The tests size their load accordingly.
 
 ### Two-machine demo: `secure_link.py`
 
@@ -211,7 +216,7 @@ import secure_link as L
 
 received = bytearray()
 enclave, external, psk = L.make_link(
-    mode="classical",                     # or "pq"
+    mode="pq",                            # the quantum-safe mode; classical is deprecated and switched off
     on_enclave_data=received.extend,      # callback for bytes arriving at the enclave
 )
 
@@ -239,12 +244,12 @@ bwd = L.backward_config()     # backward channel (enclave -> external)
 
 # on the external
 external = L.Peer("external", psk, send_cfg=fwd, recv_cfg=bwd, on_data=handle_bytes_from_enclave,
-                  static_sk=external_sk, peer_static_pk=enclave_pk, mode="classical",
+                  static_sk=external_sk, peer_static_pk=enclave_pk, mode="pq",
                   bind=("0.0.0.0", 5001), dest=("ENCLAVE_HOST", 5000))
 
 # on the enclave: channels and keys reversed
 enclave = L.Peer("enclave", psk, send_cfg=bwd, recv_cfg=fwd, on_data=handle_bytes_from_external,
-                 static_sk=enclave_sk, peer_static_pk=external_pk, mode="classical",
+                 static_sk=enclave_sk, peer_static_pk=external_pk, mode="pq",
                  bind=("0.0.0.0", 5000), dest=("EXTERNAL_HOST", 5001),
                  counter_file="enclave.counter", high_water_file="enclave.high")
 ```
@@ -266,7 +271,7 @@ python3 secure_link.py --keygen keys/     # enclave.key, external.key, psk-share
 Install `enclave.key` on the enclave and `external.key` on the external (mode 0600), and `psk-share-b.key` on both, somewhere apart from the key file: another disk, a token, a separately provisioned secret store. Then run with `--key-file` and `--psk-share-file`, or in code:
 
 ```python
-psk, sk, peer_pk = L.load_keys("enclave", "keys/enclave.key", "/secure/psk-share-b.key")
+psk, sk, peer_pk = L.load_keys("enclave", "keys/enclave.key", "/secure/psk-share-b.key", "pq")
 ```
 
 Deriving everything from one passphrase (`--secret`, `derive_psk`, `derive_identity`) remains for tests: one phrase then gives the PSK and both identity keys, and can be guessed offline from a single recorded packet.
@@ -298,7 +303,14 @@ Each channel is a `ProtocolConfig`. `forward_config()` and `backward_config()` r
 
 An era must have room for two full carousel passes, `era_blocks × key_rows ≥ 2 × cycle` (PROTOCOL-edge.md 3.1); `Peer` checks this at start-up.
 
-**The backward rate is an exfiltration bound.** It caps what can leak out of the enclave through this link, so set the backward `interval` and `packet_size` to the leak rate you accept.
+**The rate of a channel that leaves a data center is an exfiltration bound.** It caps what can leak out through this link. Both channels' rates are yours to set (`interval`), and two rules say where (PROTOCOL-edge.md, "Where the link runs"):
+
+- **One end holds weights.** It is the enclave, and the backward channel is the limit: set it to the leak rate you accept, down to 250 packets a second (`backward_config(interval=1/250)`), or 125 if the forward channel is at its floor. The forward channel runs at 220 packets a second or more, about 1.2 Mbit/s, and as fast above that as the two hosts sustain (`network_tests.py scale`).
+- **Both ends hold weights.** The forward channel runs at its floor (`forward_config(interval=1/220)`), since it leaves a data center too, and the backward channel at 1,220 packets a second (1 Mbit/s) or lower.
+
+Bounds add over a data center's links, so its limit is a budget for their sum, and each link counts for what its leaving channel puts on the wire: 128 kB a second at the backward preset, against 51 kB a second of application data, which is what it counts for only behind a trusted hardware sender (PROTOCOL-edge.md, "A data center's budget"). [`../tools/link_budget.py`](../tools/link_budget.py) adds a data center's links up and checks their rates. Nothing enforces a rate for now: you are assumed to set the right ones (PROTOCOL-edge.md section 8). The floors keep the two ends' eras within a factor of two of each other, and below 400 forward or 250 backward packets a second they are measured, not proved (PROTOCOL-edge.md 3.1, "Setting the rates").
+
+Every channel setting here is per direction, not only the rate, so the forward channel can also be given the backward preset outright (`send_cfg` and `recv_cfg` both from `backward_config()`), which the C peer cannot. No test here runs that.
 
 ### Monitoring and alarms
 
@@ -334,7 +346,7 @@ The **origin** is the end that sends the records and checks the echoes: the exte
 |---|---|
 | `--duration SECONDS` | Measurement time. **Required.** In `scale`, the total, split equally between steps (at least 3 s each). |
 | `--seed N` | Integer. **Required.** Determines record contents and attack decisions. |
-| `--mode classical\|pq` | Key exchange; the same on both ends. Default `classical`. `pq` needs `pqcrypto` or `kyber-py` on both hosts. |
+| `--mode pq` | Key exchange: the quantum-safe mode, which is the default and needs `pqcrypto` or `kyber-py` on both hosts. `classical` is deprecated and switched off: it is refused. |
 | `--secret TEXT` | Passphrase the keys are derived from; the same on both ends. Default: a built-in one, for testing only. |
 | `--record-size BYTES\|LO-HI` | Record size, or a range to draw sizes from. Default 1000; allowed 16 to 16384. |
 | `--echo full\|receipt` | `full`: records are echoed whole (default for `echo` and `attack`). `receipt`: only which records arrived is returned (default for `scale`), so the origin's channel can be loaded beyond the return channel's capacity. |
@@ -415,7 +427,7 @@ With no arguments, runs the smoke test. With a role, runs one end of the two-mac
 |---|---|
 | `--enclave HOST:PORT` | Run as the enclave; `HOST:PORT` is the external's address. |
 | `--external HOST:PORT` | Run as the external; `HOST:PORT` is the enclave's address. |
-| `--mode classical\|pq` | Key exchange; the same on both hosts. Default `classical`. |
+| `--mode pq` | Key exchange: the quantum-safe mode, which is the default. `classical` is deprecated and switched off: it is refused. |
 | `--key-file FILE` | This end's key file (from `--keygen`). Production keys. |
 | `--psk-share-file FILE` | The PSK's second share, kept apart from the key file. Required with `--key-file`. |
 | `--keygen DIR` | Write `enclave.key`, `external.key` and `psk-share-b.key` into `DIR`, then exit. |
@@ -450,7 +462,7 @@ python3 link_tests.py [WHAT] [MODE ...]
 | Argument | Meaning |
 |---|---|
 | `WHAT` | `threats` (threat suite), `bench` (per-packet CPU cost), `sweep` (live throughput sweep), `scale` (`bench` and `sweep`), or `all` (default). |
-| `MODE ...` | For `bench`, `sweep` and `scale`: `classical`, `pq`, or both (default). The threat suite always runs both. |
+| `MODE ...` | `pq` (default), `classical`, or both. Classical mode is deprecated and switched off: it runs only when named, and naming it turns the switch on for that run. |
 
 ---
 
@@ -471,7 +483,7 @@ python3 link_tests.py [WHAT] [MODE ...]
 
 ### Threat model
 
-The adversary controls the network and may observe, inject, modify, drop, reorder, delay and replay packets in both directions, and may obtain one of the PSK's two shares. Quantum-safe mode also assumes harvest-now-decrypt-later: recorded traffic, a future quantum computer, and a leaked PSK. Which secret protects against what:
+The adversary controls the network and may observe, inject, modify, drop, reorder, delay and replay packets in both directions, and may obtain one of the PSK's two shares. The network is the open Internet, so this adversary is every network on the path, and any host at all can at least send packets to an end's address. Quantum-safe mode also assumes harvest-now-decrypt-later: recorded traffic, a future quantum computer, and a leaked PSK. Which secret protects against what:
 
 | Job | Provided by | If the PSK leaks (both shares) |
 |---|---|---|
@@ -500,7 +512,7 @@ The PSK never encrypts data and only needs to stay secret while the link runs.
 | Silencing or delaying a channel | A truncated block is declared lost after a timeout; late packets are still delivered, with an optional delay alarm. |
 | Quantum computer (quantum-safe mode) | Every era secret includes an ML-KEM-768 encapsulation to an ephemeral key and one to each end's static ML-KEM key, and `K0` and every era key include the pair secret. An active quantum attacker who also holds the whole PSK still needs one end's key file: without it, it can neither forge key rows nor substitute an `EK`. |
 
-`link_tests.py threats` exercises every row. One gap remains, in classical mode: the first entry under [Limitations](#limitations).
+`link_tests.py threats` exercises every row. One gap remains, in classical mode, which `link_tests.py threats classical` shows: the first entry under [Limitations](#limitations).
 
 ### Performance
 
@@ -515,7 +527,7 @@ Rates depend on the host; measure with `python3 link_tests.py bench` (per-packet
   | backward | classical | 1 of 8 | 0.48 Mbit/s |
   | backward | quantum-safe | 2 of 8 | 0.41 Mbit/s |
 
-  The backward channel is the exfiltration bound, so less goodput there is no loss to security. `ProtocolConfig.describe()` prints the bound for any configuration.
+  The backward channel leaves a data center and its rate is the exfiltration bound, so less goodput there is no loss to security. `ProtocolConfig.describe()` prints both figures for any configuration: the constant rate the channel puts on the wire, which is what the link counts for (1.02 Mbit/s at the backward preset), and the goodput, which is what it counts for only behind a trusted hardware sender.
 - **Timing degrades before throughput.** Packets start leaving late well below the per-packet processing ceiling, because each peer's threads share Python's GIL. The C port, with a dedicated transmit core, holds timing much closer to that ceiling.
 
 ### Limitations
@@ -524,7 +536,7 @@ Rates depend on the host; measure with `python3 link_tests.py bench` (per-packet
 
 Reported as GAP by the threat suite.
 
-1. **Classical mode against a quantum computer.** Recorded classical-mode traffic can be decrypted by an attacker who later has a quantum computer and the PSK. Use quantum-safe mode where that is in scope.
+1. **Classical mode against a quantum computer.** Recorded classical-mode traffic can be decrypted by an attacker who later has a quantum computer and the PSK. Across the open Internet that is in scope, since any network on the path can record: that is why classical mode is deprecated and switched off (PROTOCOL-edge.md section 8).
 
 The scenario "Stolen identity key + pre-shared key" passes: the holder of one end's identity key and the PSK can start a run the other end adopts (a denial of service), but cannot key an era or deliver data, because every era key is bound to both ends' identities and nothing travels under `K0`.
 
@@ -538,17 +550,18 @@ The scenario "Stolen identity key + pre-shared key" passes: the holder of one en
 
 5. **No attestation binding.** Nothing proves an identity key lives in genuine enclave hardware. Establish that at provisioning.
 6. **No key rotation.** Replacing the PSK or an identity key requires a restart.
-7. **Metadata is visible.** Endpoints, packet rate and size, the run id and the packet counter can be observed. Tunnel the link to hide them.
-8. **Loss beyond the FEC budget is permanent.** A block that loses more than `r` packets is gone; nothing is retransmitted. For bursty loss, raise `r`. Interleaving would also help but is not implemented.
+7. **Metadata is visible.** Endpoints, packet rate and size, the run id and the packet counter can be observed. On the Internet every network on the path sees which data centers are linked and when an end restarts. Tunnel the link to hide them.
+8. **Loss beyond the FEC budget is permanent.** A block that loses more than `r` packets is gone; nothing is retransmitted. For bursty loss, raise `r`. Interleaving would also help but is not implemented, and is left until a real path has been measured; that path may be the Internet or other infrastructure between data centers. Internet paths tend to lose packets in bursts, and a faster channel's blocks are shorter in time, so the same outage costs more of them (PROTOCOL-edge.md 5.2).
 9. **A lost block leaves a hole.** Delivery is in order, so a lost block's bytes are missing from the stream and a `"loss"` alarm is raised. The application must resynchronise; the record framing in [`network_tests.py`](network_tests.py) is one way.
-10. **Pairwise only.** One external and one enclave. More ends need a link each, with its own keys.
-11. **MTU and buffers.** Keep `packet_size` at or below about 1,200 bytes to avoid fragmentation. The kernel may grant smaller socket buffers than requested (Linux: `net.core.rmem_max`); `peer.socket_buffers` shows what was granted. Filtering by source address in front of the receiver sheds floods.
+10. **Pairwise only.** One external and one enclave. More ends need a link each, with its own keys. A data center joined to several others runs one link per peer, and the exfiltration bounds of those links add: the data center's limit is a budget for their sum (PROTOCOL-edge.md, "A data center's budget").
+11. **MTU and buffers.** The sockets are IPv4. Keep `packet_size` at or below about 1,200 bytes to avoid fragmentation. The kernel may grant smaller socket buffers than requested (Linux: `net.core.rmem_max`); `peer.socket_buffers` shows what was granted. Filtering by source address in front of the receiver sheds floods.
 12. **The counter file can be rolled back.** A restored older counter file makes the sender reuse counters; the keys are fresh (the run id is), so no nonce is reused, but the receiver rejects the reused counters until they pass its high-water mark: a lock-out, reported by the stall alarm, cleared by resetting the receiver's high-water file. A hardware monotonic counter would remove the case.
 
 #### Implementation caveats
 
 13. **Not hardened.** Pure Python: keys cannot be reliably zeroized, and the hot path is not constant-time. A production version belongs in a native runtime that provides both; the C port in [`edge`](../edge) is one.
 14. **One host understates the rate.** Both ends share its processors. Two hosts sustain higher rates.
+15. **The limits are not enforced.** A channel's rate is the `interval` it is configured with, and the operator is assumed to configure the right ones. Nothing holds a sender to its rate, or stops a compromised host from sending faster or by another route; the boundary controls that would are set aside for now (PROTOCOL-edge.md 5.6 and section 8).
 
 ---
 

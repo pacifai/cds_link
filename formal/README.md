@@ -119,7 +119,7 @@ PROTOCOL-edge.md 2, 5.6, 8.  A Dolev–Yao model with X25519 (CDH), ML-KEM (IND-
   - **harvest-now-decrypt-later fails in quantum-safe mode** (`quantum_passive_pq`);
   - **with the whole PSK and no key file it gets neither `K0` nor an era key** (`quantum_psk_no_K0_pq`), and the pair secret is exactly what it lacks (`quantum_pair_secret_gives_K0_pq`);
   - **with the PSK and one key file it still cannot pose as the other end** (`quantum_receiver_keyfile_no_forge_pq`, `quantum_sender_keyfile_no_read_pq`: the `kem_se` / `kem_es` terms).
-- Two theorems prove attacks on classical mode: the quantum attacker reads it passively (`quantum_breaks_classical`) and, with the whole PSK, actively (`quantum_active_breaks_classical`), the open item of section 8.
+- Two theorems prove attacks on classical mode: the quantum attacker reads it passively (`quantum_breaks_classical`) and, with the whole PSK, actively (`quantum_active_breaks_classical`).  They are why classical mode is deprecated and switched off (PROTOCOL-edge.md section 8).
 
 ### [`Delivery.lean`](CdsLink/Delivery.lean)
 
@@ -198,13 +198,14 @@ These are the model's hypotheses.  They are not proved here.
 - **Writes are durable** (`Counter.counters_nodup`).  See finding 2.  The rollback results do not need this.
 - **Genuine packets come from the sender model.**  `Replay` takes the set of genuine `(run, counter)` pairs with runs ordered by counter, which is `Counter.runs_ordered`.
 - **Era keys after a restart are fresh** (`Replay.Step.gainKey`).  An era key obtained after a receiver restart is for an era later than every block delivered before it. The reason: its `dk` is generated after the restart, and the sender encapsulates to a new `EK` only for the era after the one it hears it in.  This step is argued in real time, so it is an assumption here.
-- **Timing becomes arithmetic.**  `keep_dk_margin` checks the inequality of 4.1.  That the inequality makes a `CT` arrive within `KEEP_DK - 1` eras is a real-time argument, so it is not formalized.
+- **Timing becomes arithmetic.**  `keep_dk_margin` checks the inequality of 4.1.  That the inequality makes a `CT` arrive within `KEEP_DK - 1` eras is a real-time argument, so it is not formalized.  The inequality has no term for the time packets spend on the path, which across the Internet is a round trip of up to a few tenths of a second and comes out of the margin (PROTOCOL-edge.md 4.1).
 
 ## Not covered by the edge link's models
 
 - The C code itself: memory safety, the lock-free rings and the snapshot box, and that `rs_decode` is a correct MDS decoder.  The models follow the code's rules line by line (cited in each file), but they are models.
 - The stall alarm's by-era and by-silence checks, and traffic-analysis resistance (fixed size and rate).  These are timing and information-flow properties outside this model.
-- Other traffic on the same physical channel, and the boundary controls PROTOCOL-edge.md 5.6 requires against it (single egress path, re-clocking gate, outer tag).  They are deployment requirements, not part of the protocol modelled here.
+- Other traffic leaving a data center, and the boundary controls PROTOCOL-edge.md 5.6 requires against it (single egress path, re-clocking gate, outer tag).  They are not part of the protocol modelled here, and are set aside for now: the limits are not enforced, and the operator is assumed to run every link at the right rates (PROTOCOL-edge.md section 8).  That a channel's rate bounds what a data center leaks rests on that assumption, and is not proved.  Nor is the sum over a data center's links (PROTOCOL-edge.md, "A data center's budget").  [`tools/link_budget.py`](../tools/link_budget.py) adds those bounds up and evaluates the inequality of 4.1 at whatever rates it is given, with the arithmetic of `Params.keepDkAt`; `ref/unit_tests.py` holds it to the rates the theorems list.  That is a calculation, not a theorem.
+- The low rates that the two rate rules use (PROTOCOL-edge.md 3.1, "Setting the rates", and section 8).  `Params` checks the timing from 400 forward and from 250 backward packets a second up, each with the other channel at its preset, and shows it failing below (`keep_dk_slow_fails`).  The floors under those, 220 forward and 125 backward, rest on the stale-`EK` rule once the two ends' eras differ, which is measured, not modelled.  Nor is a link with both channels on the backward preset modelled: `Params` evaluates the presets as they are paired, forward with backward.
 - Computational security bounds.
 
 ## Findings

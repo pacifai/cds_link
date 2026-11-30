@@ -407,4 +407,30 @@ _Static_assert((long)RECEIVE_POLL_US * 10 <= (long)BWD_M * 40 * 2000 && (long)RE
                "the receive poll must be a small fraction of an era, so the silence alarm is timed in eras");
 _Static_assert((int)RUN_ID_BYTES == (int)KDF_RUN_ID_BYTES, "the run id of the wire header is the one the root is derived with");
 _Static_assert(KEEP_DK == 3, "the schedule constants of PROTOCOL-edge.md 4.1");
+
+/* ------------------------------------------------------------------------ */
+/* 8. Classical mode: DEPRECATED, and switched off.                         */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * CLASSICAL_MODE   Whether the program accepts --mode classical, the exchange
+ *                  with X25519 alone.  Quantum-safe mode (pq) is the default
+ *                  and the only mode to deploy.
+ *   Why off: the link crosses the open Internet, where any network on the
+ *            path can record the traffic, and classical mode does not protect
+ *            a recording from someone who later has a quantum computer and
+ *            the PSK (PROTOCOL-edge.md 5.6 and section 8).
+ *   Range:   0 (off): --mode classical is refused.
+ *            1 (on):  it is accepted, with a warning at start-up.  For the
+ *                     classical runs of the end-to-end tests only.  Those
+ *                     remain until the classical code is taken out, and run
+ *                     only when asked: `make CLASSICAL=1 link` in tests/
+ *                     builds a program of its own with the switch on.
+ *   Present: 0.
+ */
+#ifndef CLASSICAL_MODE
+#define CLASSICAL_MODE 0
+#endif
+
+_Static_assert(CLASSICAL_MODE == 0 || CLASSICAL_MODE == 1, "CLASSICAL_MODE is a switch: 0 (off) or 1 (on)");
 #endif /* CONSTANTS_H */
