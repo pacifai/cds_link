@@ -184,8 +184,10 @@ enum {
 
     /*
      * READABLE_BYTES_PER_ERA_DEFAULT   The ceiling on readable output, per era (one second):
-     *   60,000 bytes = 0.48 Mbit/s, the rate of the edge link's backward channel, the
-     *   starting figure decided on 24 November 2026.  Set per link by signed policy.
+     *   60,000 bytes = 0.48 Mbit/s, the application data the edge link's backward channel
+     *   carried in its classical mode, kept as the starting figure decided on 24 November
+     *   2026; in quantum-safe mode that channel carries 0.41 Mbit/s.  Set per link by
+     *   signed policy.
      */
     READABLE_BYTES_PER_ERA_DEFAULT = 60000,
 

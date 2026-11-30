@@ -17,10 +17,11 @@ and the external the forward one, so PPS is the rate of the channel that leaves 
 and PEER_PPS the rate of the one that enters (the preset when left out).
 
 Everything is arithmetic on stated inputs.  Nothing here is measured, and nothing here enforces
-anything.  For now nothing does: the operator is assumed to run every link at the right rates
-(PROTOCOL-edge.md section 8), and this is the tool for working those out.  Holding a data center
-to the sum would be the work of the boundary controls of PROTOCOL-edge.md 5.6, which are not
-built.  The model (PROTOCOL-edge.md, "A data center's budget"):
+anything.  It is the network designers' tool for dividing a data center's budget among its
+links: they choose each link's rates and bake them into the link's hardware (PROTOCOL-edge.md
+section 8).  In this prototype the rates are start-up options that stand in for that, and nothing
+enforces them.  Holding a data center to the sum would be the work of the boundary controls of
+PROTOCOL-edge.md 5.6, which are not built.  The model (PROTOCOL-edge.md, "A data center's budget"):
 
   on the wire   packets a second times the packet size: every byte of the link's own packets,
                 before the IP and UDP headers.  A sender on a host that may be compromised can

@@ -27,7 +27,7 @@ An accelerator that holds model weights is joined to its host by PCIe.  A *guard
 - **wire / guarded profile**: the two kinds of policy.  *Wire* only seals the tunnel hop.  *Guarded* adds the allow-list, the sealed window and the cap on readable output.
 - **R**: payload carried per byte on the tunnel hop, over the same on a plain PCIe link: the throughput ratio.
 
-The protocol is [SPEC/PROTOCOL-guard.md](../SPEC/PROTOCOL-guard.md) (version 10); this page summarises it.  The guard is the second link in this repository.  The first, the [edge link](../edge) (version 9), joins data centers across the open Internet; the two share their key management ([../core](../core)) and no key.
+The protocol is [SPEC/PROTOCOL-guard.md](../SPEC/PROTOCOL-guard.md) (version 10); this page summarises it.  The guard is the second link in this repository.  The first, the [edge link](../edge) (version 9), joins data centers across the open Internet or across other networking infrastructure; the two share their key management ([../core](../core)) and no key.
 
 **Contents:** [What is here](#what-is-here) · [Security guarantees](#security-guarantees) · [What changed from the edge link](#what-changed-from-the-edge-link-and-what-was-given-up) · [What is not covered](#what-is-not-covered) · [Building and testing](#building-and-testing) · [softguard](#softguard) · [What the tests check](#what-the-tests-check) · [How fast it is](#how-fast-it-is-make-bench) · [Proofs](#proofs)
 
@@ -65,7 +65,7 @@ Each guarantee below holds in the C model and is checked by a scenario of the th
 **Against the host and the accelerator** (under the *guarded* policy profile).
 
 - The host reaches only the accelerator ranges on the allow-list.  Requests outside it are refused, and answered by the guard if they expect an answer.
-- Readable output never exceeds the cap, at any moment and across restarts: over `T` release intervals, at most `burst + T × cap per interval` bytes (`Governor.window_bound`).  The default is 60,000 bytes per era, 0.48 Mbit/s, the edge link's backward rate.
+- Readable output never exceeds the cap, at any moment and across restarts: over `T` release intervals, at most `burst + T × cap per interval` bytes (`Governor.window_bound`).  The default is 60,000 bytes per era, 0.48 Mbit/s: the application data the edge link's backward channel carried in its classical mode, kept as the starting figure.  In quantum-safe mode that channel carries 0.41 Mbit/s.
 - Sealed output shows the host nothing but how many records leave in each release interval.  The sizes, addresses, headers and order of the accelerator's writes are hidden, and the cap is charged for the count (`Governor.views_le`).
 - Sealed records that the host altered, spliced or invented are not restored to the accelerator.
 

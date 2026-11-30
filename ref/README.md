@@ -303,12 +303,12 @@ Each channel is a `ProtocolConfig`. `forward_config()` and `backward_config()` r
 
 An era must have room for two full carousel passes, `era_blocks × key_rows ≥ 2 × cycle` (PROTOCOL-edge.md 3.1); `Peer` checks this at start-up.
 
-**The rate of a channel that leaves a data center is an exfiltration bound.** It caps what can leak out through this link. Both channels' rates are yours to set (`interval`), and two rules say where (PROTOCOL-edge.md, "Where the link runs"):
+**The rate of a channel that leaves a data center is an exfiltration bound.** It caps what can leak out through this link. In a deployment the network designers fix both channels' rates in the link's hardware; here you set each as the channel's `interval`, which stands in for that, and two rules say where (PROTOCOL-edge.md, "Where the link runs"):
 
 - **One end holds weights.** It is the enclave, and the backward channel is the limit: set it to the leak rate you accept, down to 250 packets a second (`backward_config(interval=1/250)`), or 125 if the forward channel is at its floor. The forward channel runs at 220 packets a second or more, about 1.2 Mbit/s, and as fast above that as the two hosts sustain (`network_tests.py scale`).
 - **Both ends hold weights.** The forward channel runs at its floor (`forward_config(interval=1/220)`), since it leaves a data center too, and the backward channel at 1,220 packets a second (1 Mbit/s) or lower.
 
-Bounds add over a data center's links, so its limit is a budget for their sum, and each link counts for what its leaving channel puts on the wire: 128 kB a second at the backward preset, against 51 kB a second of application data, which is what it counts for only behind a trusted hardware sender (PROTOCOL-edge.md, "A data center's budget"). [`../tools/link_budget.py`](../tools/link_budget.py) adds a data center's links up and checks their rates. Nothing enforces a rate for now: you are assumed to set the right ones (PROTOCOL-edge.md section 8). The floors keep the two ends' eras within a factor of two of each other, and below 400 forward or 250 backward packets a second they are measured, not proved (PROTOCOL-edge.md 3.1, "Setting the rates").
+Bounds add over a data center's links, so its limit is a budget for their sum, and each link counts for what its leaving channel puts on the wire: 128 kB a second at the backward preset, against 51 kB a second of application data, which is what it counts for only behind a trusted hardware sender (PROTOCOL-edge.md, "A data center's budget"). [`../tools/link_budget.py`](../tools/link_budget.py) adds a data center's links up and checks their rates. Nothing in this prototype enforces a rate for now: you are assumed to set the right ones (PROTOCOL-edge.md section 8). The floors keep the two ends' eras within a factor of two of each other, and below 400 forward or 250 backward packets a second they are measured, not proved (PROTOCOL-edge.md 3.1, "Setting the rates").
 
 Every channel setting here is per direction, not only the rate, so the forward channel can also be given the backward preset outright (`send_cfg` and `recv_cfg` both from `backward_config()`), which the C peer cannot. No test here runs that.
 
@@ -561,7 +561,7 @@ The scenario "Stolen identity key + pre-shared key" passes: the holder of one en
 
 13. **Not hardened.** Pure Python: keys cannot be reliably zeroized, and the hot path is not constant-time. A production version belongs in a native runtime that provides both; the C port in [`edge`](../edge) is one.
 14. **One host understates the rate.** Both ends share its processors. Two hosts sustain higher rates.
-15. **The limits are not enforced.** A channel's rate is the `interval` it is configured with, and the operator is assumed to configure the right ones. Nothing holds a sender to its rate, or stops a compromised host from sending faster or by another route; the boundary controls that would are set aside for now (PROTOCOL-edge.md 5.6 and section 8).
+15. **The limits are not enforced.** A channel's rate is the `interval` it is configured with, which stands in for the rate a deployment bakes into the link's hardware, and whoever runs it is assumed to configure the right ones. Nothing here holds a sender to its rate, or stops a compromised host from sending faster or by another route. Even fixed in hardware, a link's rate does not stop other traffic leaving a data center, or hold the data center to the sum over its links; the boundary controls that would are set aside for now (PROTOCOL-edge.md 5.6 and section 8).
 
 ---
 

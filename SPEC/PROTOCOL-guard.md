@@ -2,7 +2,7 @@
 
 This is the protocol of the *guard*: a pair of devices placed in a PCIe link between a host and an accelerator.  The *host guard* faces the host's root port, the *accelerator guard* faces the accelerator, and everything between the two guards is sealed.  It is implemented as a C model of the hardware with the control plane as firmware ([guard/](../guard)), and in [Python](../ref/guard_ref.py) for the parts both must agree on byte for byte.
 
-It is the second protocol in this repository.  The first, [version 9](PROTOCOL-edge.md), joins data centers across the open Internet and stays as it is.  The two share their key schedule and most of their code ([core/](../core)); they share no key, even when given the same passphrase.
+It is the second protocol in this repository.  The first, [version 9](PROTOCOL-edge.md), joins data centers across the open Internet or across other networking infrastructure, and stays as it is.  The two share their key schedule and most of their code ([core/](../core)); they share no key, even when given the same passphrase.
 
 What carries over from version 9, and what does not:
 
@@ -357,7 +357,7 @@ bytes, up to `burst_bytes`, and the queue is released from its head: a sealed re
 burst_bytes + T × readable_bytes_per_era / release_intervals_per_era        bytes
 ```
 
-The bucket and the release clock belong to the guard, not to the run: a restart does not refill them.  The default cap is 60,000 bytes per era, 0.48 Mbit/s, the rate of version 9's backward channel.  It is a ceiling per link; the edge links still bound the total for the data center.
+The bucket and the release clock belong to the guard, not to the run: a restart does not refill them.  The default cap is 60,000 bytes per era, 0.48 Mbit/s: the application data version 9's backward channel carried in its classical mode, kept as the starting figure.  In quantum-safe mode that channel carries 0.41 Mbit/s.  It is a ceiling per link; the edge links still bound the total for the data center.
 
 Release at intervals is also the re-timing gate that version 9 asks of whatever stands at a data center's edge: the moment readable output appears is the governor's, not the workload's.
 
