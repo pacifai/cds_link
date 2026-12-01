@@ -1541,7 +1541,7 @@ static const struct {
     { "Dropping cells",                             dropping_cells, false },
     { "Replaying cells",                            replaying_cells, false },
     { "Reordering cells",                           reordering_cells, false },
-    { "Dropping the cells before a key change",     dropping_cells_before_a_key_change, false },
+    { "Dropping the cells before a key change",     dropping_cells_before_a_key_change, true },
     { "Delaying the stream",                        delaying_the_stream, false },
     { "Replaying a recorded earlier run",           replaying_an_earlier_run, false },
     { "Injecting HELLOs",                           injecting_hellos, true },

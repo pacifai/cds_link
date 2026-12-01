@@ -1,12 +1,12 @@
 /-!
 # The guard's numbers (PROTOCOL-guard.md 1, 2.5, 4.3, 6.3; `guard_constants.h`, `tools/rcalc.py`)
 
-Every figure the guard's specification and the proposal state, checked by evaluation in the
+Every figure the guard's specification and `tools/rcalc.py` state, checked by evaluation in the
 kernel.  The constants are copied from `guard/include/guard_constants.h`.
 
 * `cell_layout`, `objects_fit`, `credit_covers_a_cell`: the cell and what it must hold.
 * `r_table`, `r_at_least_099`, `r_2048_falls_short`: the throughput ratio R of a guarded link
-  against a plain one: the table of the proposal, R ≥ 0.99 for every payload size the accelerator
+  against a plain one: the table `tools/rcalc.py` prints, R ≥ 0.99 for every payload size the accelerator
   may use, and why the cell is 4,096 bytes and not 2,048.
 * `cells_per_era_table`, `grace_fits_usage_limit`, `grace_is_largest`: how many cells one key
   seals in an era at PCIe 5.0, 6.0 and 7.0 x16, and the grace eras that keep one key under
@@ -59,7 +59,7 @@ def rFlitDen (cell : Nat) : Nat := tlpHeaderBytes + cell
 /-- 1000 R, rounded to the nearest. -/
 def mille (num den : Nat) : Nat := (2000 * num + den) / (2 * den)
 
-/-- The proposal's table for 4,096-byte cells: 1.019, 1.005, 0.998, 0.994, 0.992, and 0.992 in flit mode. -/
+/-- `tools/rcalc.py`'s table for 4,096-byte cells: 1.019, 1.005, 0.998, 0.994, 0.992, and 0.992 in flit mode. -/
 theorem r_table :
     [256, 512, 1024, 2048, 4096].map (fun p => mille (rNum 4096 p) (rDen 4096 p)) = [1019, 1005, 998, 994, 992] ∧
     mille (rFlitNum 4096) (rFlitDen 4096) = 992 ∧

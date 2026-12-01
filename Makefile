@@ -22,7 +22,7 @@
 #                    PYTHON=... selects the interpreter
 #   make clean       remove everything the Makefiles built
 #
-# The edge link (protocol version 9: between data centers, over the open Internet or another network)
+# The edge link (protocol version 9: a weight enclave and its agents, or data centers; designed for the open Internet)
 #   make link        its end-to-end tests only (need real-time priority; see below)
 #   make tsan        its lock-free mailboxes (stream, ring) under ThreadSanitizer
 #   make interop     the C peer against the Python reference (needs the Python above; see
@@ -36,7 +36,7 @@
 #                    SCALE_ARGS="--pps-list 1000,2000" passes options)
 #   make bench-link  processor time per packet on the link's own paths and per era's key exchange:
 #                    Table 3 of docs/Overview.pptx for the C
-#   make budget      what can leave a data center by its edge links (tools/link_budget.py): each link on
+#   make budget      what can leave an enclave by its edge links (tools/link_budget.py): each link on
 #                    the wire and as application data, the sum, the time the weights would take, and
 #                    whether each link's rates are ones the protocol holds at.  BUDGET_ARGS names the
 #                    links: BUDGET_ARGS="--hold-days 365 enclave:250:2000 external:220:500"
@@ -67,6 +67,7 @@
 #   make demo-check  validate every recorded trace against the trace format in demos/README.md
 #   make demos       both of the above, then demos/dist: one folder to host and one self-contained page
 #                    per demo (DEMO_BUNDLE_ARGS passes options to tools/demo_bundle.py)
+#   To publish them unlisted inside another site (demo.pacif.ai): python3 tools/demo_publish.py --into DIR
 #
 # A suite runs to completion even when an earlier one failed; the exit status is non-zero if any
 # failed.  Each directory's own Makefile runs its suite alone (core/primitives/README.md,

@@ -2185,10 +2185,10 @@ class TestClassicalSwitch(SeededTest):
 
 
 # ===========================================================================
-# tools/link_budget.py: what leaves a data center by its links
+# tools/link_budget.py: what leaves an enclave by its links
 # ===========================================================================
 class TestLinkBudget(SeededTest):
-    """tools/link_budget.py, the calculator of PROTOCOL-edge.md "A data center's budget": its numbers
+    """tools/link_budget.py, the calculator of PROTOCOL-edge.md "An enclave's budget": its numbers
     against this reference's presets, its arithmetic against the figures the documents give, and
     its two checks on a link's rates against the cases the specification and formal/ state."""
 
@@ -2229,7 +2229,7 @@ class TestLinkBudget(SeededTest):
         its goodput and wire rate are the ones the reference's configuration gives."""
         B = self.B
         for ch, preset in ((B.FORWARD, L.forward_config), (B.BACKWARD, L.backward_config)):
-            for pps in (50, 90, 100, 125, 150, 189, 200, 206, 218, 220, 250, 399, 400, 449, 450, 500, 1000, 2000,
+            for pps in (50, 90, 100, 125, 150, 189, 200, 207, 219, 220, 250, 399, 400, 449, 450, 500, 1000, 2000,
                         3333, 4000, 8000, 16000, 50000):
                 cfg = preset(interval=1.0 / pps)
                 self.assertEqual(B.era_blocks(ch, pps), cfg.era_blocks, f"{ch.name} at {pps}")
@@ -2238,8 +2238,8 @@ class TestLinkBudget(SeededTest):
                 self.assertAlmostEqual(B.wire(ch, pps), cfg.packet_size / cfg.interval, delta=1e-6 * pps)
 
     def test_the_figures_of_the_documents(self):
-        """The two figures of each setting the documents name (PROTOCOL-edge.md 5.5 and "A data
-        center's budget"): the presets, the backward floors, the forward floor."""
+        """The two figures of each setting the documents name (PROTOCOL-edge.md 5.5 and "An
+        enclave's budget"): the presets, the backward floors, the forward floor."""
         B = self.B
         self.assertEqual((B.wire(B.BACKWARD, 500), B.goodput(B.BACKWARD, 500)), (128000, 51250))       # 1.02, 0.41 Mbit/s
         self.assertEqual((B.wire(B.BACKWARD, 250), B.goodput(B.BACKWARD, 250)), (64000, 25625))
@@ -2254,25 +2254,26 @@ class TestLinkBudget(SeededTest):
         self.assertAlmostEqual(days(B.goodput(B.FORWARD, 220)), 79.3, places=1)        # about 80 days
 
     def test_the_floors_are_those_of_the_specification(self):
-        """PROTOCOL-edge.md 3.1: the forward floor is 206 beside a backward channel at 450 or more,
-        the backward floor 218 beside a forward channel at 400 or more and 120 beside one at its
+        """PROTOCOL-edge.md 3.1: the forward floor is 207 beside a backward channel at 450 or more,
+        the backward floor 219 beside a forward channel at 400 or more and 120 beside one at its
         own floor of 220; rates the specification records as run are not below a floor, and the
         ones it records as stalling are."""
         B = self.B
-        self.assertEqual([B.lowest_rate(B.FORWARD, B.BACKWARD, b) for b in (450, 500, 1000)], [206, 206, 206])
-        self.assertEqual([B.lowest_rate(B.BACKWARD, B.FORWARD, f) for f in (400, 2000, 16000)], [218, 218, 218])
+        self.assertEqual([B.lowest_rate(B.FORWARD, B.BACKWARD, b) for b in (450, 500, 1000)], [207, 207, 207])
+        self.assertEqual([B.lowest_rate(B.BACKWARD, B.FORWARD, f) for f in (400, 2000, 16000)], [219, 219, 219])
         self.assertEqual(B.lowest_rate(B.BACKWARD, B.FORWARD, 220), 120)
-        for f, b in ((2000, 500), (220, 500), (206, 500), (2000, 250), (2000, 218), (220, 125), (189, 400),
+        for f, b in ((2000, 500), (220, 500), (207, 500), (2000, 250), (2000, 219), (220, 125), (189, 400),
                      (150, 250), (90, 125)):
             self.assertNotEqual(B.check_rates(f, b).verdict, "fails", f"{f} forward, {b} backward")
-        for f, b, slow, lowest in ((200, 500, B.FORWARD, 206), (189, 500, B.FORWARD, 206), (2000, 150, B.BACKWARD, 218)):
+        for f, b, slow, lowest in ((200, 500, B.FORWARD, 207), (206, 500, B.FORWARD, 207), (189, 500, B.FORWARD, 207),
+                                   (2000, 150, B.BACKWARD, 219), (2000, 218, B.BACKWARD, 219)):
             r = B.check_rates(f, b)
             self.assertEqual((r.verdict, r.slow, r.lowest), ("fails", slow, lowest), f"{f} forward, {b} backward")
             self.assertGreater(r.ratio, 2.0)
         self.assertFalse(B.check_rates(220, 500).at_floor)            # 220 and 250 leave a margin
         self.assertFalse(B.check_rates(2000, 250).at_floor)
-        self.assertTrue(B.check_rates(206, 500).at_floor)             # the floors themselves leave none
-        self.assertTrue(B.check_rates(2000, 218).at_floor)
+        self.assertTrue(B.check_rates(207, 500).at_floor)             # the floors themselves leave none
+        self.assertTrue(B.check_rates(2000, 219).at_floor)
         self.assertTrue(B.check_rates(220, 125).at_floor)
 
     def test_the_timing_check_agrees_with_the_proofs(self):
@@ -2332,7 +2333,7 @@ class TestLinkBudget(SeededTest):
         self.assertEqual(status, 1)                              # a tenth of the weights: a tenth of the budget
         status, out = self.run_tool("enclave:150:2000")
         self.assertEqual(status, 1)
-        self.assertIn("BELOW THE FLOOR of 218", out)
+        self.assertIn("BELOW THE FLOOR of 219", out)
         status, out = self.run_tool()
         self.assertEqual(status, 0)
         self.assertNotIn("the sum", out)

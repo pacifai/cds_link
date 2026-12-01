@@ -45,8 +45,8 @@ There is no register that returns a key, a salt or a counter, and none that sele
 
 | Offset | Register | Access | C call | Contents |
 |---|---|---|---|---|
-| 0x200 | `CTRL_TX` | W | `csr_ctrl_send` | One control message (type, length, up to 4,072 bytes), queued for the next CTRL cells; a status bit says the queue of 8 is full |
-| 0x208 | `CTRL_RX` | RC | `csr_ctrl_recv` | The oldest control message received, and a valid bit.  If 8 are waiting when another arrives, the run ends with the control-overflow alarm |
+| 0x200 | `CTRL_TX` | W | `csr_ctrl_send` | A port, not memory: firmware writes one control message (type, length, up to 4,072 bytes) through it, queued for the next CTRL cells; a status bit says the queue of 8 is full |
+| 0x208 | `CTRL_RX` | RC | `csr_ctrl_recv` | A port like `CTRL_TX`: the oldest control message received, and a valid bit.  If 8 are waiting when another arrives, the run ends with the control-overflow alarm |
 
 Control messages and HELLOs are the only cell contents firmware ever sees or supplies.
 

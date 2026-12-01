@@ -226,10 +226,10 @@ ROLES = ("enclave", "external")
 MODES = ("classical", "pq")
 EXCHANGES = MODES          # the mode names, for command-line choices
 
-# Classical mode is DEPRECATED, and switched off.  The link crosses the open Internet, where any network on
-# the path can record the traffic, and classical mode does not protect a recording from someone who later
-# has a quantum computer and the PSK (PROTOCOL-edge.md 5.6 and section 8).  Quantum-safe mode ("pq") is the
-# only mode to deploy and the default of every tool here.
+# Classical mode is DEPRECATED, and switched off.  The long-term strength of classical cryptography is uncertain
+# (a quantum computer, or new attacks such as AI-driven ones), and classical mode does not protect a recording from
+# someone who later breaks X25519 and holds the PSK (PROTOCOL-edge.md 5.6 and section 8).  Quantum-safe mode ("pq")
+# is the only mode to deploy and the default of every tool here.
 #   False (off): a Peer refuses mode="classical", so no link runs in it.
 #   True  (on):  it is accepted, with a warning.  For the tests only, which go on checking the classical code
 #                until it is taken out: unit_tests.py sets secure_link.CLASSICAL_MODE = True, and the

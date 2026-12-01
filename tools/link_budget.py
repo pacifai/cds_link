@@ -1,27 +1,28 @@
 #!/usr/bin/env python3
-"""link_budget.py -- what can leave a data center through its edge links, from the numbers in
+"""link_budget.py -- what can leave an enclave through its edge links, from the numbers in
 edge/include/constants.h: for each link the channel that leaves, on the wire and as application
 data, what the link counts for, the sum over the links, and how long the weights would take to
 leave at that rate.  It also checks each link's two rates against PROTOCOL-edge.md 3.1 and 4.1.
 
     python3 tools/link_budget.py                          the presets and the floors, one link each
     python3 tools/link_budget.py enclave:500:2000 enclave:250:2000 external:220:500
-                                                          one data center's three links, added up
+                                                          one enclave's three links, added up
     python3 tools/link_budget.py --hold-days 365 enclave:250:2000 enclave:250:2000
                                                           the same against a budget: the weights in a year
     python3 tools/link_budget.py --weights-gb 400 ...     another size of weights (default 1000: 1 TB)
 
-A link is ROLE:PPS[:PEER_PPS][:trusted], the options this data center's end of it is started
+A link is ROLE:PPS[:PEER_PPS][:trusted], the options this enclave's end of it is started
 with (cdslink --role ROLE --pps PPS --peer-pps PEER_PPS).  The enclave sends the backward channel
-and the external the forward one, so PPS is the rate of the channel that leaves this data center
+and the external the forward one, so PPS is the rate of the channel that leaves this enclave
 and PEER_PPS the rate of the one that enters (the preset when left out).
 
-Everything is arithmetic on stated inputs.  Nothing here is measured, and nothing here enforces
-anything.  It is the network designers' tool for dividing a data center's budget among its
+An enclave is a network that holds weights: a weight enclave, whose link to its agents subnet is
+the main use, or a data center.  Everything is arithmetic on stated inputs.  Nothing here is
+measured, and nothing here enforces anything.  It is the network designers' tool for dividing an enclave's budget among its
 links: they choose each link's rates and bake them into the link's hardware (PROTOCOL-edge.md
 section 8).  In this prototype the rates are start-up options that stand in for that, and nothing
-enforces them.  Holding a data center to the sum would be the work of the boundary controls of
-PROTOCOL-edge.md 5.6, which are not built.  The model (PROTOCOL-edge.md, "A data center's budget"):
+enforces them.  Holding an enclave to the sum would be the work of the boundary controls of
+PROTOCOL-edge.md 5.6, which are not built.  The model (PROTOCOL-edge.md, "An enclave's budget"):
 
   on the wire   packets a second times the packet size: every byte of the link's own packets,
                 before the IP and UDP headers.  A sender on a host that may be compromised can
@@ -29,8 +30,8 @@ PROTOCOL-edge.md 5.6, which are not built.  The model (PROTOCOL-edge.md, "A data
   as data       the part a correct sender gives to application data: the data rows of each
                 block, less the symbol header.  A link whose sender is the trusted hardware of
                 5.6 counts for this much instead: add :trusted.
-  the sum       bounds add.  The data center's limit is the sum of what its links count for.
-  the budget    the size of the weights divided by the time the data center must hold out.
+  the sum       bounds add.  The enclave's limit is the sum of what its links count for.
+  the budget    the size of the weights divided by the time the enclave must hold out.
   the rates     two checks on each link's pair of rates, in quantum-safe mode:
                   the floor (3.1): the eras of the two ends must stay within a factor of two of
                   each other, or the key exchange does not keep up and data waits;
@@ -42,8 +43,10 @@ The exit status is 1 when a link is below its floor or the sum is over the budge
 command line it cannot read, and 0 otherwise.
 """
 import argparse
+import math
 import sys
 from collections import namedtuple
+from fractions import Fraction
 
 # edge/include/constants.h; the presets of ref/secure_link.py are the same, and ref/unit_tests.py
 # (TestLinkBudget) holds these numbers to them.  Key rows and carousel fragments are the
@@ -98,8 +101,10 @@ def goodput(ch, pps):
 
 def lowest_rate(ch, other, other_pps):
     """The lowest rate of `ch`, in whole packets a second, that keeps its eras within a factor of
-    two of the other channel's while that one runs at `other_pps` (PROTOCOL-edge.md 3.1)."""
-    return int(2 * cycle_blocks(ch) * ch.block / (2 * era_seconds(other, other_pps)))
+    two of the other channel's while that one runs at `other_pps` (PROTOCOL-edge.md 3.1).  Rounded
+    up, and in exact arithmetic: a rate one below would leave the eras just over a factor of two."""
+    other_era = Fraction(era_blocks(other, other_pps) * other.block, other_pps)
+    return math.ceil(cycle_blocks(ch) * ch.block / other_era)
 
 
 Rates = namedtuple("Rates", "verdict at_floor ratio spare slow lowest")
@@ -208,9 +213,9 @@ def print_notes(rows):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("links", nargs="*", metavar="ROLE:PPS[:PEER_PPS][:trusted]",
-                    help="one data center's links; with none, the presets and the floors")
+                    help="one enclave's links; with none, the presets and the floors")
     ap.add_argument("--weights-gb", type=float, default=1000, help="size of the weights in GB (default 1000)")
-    ap.add_argument("--hold-days", type=float, help="days the data center must hold out: sets the budget")
+    ap.add_argument("--hold-days", type=float, help="days the enclave must hold out: sets the budget")
     args = ap.parse_args(argv)
     if args.weights_gb <= 0 or (args.hold_days is not None and args.hold_days <= 0):
         ap.error("--weights-gb and --hold-days are greater than 0")
@@ -220,11 +225,11 @@ def main(argv=None):
     except ValueError as e:
         ap.error(str(e))
 
-    print(f"What leaves a data center by its edge links (quantum-safe mode; weights of {args.weights_gb:g} GB)")
+    print(f"What leaves an enclave by its edge links (quantum-safe mode; weights of {args.weights_gb:g} GB)")
     if not args.links:
         print_rows(rows, weights, [f"{label}: {text}" for label, text in REFERENCE])
         print_notes(rows)
-        print("  These are separate links, one a line, so no sum is printed.  Name a data center's links to add them up.")
+        print("  These are separate links, one a line, so no sum is printed.  Name an enclave's links to add them up.")
         return 0
 
     print_rows(rows, weights)

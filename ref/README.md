@@ -4,7 +4,7 @@
 
 The slides, [`Overview.pptx`](../docs/Overview.pptx) in [`docs`](../docs), present the approach, with the measured results of the threat suite, the micro-benchmarks and the live throughput sweep.  The figures are those of [`link_tests.py`](link_tests.py) here, measured on 2026-11-20 on an Apple M3 Pro; the slide notes say how.
 
-A secure link across the open Internet between two ends: the **enclave**, inside a data center that holds model weights, and the **external**, which is a gateway facing the Internet or another data center. Between data centers the path may also be some other networking infrastructure; the link is the same.
+A secure link between two ends: the **enclave**, inside a network that holds model weights, and the **external**, the other end. Its main use joins a weight enclave to an agents subnet, whose gateway is the external: the agents' requests go in on the forward channel and the model's answers come out on the backward one. The two are usually on one local network and may be across a wide-area one. The same link joins two data centers, or a data center and the Internet, over the Internet or some other networking infrastructure. The open Internet is the case it is designed against.
 
 The link is two independent one-way UDP channels (data diodes):
 
@@ -15,7 +15,7 @@ The link is two independent one-way UDP channels (data diodes):
              backward: 256-byte packets, 500 per second            (defaults)
 ```
 
-The defaults are unequal on purpose.  A channel that leaves a data center is held to a low rate, which bounds what can be exfiltrated through it; a channel that enters one is not, and can be much faster (PROTOCOL-edge.md, "Where the link runs").
+The defaults are unequal on purpose.  A channel that leaves an enclave is held to a low rate, which bounds what can be exfiltrated through it; a channel that enters one is not, and can be much faster (PROTOCOL-edge.md, "Where the link runs").
 
 Each channel sends fixed-size packets at a constant rate, with decoys (symbol type `dummy`) when idle, so traffic analysis reveals neither timing nor volume. Every packet is sealed with AEAD. Losses are repaired by forward error correction (FEC), never retransmission; nothing is acknowledged. Keys are renewed about once a second, in numbered **eras**, by an independent key exchange per direction, which gives forward secrecy and post-compromise security.
 
@@ -26,7 +26,7 @@ Two modes differ only in the key exchange:
 | `classical` | X25519 |
 | `pq` (quantum-safe) | Hybrid X25519 + ML-KEM-768 |
 
-Only `pq` is in use. **Classical mode is deprecated and switched off** (`secure_link.CLASSICAL_MODE`): across the open Internet any network on the path can record the traffic, and classical mode does not protect a recording from someone who later has a quantum computer and the PSK. `secure_link.py` and `network_tests.py` run `pq` unless told otherwise and refuse `--mode classical`, and `Peer` refuses `mode="classical"`. The classical code remains until it is taken out. `unit_tests.py` switches the mode on and goes on checking it; the end-to-end tests (`link_tests.py`, and `pipe_tool.py` for the interop test) run `pq`, and run classical mode only when it is named, turning the switch on for that run.
+Only `pq` is in use. **Classical mode is deprecated and switched off** (`secure_link.CLASSICAL_MODE`): the long-term strength of classical cryptography is uncertain (a quantum computer, or new attacks such as AI-driven ones), and classical mode does not protect a recording from someone who later breaks X25519 and holds the PSK. `secure_link.py` and `network_tests.py` run `pq` unless told otherwise and refuse `--mode classical`, and `Peer` refuses `mode="classical"`. The classical code remains until it is taken out. `unit_tests.py` switches the mode on and goes on checking it; the end-to-end tests (`link_tests.py`, and `pipe_tool.py` for the interop test) run `pq`, and run classical mode only when it is named, turning the switch on for that run.
 
 > **Status.** A complete, tested reference implementation in Python, not a hardened production library. See [Limitations](#limitations).
 
@@ -303,12 +303,12 @@ Each channel is a `ProtocolConfig`. `forward_config()` and `backward_config()` r
 
 An era must have room for two full carousel passes, `era_blocks × key_rows ≥ 2 × cycle` (PROTOCOL-edge.md 3.1); `Peer` checks this at start-up.
 
-**The rate of a channel that leaves a data center is an exfiltration bound.** It caps what can leak out through this link. In a deployment the network designers fix both channels' rates in the link's hardware; here you set each as the channel's `interval`, which stands in for that, and two rules say where (PROTOCOL-edge.md, "Where the link runs"):
+**The rate of a channel that leaves an enclave is an exfiltration bound.** It caps what can leak out through this link. In a deployment the network designers fix both channels' rates in the link's hardware; here you set each as the channel's `interval`, which stands in for that, and two rules say where (PROTOCOL-edge.md, "Where the link runs"):
 
 - **One end holds weights.** It is the enclave, and the backward channel is the limit: set it to the leak rate you accept, down to 250 packets a second (`backward_config(interval=1/250)`), or 125 if the forward channel is at its floor. The forward channel runs at 220 packets a second or more, about 1.2 Mbit/s, and as fast above that as the two hosts sustain (`network_tests.py scale`).
-- **Both ends hold weights.** The forward channel runs at its floor (`forward_config(interval=1/220)`), since it leaves a data center too, and the backward channel at 1,220 packets a second (1 Mbit/s) or lower.
+- **Both ends hold weights.** The forward channel runs at its floor (`forward_config(interval=1/220)`), since it leaves an enclave too, and the backward channel at 1,220 packets a second (1 Mbit/s) or lower.
 
-Bounds add over a data center's links, so its limit is a budget for their sum, and each link counts for what its leaving channel puts on the wire: 128 kB a second at the backward preset, against 51 kB a second of application data, which is what it counts for only behind a trusted hardware sender (PROTOCOL-edge.md, "A data center's budget"). [`../tools/link_budget.py`](../tools/link_budget.py) adds a data center's links up and checks their rates. Nothing in this prototype enforces a rate for now: you are assumed to set the right ones (PROTOCOL-edge.md section 8). The floors keep the two ends' eras within a factor of two of each other, and below 400 forward or 250 backward packets a second they are measured, not proved (PROTOCOL-edge.md 3.1, "Setting the rates").
+Bounds add over an enclave's links, so its limit is a budget for their sum, and each link counts for what its leaving channel puts on the wire: 128 kB a second at the backward preset, against 51 kB a second of application data, which is what it counts for only behind a trusted hardware sender (PROTOCOL-edge.md, "An enclave's budget"). [`../tools/link_budget.py`](../tools/link_budget.py) adds an enclave's links up and checks their rates. Nothing in this prototype enforces a rate for now: you are assumed to set the right ones (PROTOCOL-edge.md section 8). The floors keep the two ends' eras within a factor of two of each other, and below 400 forward or 250 backward packets a second they are measured, not proved (PROTOCOL-edge.md 3.1, "Setting the rates").
 
 Every channel setting here is per direction, not only the rate, so the forward channel can also be given the backward preset outright (`send_cfg` and `recv_cfg` both from `backward_config()`), which the C peer cannot. No test here runs that.
 
@@ -483,7 +483,7 @@ python3 link_tests.py [WHAT] [MODE ...]
 
 ### Threat model
 
-The adversary controls the network and may observe, inject, modify, drop, reorder, delay and replay packets in both directions, and may obtain one of the PSK's two shares. The network is the open Internet, so this adversary is every network on the path, and any host at all can at least send packets to an end's address. Quantum-safe mode also assumes harvest-now-decrypt-later: recorded traffic, a future quantum computer, and a leaked PSK. Which secret protects against what:
+The adversary controls the network and may observe, inject, modify, drop, reorder, delay and replay packets in both directions, and may obtain one of the PSK's two shares. The network is assumed to be the open Internet, the case the link is designed against, so this adversary is every network on the path, and any host at all can at least send packets to an end's address. Quantum-safe mode also assumes harvest-now-decrypt-later: recorded traffic, a future quantum computer, and a leaked PSK. Which secret protects against what:
 
 | Job | Provided by | If the PSK leaks (both shares) |
 |---|---|---|
@@ -527,7 +527,7 @@ Rates depend on the host; measure with `python3 link_tests.py bench` (per-packet
   | backward | classical | 1 of 8 | 0.48 Mbit/s |
   | backward | quantum-safe | 2 of 8 | 0.41 Mbit/s |
 
-  The backward channel leaves a data center and its rate is the exfiltration bound, so less goodput there is no loss to security. `ProtocolConfig.describe()` prints both figures for any configuration: the constant rate the channel puts on the wire, which is what the link counts for (1.02 Mbit/s at the backward preset), and the goodput, which is what it counts for only behind a trusted hardware sender.
+  The backward channel leaves an enclave and its rate is the exfiltration bound, so less goodput there is no loss to security. `ProtocolConfig.describe()` prints both figures for any configuration: the constant rate the channel puts on the wire, which is what the link counts for (1.02 Mbit/s at the backward preset), and the goodput, which is what it counts for only behind a trusted hardware sender.
 - **Timing degrades before throughput.** Packets start leaving late well below the per-packet processing ceiling, because each peer's threads share Python's GIL. The C port, with a dedicated transmit core, holds timing much closer to that ceiling.
 
 ### Limitations
@@ -536,7 +536,7 @@ Rates depend on the host; measure with `python3 link_tests.py bench` (per-packet
 
 Reported as GAP by the threat suite.
 
-1. **Classical mode against a quantum computer.** Recorded classical-mode traffic can be decrypted by an attacker who later has a quantum computer and the PSK. Across the open Internet that is in scope, since any network on the path can record: that is why classical mode is deprecated and switched off (PROTOCOL-edge.md section 8).
+1. **Classical mode against a quantum computer.** Recorded classical-mode traffic can be decrypted by an attacker who later has a quantum computer and the PSK. Across the open Internet that is in scope, since any network on the path can record.  Classical mode is deprecated and switched off for a broader reason that holds on any path: the long-term strength of classical cryptography is uncertain, against a quantum computer or new attacks such as AI-driven ones (PROTOCOL-edge.md section 8).
 
 The scenario "Stolen identity key + pre-shared key" passes: the holder of one end's identity key and the PSK can start a run the other end adopts (a denial of service), but cannot key an era or deliver data, because every era key is bound to both ends' identities and nothing travels under `K0`.
 
@@ -550,10 +550,10 @@ The scenario "Stolen identity key + pre-shared key" passes: the holder of one en
 
 5. **No attestation binding.** Nothing proves an identity key lives in genuine enclave hardware. Establish that at provisioning.
 6. **No key rotation.** Replacing the PSK or an identity key requires a restart.
-7. **Metadata is visible.** Endpoints, packet rate and size, the run id and the packet counter can be observed. On the Internet every network on the path sees which data centers are linked and when an end restarts. Tunnel the link to hide them.
-8. **Loss beyond the FEC budget is permanent.** A block that loses more than `r` packets is gone; nothing is retransmitted. For bursty loss, raise `r`. Interleaving would also help but is not implemented, and is left until a real path has been measured; that path may be the Internet or other infrastructure between data centers. Internet paths tend to lose packets in bursts, and a faster channel's blocks are shorter in time, so the same outage costs more of them (PROTOCOL-edge.md 5.2).
+7. **Metadata is visible.** Endpoints, packet rate and size, the run id and the packet counter can be observed. On the Internet every network on the path sees which sites are linked and when an end restarts; on a local network, every host that can watch the path does. Tunnel the link to hide them.
+8. **Loss beyond the FEC budget is permanent.** A block that loses more than `r` packets is gone; nothing is retransmitted. For bursty loss, raise `r`. Interleaving would also help but is not implemented, and is left until a real path has been measured; that path may be a local network between an enclave and its agents subnet, the Internet, or other infrastructure between data centers. Internet paths tend to lose packets in bursts, and a faster channel's blocks are shorter in time, so the same outage costs more of them (PROTOCOL-edge.md 5.2).
 9. **A lost block leaves a hole.** Delivery is in order, so a lost block's bytes are missing from the stream and a `"loss"` alarm is raised. The application must resynchronise; the record framing in [`network_tests.py`](network_tests.py) is one way.
-10. **Pairwise only.** One external and one enclave. More ends need a link each, with its own keys. A data center joined to several others runs one link per peer, and the exfiltration bounds of those links add: the data center's limit is a budget for their sum (PROTOCOL-edge.md, "A data center's budget").
+10. **Pairwise only.** One external and one enclave. More ends need a link each, with its own keys. Many agents share one link through a gateway at each end, which the application supplies. An enclave joined to several peers runs one link per peer, and the exfiltration bounds of those links add: the enclave's limit is a budget for their sum (PROTOCOL-edge.md, "An enclave's budget").
 11. **MTU and buffers.** The sockets are IPv4. Keep `packet_size` at or below about 1,200 bytes to avoid fragmentation. The kernel may grant smaller socket buffers than requested (Linux: `net.core.rmem_max`); `peer.socket_buffers` shows what was granted. Filtering by source address in front of the receiver sheds floods.
 12. **The counter file can be rolled back.** A restored older counter file makes the sender reuse counters; the keys are fresh (the run id is), so no nonce is reused, but the receiver rejects the reused counters until they pass its high-water mark: a lock-out, reported by the stall alarm, cleared by resetting the receiver's high-water file. A hardware monotonic counter would remove the case.
 
@@ -561,7 +561,7 @@ The scenario "Stolen identity key + pre-shared key" passes: the holder of one en
 
 13. **Not hardened.** Pure Python: keys cannot be reliably zeroized, and the hot path is not constant-time. A production version belongs in a native runtime that provides both; the C port in [`edge`](../edge) is one.
 14. **One host understates the rate.** Both ends share its processors. Two hosts sustain higher rates.
-15. **The limits are not enforced.** A channel's rate is the `interval` it is configured with, which stands in for the rate a deployment bakes into the link's hardware, and whoever runs it is assumed to configure the right ones. Nothing here holds a sender to its rate, or stops a compromised host from sending faster or by another route. Even fixed in hardware, a link's rate does not stop other traffic leaving a data center, or hold the data center to the sum over its links; the boundary controls that would are set aside for now (PROTOCOL-edge.md 5.6 and section 8).
+15. **The limits are not enforced.** A channel's rate is the `interval` it is configured with, which stands in for the rate a deployment bakes into the link's hardware, and whoever runs it is assumed to configure the right ones. Nothing here holds a sender to its rate, or stops a compromised host from sending faster or by another route. Even fixed in hardware, a link's rate does not stop other traffic leaving an enclave, or hold the enclave to the sum over its links; the boundary controls that would are set aside for now (PROTOCOL-edge.md 5.6 and section 8).
 
 ---
 

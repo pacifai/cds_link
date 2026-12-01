@@ -416,10 +416,11 @@ _Static_assert(KEEP_DK == 3, "the schedule constants of PROTOCOL-edge.md 4.1");
  * CLASSICAL_MODE   Whether the program accepts --mode classical, the exchange
  *                  with X25519 alone.  Quantum-safe mode (pq) is the default
  *                  and the only mode to deploy.
- *   Why off: the link crosses the open Internet, where any network on the
- *            path can record the traffic, and classical mode does not protect
- *            a recording from someone who later has a quantum computer and
- *            the PSK (PROTOCOL-edge.md 5.6 and section 8).
+ *   Why off: the long-term strength of classical cryptography is
+ *            uncertain (a quantum computer, or new attacks such as
+ *            AI-driven ones), and classical mode does not protect a
+ *            recording from someone who later breaks X25519 and holds the
+ *            PSK (PROTOCOL-edge.md 5.6 and section 8).
  *   Range:   0 (off): --mode classical is refused.
  *            1 (on):  it is accepted, with a warning at start-up.  For the
  *                     classical runs of the end-to-end tests only.  Those

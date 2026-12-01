@@ -2,7 +2,7 @@
 
 This is the protocol of the *guard*: a pair of devices placed in a PCIe link between a host and an accelerator.  The *host guard* faces the host's root port, the *accelerator guard* faces the accelerator, and everything between the two guards is sealed.  It is implemented as a C model of the hardware with the control plane as firmware ([guard/](../guard)), and in [Python](../ref/guard_ref.py) for the parts both must agree on byte for byte.
 
-It is the second protocol in this repository.  The first, [version 9](PROTOCOL-edge.md), joins data centers across the open Internet or across other networking infrastructure, and stays as it is.  The two share their key schedule and most of their code ([core/](../core)); they share no key, even when given the same passphrase.
+It is the second protocol in this repository.  The first, [version 9](PROTOCOL-edge.md), joins a weight enclave to the subnet of agents that use it, and data centers to one another, and stays as it is.  The two share their key schedule and most of their code ([core/](../core)); they share no key, even when given the same passphrase.
 
 What carries over from version 9, and what does not:
 
@@ -17,7 +17,7 @@ What carries over from version 9, and what does not:
 | Loss, reordering and duplication are repaired (erasure code, reorder window) | They cannot happen on PCIe without interference: they are detected, and end the run |
 | A packet counter on the wire, persisted across restarts | No counter on the wire, nothing persisted: each run is keyed from two fresh nonces |
 | Key objects spread over a carousel of key rows | One control message per cell |
-| The rate of a channel that leaves a data center is the exfiltration bound | A governor at the accelerator guard meters what the host can read ([section 6](#6-policy-at-the-accelerator-guard)) |
+| The rate of a channel that leaves an enclave is the exfiltration bound | A governor at the accelerator guard meters what the host can read ([section 6](#6-policy-at-the-accelerator-guard)) |
 
 ---
 
@@ -304,7 +304,7 @@ These replace version 9's rules for its three threads.
 
 ## 6. Policy at the accelerator guard
 
-Version 9 bounds exfiltration physically: a channel that leaves a data center carries half a megabit per second and nothing else leaves.  PCIe cannot work that way, so the bound comes from sorting and metering what leaves the accelerator, in hardware the host cannot reach.
+Version 9 bounds exfiltration physically: a channel that leaves an enclave is held to a fixed rate, 1.02 Mbit/s on the wire at its preset (0.41 Mbit/s of application data), and the boundary controls of its 5.6, not yet built, would keep anything else from leaving.  PCIe cannot work that way, so the bound comes from sorting and metering what leaves the accelerator, in hardware the host cannot reach.
 
 A policy has one of two profiles.  **Wire** seals the hop and nothing more: every TLP passes.  **Guarded** applies the rest of this section.
 
@@ -357,9 +357,9 @@ bytes, up to `burst_bytes`, and the queue is released from its head: a sealed re
 burst_bytes + T × readable_bytes_per_era / release_intervals_per_era        bytes
 ```
 
-The bucket and the release clock belong to the guard, not to the run: a restart does not refill them.  The default cap is 60,000 bytes per era, 0.48 Mbit/s: the application data version 9's backward channel carried in its classical mode, kept as the starting figure.  In quantum-safe mode that channel carries 0.41 Mbit/s.  It is a ceiling per link; the edge links still bound the total for the data center.
+The bucket and the release clock belong to the guard, not to the run: a restart does not refill them.  The default cap is 60,000 bytes per era, 0.48 Mbit/s: the application data version 9's backward channel carried in its classical mode, kept as the starting figure.  In quantum-safe mode that channel carries 0.41 Mbit/s.  It is a ceiling per link; the edge links still bound the total for the enclave, at what they put on the wire: 1.02 Mbit/s for a link at the backward preset.
 
-Release at intervals is also the re-timing gate that version 9 asks of whatever stands at a data center's edge: the moment readable output appears is the governor's, not the workload's.
+Release at intervals is also the re-timing gate that version 9 asks of whatever stands at an enclave's edge: the moment readable output appears is the governor's, not the workload's.
 
 ### 6.4 Inbound
 
@@ -382,7 +382,7 @@ The policy belongs to the enclave's authority and would arrive signed.  This ver
 | Tag | A cell fails to open in an established run | ends |
 | Protocol | An authentic cell breaks a rule; control messages overflow | ends |
 | Key limit | A lane wiped a key at its cell limit | ends |
-| Stall | A next key is late (once, at the first era missed); no peer answers HELLO | goes on |
+| Stall | A next key is late (once, at the first era missed; under `K0`, at the second short era, since two are the normal bring-up); no peer answers HELLO | goes on |
 | Peer restart | The peer's HELLO carries a new nonce | ends |
 | Late key | An era key outlived its grace, or `K0` its time: failed closed | ends |
 | Cap | Readable output is waiting for the bucket | goes on |
@@ -406,7 +406,7 @@ Each is tested by a threat scenario ([section 9](#9-tests)).  Where a theorem pr
 **Against stolen keys.**
 
 - *Keys change only when both ends hold the new one.*  The sender switches only to the key in the receiver's next slot (`KeySwitch.switch_only_to_held_key`, `KeySwitch.first_cell_finds_its_key`).
-- *Forward secrecy.*  Both key files stolen later open the bootstrap cells of a recorded run, which hold public keys and filler, and nothing sealed under an era key: an era key needs a key pair that was wiped two eras after it was made.
+- *Forward secrecy.*  Both key files stolen later open the bootstrap cells of a recorded run, which hold public keys and filler, and nothing sealed under an era key: an era key needs a key pair that was wiped at the start of the third era after it was made.
 - *After a break-in.*  A copy of a guard's whole state stops opening traffic within an era: the next key comes from key pairs made after the copy.  (A thief who stays on the hop and keeps the copy's long-term secrets is the next case.)
 - *One key file.*  A thief holding the host guard's key file and posing as the accelerator guard to it can open a run under `K0`, which that file determines, and can key no era: every era secret needs the accelerator guard's identity secrets as well.  No TLP is read or injected.
 - *The pre-shared key alone* opens nothing and forges nothing.
@@ -432,10 +432,10 @@ Each is tested by a threat scenario ([section 9](#9-tests)).  Where a theorem pr
 | Wire format | Sealed cells, the HELLO, packing of TLPs into cells, a sealed record and a policy's hash, byte for byte against the Python reference | `test_cell.c`, `test_datapath.c`, `test_governor.c` |
 | Datapath model | Lanes and hand-over, flow control, what ends a run, the governor's bound, restore, the allow-list | `test_datapath.c`, `test_governor.c` |
 | A guard pair | Bring-up, data, a key every era, restarts, late keys, a hung control plane, the policy report, restore across runs; the firmware's speed requirement of [section 4.3](#43-eras-and-the-hand-over-of-keys).  The firmware takes the time a conforming one would, its messages to the peer leaving when its work is done | `test_pair.c` |
-| Threats | 30 scenarios, one per adversary capability, each with a stated outcome | `test_threats.c`, `make threats` |
+| Threats | 30 scenarios, one per adversary capability, each with a stated outcome | `test_threats.c`, `make guard-threats` |
 | Proofs | The tunnel delivers a prefix of what was sent; keys change only to a key held; no key and counter twice; the governor's bound and what the view costs; the numbers of this document | `formal/CdsLink/Guard`, `make proofs` |
-| Speed | The cipher per cell (and the engines a guard needs), one era's exchange, the datapath's work per cell, R measured on the model and the payload throughput it gives at PCIe 5.0 and 6.0, latency in cell times by load | `tests/bench_guard.c`, `make bench` |
-| Two processes | Two `softguard` programs over TCP carry TLPs both ways; the Python reference opens the records the C guard sealed | `tests/demo.sh`, `make demo` |
+| Speed | The cipher per cell (and the engines a guard needs), one era's exchange, the datapath's work per cell, R measured on the model and the payload throughput it gives at PCIe 5.0 and 6.0, latency in cell times by load | `tests/bench_guard.c`, `make guard-bench` |
+| Two processes | Two `softguard` programs over TCP carry TLPs both ways; the Python reference opens the records the C guard sealed | `tests/demo.sh`, `make guard-demo` |
 
 Of version 9's 24 threat scenarios, 20 carry over.  Seven of them have a new expected result, because damage is now detected rather than repaired or ignored: injecting, forging, corrupting, dropping, replaying, reordering and delaying.  Four have no counterpart (far-future counters, unknown run ids, key rows at public positions, loss detection).  Ten are new.
 

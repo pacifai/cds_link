@@ -8,7 +8,7 @@
 
 ### Can an attacker corrupt data across these links?
 
-The edge link joins SL5 data centers to one another across the open Internet or other networking infrastructure. The guard sits inside one, between a host CPU and an accelerator that holds model weights.
+The edge link joins an SL5 weight enclave to the subnet of agents that use it, and data centers to one another. The guard sits inside the enclave, between a host CPU and an accelerator that holds model weights.
 
 Two demos replay the project's code side by side: untouched on the left, with an attacker on the wire on the right. Pick an attack and see what gets through.
 
@@ -48,7 +48,7 @@ Training-step verification checks that each step of an LLM training run used the
 
 ## 04 · Edge link
 
-<sub>Data center ↔ data center · protocol version 9, recorded 2026-11-29</sub>
+<sub>Weight enclave ↔ agents · protocol version 9, recorded 2026-11-30</sub>
 
 Every packet is encrypted, the same size and sent at a fixed rate, so the link can be neither read nor used covertly. Lost or corrupted packets are rebuilt.
 
@@ -60,7 +60,7 @@ Every packet is encrypted, the same size and sent at a fixed rate, so the link c
 
 ## 05 · Guard
 
-<sub>Enclave accelerator ↔ host CPU · protocol version 10, recorded 2026-11-29</sub>
+<sub>Enclave accelerator ↔ host CPU · protocol version 10, recorded 2026-11-30</sub>
 
 A pair of devices on a (PCIe) link between the host CPU and an accelerator holding model weights. Withstands link tampering, a hostile host, a leaky accelerator and failed firmware.
 

@@ -99,11 +99,12 @@ enum {
 /*                                                                          */
 /*      control message = type (1) || 0 (1) || length (2) || payload        */
 /*        EK      own era (8) || EK                                         */
-/*        CT      era the key is for (8) || number of the EK answered (8) || CT */
-/*        READY   era (8)                                                   */
+/*        CT      key number: the era it is for (8) || number of the EK     */
+/*                answered (8) || CT                                        */
+/*        READY   key number (8)                                            */
 /*        POLICY  SHA-256 of the policy in force (32)                       */
 /*                                                                          */
-/*      HELLO body = "CDSLv10\0" (8) || version (1) || role (1) || ready (1) */
+/*      HELLO body = "CDSLv10\0" (8) || version (1) || role (1) || have-peer (1) */
 /*                   || 0 (1) || own nonce (16) || echo of the peer's nonce (16), */
 /*                   then zeros to the end of the cell                      */
 /* ------------------------------------------------------------------------ */
@@ -151,7 +152,7 @@ enum {
     BRINGUP_ERA_DIVISOR = 64,
 
     /*
-     * K0_ERAS_MAX   Short eras a run may spend under K0 before the stall alarm restarts it.
+     * K0_ERAS_MAX   Short eras a run may spend under K0 before it fails closed (Late key).
      *   Range:   3 or more (two are the normal bring-up), at most BRINGUP_ERA_DIVISOR, so
      *            that K0 never seals more than one full era of cells.
      *   Present: 32.

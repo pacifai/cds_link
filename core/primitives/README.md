@@ -9,7 +9,7 @@ Every constant, label, byte order and construction here is taken from the Python
 
 ```
 make                   # libcrypto.a from src/
-make test              # build and run every test: 13 programs, 143 tests; checks the generated ML-KEM-1024 files first
+make test              # build and run every test: 13 programs, 145 tests; checks the generated ML-KEM-1024 files first
 make crosscheck        # src/ against the third-party libraries on many inputs (also part of make test)
 make longtest          # all tests above, over more inputs/seeds/messages (about a minute)
 make asan              # the Reed-Solomon, AEAD and ML-KEM tests under AddressSanitizer and UBSan
@@ -120,7 +120,7 @@ The code follows the [fixed rate sender project](../../edge) (see [README.md](..
 
 ### What the tests check
 
-`make test` runs 13 programs containing 143 tests. Each test is tagged with what its expected values come from:
+`make test` runs 13 programs containing 145 tests. Each test is tagged with what its expected values come from:
 
 - **[Py]**: vectors produced by the Python references (`secure_link.py`, and `guard_ref.py` for version 10) or by Python libraries (OpenSSL through `cryptography`, kyber-py), via [`tests/gen_vectors.py`](tests/gen_vectors.py) and [`tests/gen_vectors_v10.py`](tests/gen_vectors_v10.py), stored in `tests/vectors/*.h`.
 - **[Ext]**: values published by a source independent of both implementations (RFCs, NIST, Wycheproof, Backblaze, XKCP, OpenSSL); see [External test vectors](#external-test-vectors).

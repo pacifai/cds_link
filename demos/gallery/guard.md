@@ -4,7 +4,7 @@
 
 # Guard under attack
 
-Protocol version 10 · recorded 2026-11-29 from source `8e30f50-dirty`
+Protocol version 10 · recorded 2026-11-30 from source `96fda15-dirty`
 
 **[▶ Play the interactive replay](https://demo.pacif.ai/cds_link_demo_draft/guard/)** · [all demos](README.md)
 
@@ -584,4 +584,4 @@ Two guards run in one process through the pair harness guard/tests/guard_test.h:
 - The firmware takes time, as the pair harness models it: each pass of its loop costs 1 cell time, and the key pair, the encapsulation and the decapsulation of an era's exchange cost 1, 1 and 1 cell times more. That is a firmware that just meets the protocol's requirement of one era's exchange in a quarter of a short era, rounded up to whole cell times at these short eras.
 - The attacker is code in the same process that sees every cell between the two guards and acts only on what is on the wire.
 
-Recorder: `guard/tests/demo_record.c` · source `8e30f50-dirty` · 2026-11-29. Regenerate with `make demo-data`, then `python3 demos/gallery/make_gallery.py`.
+Recorder: `guard/tests/demo_record.c` · source `96fda15-dirty` · 2026-11-30. Regenerate with `make demo-data`, then `python3 demos/gallery/make_gallery.py`.

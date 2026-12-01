@@ -4,7 +4,7 @@ Two web pages that show the project's two secure links under attack.  Each page 
 
 | Demo | Open this file | What you watch |
 |---|---|---|
-| **Edge link** (protocol version 9): the link that joins data centers across the open Internet or other networking infrastructure | [`edge/index.html`](edge/index.html) | blocks of packets filling in as they arrive, under ten attacks |
+| **Edge link** (protocol version 9): the link between a weight enclave and the agents that use it, or between data centers | [`edge/index.html`](edge/index.html) | blocks of packets filling in as they arrive, under ten attacks |
 | **Guard** (protocol version 10): the pair of devices on the PCIe link between a host and an accelerator | [`guard/index.html`](guard/index.html) | a tape of encrypted cells, one per time slot, under eleven attacks |
 
 Both pages open on the wire: every packet or cell is one grey, as it is from outside, and only what the attacker did stands out.  Point at the traffic, or press **X-ray**, to see inside.
@@ -77,7 +77,7 @@ The edge link sends fixed-size packets at a fixed rate.  It groups them in *bloc
 | | `reorder` | Packets swapped and delayed.  Accepted, as long as they arrive within the reorder window. | held |
 | | `earlier-run` | A recording of a whole earlier session played back.  Refused as an old session. | held |
 | Watching the wire | `watch` | An idle link beside a busy one.  On the wire they look the same: same packet size, same rate. | held |
-| Stolen keys | `stolen-key` | The pre-shared key is stolen.  The attacker can neither read the traffic nor pose as one end. | held |
+| Keys | `stolen-key` | The pre-shared key is stolen.  The attacker can neither read the traffic nor pose as one end. | held |
 | | `quantum` | A future quantum computer against classical mode (a documented gap), beside quantum-safe mode.  Classical mode is now deprecated and switched off in the programs; the recorder still runs it, in process, to show why.  The simulated attacker is simply handed the classical (X25519) secrets, and the page says so. | gap |
 
 ### Guard
@@ -93,7 +93,7 @@ The guard sends one encrypted 4,108-byte *cell* per time slot in each direction,
 | | `inject-hello` | A forged HELLO, the unencrypted message that opens a run.  It forces a restart and nothing more: a stated denial of service. | contained |
 | | `earlier-run` | A whole recorded run played back.  One restart; no old cell is accepted. | contained |
 | Watching the wire | `watch` | An idle link beside a busy one.  One cell per time slot, all alike, on both. | held |
-| A hostile host or accelerator | `flood-readable` | The accelerator floods the host with readable output.  The guard's rate limiter holds it to the cap; bytes up to the cap do get out. | contained |
+| A hostile end | `flood-readable` | The accelerator floods the host with readable output.  The guard's rate limiter holds it to the cap; bytes up to the cap do get out. | contained |
 | | `signal-sealed` | The accelerator tries to signal through its encrypted output.  What the host sees is identical either way. | held |
 | | `host-reads` | The host tries to reach memory outside the allow-list.  Every request is refused. | held |
 | | `firmware-hang` | The guards' firmware stops.  The hardware keeps going, and wipes its key on its own once the key's usage limit is reached. | contained |
@@ -116,6 +116,8 @@ Recording is deterministic: the same source code always gives the same files, ex
 
 - `index.html`, `edge/` and `guard/`: a static site to upload to any web host as it is;
 - `cds_link-edge-demo.html` and `cds_link-guard-demo.html`: each demo as one self-contained file.
+
+To publish the demos unlisted inside another site, as on demo.pacif.ai, use `python3 tools/demo_publish.py --into DIR`: it bundles them with the site's tabs (`--tabs`, default `demos/pacifai-tabs.json`), marks every page noindex, and replaces `DIR` with the result.  Its docstring has the details.
 
 The brand text and the links between pages come from [`shared/site.js`](shared/site.js).  To host the demos at separate addresses, pass `tools/demo_bundle.py` the options `--brand`, `--edge-url`, `--guard-url` and `--home-url`, for example `make demos DEMO_BUNDLE_ARGS="--brand 'My site'"`.
 
@@ -183,8 +185,8 @@ CDSDemo.addIndex({
   "recorded": {
     "program": "edge/tests/demo_record.c",
     "harness": "one sentence: what is real and what is simulated",
-    "source": "8e30f50-dirty",                     // from --source
-    "date": "2026-11-26",                          // from --date
+    "source": "96fda15-dirty",                     // from --source
+    "date": "2026-11-30",                          // from --date
     "limits": ["one sentence each", "..."]         // at least one
   },
   "default": "drop-within-budget",                 // the scenario the page opens on

@@ -27,7 +27,7 @@ An accelerator that holds model weights is joined to its host by PCIe.  A *guard
 - **wire / guarded profile**: the two kinds of policy.  *Wire* only seals the tunnel hop.  *Guarded* adds the allow-list, the sealed window and the cap on readable output.
 - **R**: payload carried per byte on the tunnel hop, over the same on a plain PCIe link: the throughput ratio.
 
-The protocol is [SPEC/PROTOCOL-guard.md](../SPEC/PROTOCOL-guard.md) (version 10); this page summarises it.  The guard is the second link in this repository.  The first, the [edge link](../edge) (version 9), joins data centers across the open Internet or across other networking infrastructure; the two share their key management ([../core](../core)) and no key.
+The protocol is [SPEC/PROTOCOL-guard.md](../SPEC/PROTOCOL-guard.md) (version 10); this page summarises it.  The guard is the second link in this repository.  The first, the [edge link](../edge) (version 9), joins a weight enclave to the subnet of agents that use it, and data centers to one another; the two share their key management ([../core](../core)) and no key.
 
 **Contents:** [What is here](#what-is-here) · [Security guarantees](#security-guarantees) · [What changed from the edge link](#what-changed-from-the-edge-link-and-what-was-given-up) · [What is not covered](#what-is-not-covered) · [Building and testing](#building-and-testing) · [softguard](#softguard) · [What the tests check](#what-the-tests-check) · [How fast it is](#how-fast-it-is-make-bench) · [Proofs](#proofs)
 
@@ -79,7 +79,7 @@ The guard keeps the edge link's key management unchanged in kind: long-term iden
 |---|---|---|
 | Repairs loss and reordering (erasure code, reorder window); junk packets are dropped and cost nothing | Treats any damage as interference: it is detected and **ends the run** | **Given up: resilience.**  One injected or altered cell takes the link down for about two short eras, and TLPs in flight are lost.  Anyone on the tunnel hop can keep it down |
 | A new run is adopted only if it authenticates and its persisted counter is higher; a spoofed restart is rejected | HELLOs, which open a run, are **not authenticated** | **Given up: protection against forced restarts.**  Anyone on the hop can end a run with a HELLO.  It cannot make a key recur or a cell open.  Authenticating HELLOs would not stop the denial of service, which altering one cell also gives |
-| Exfiltration is bounded physically: two one-way diodes, the fixed rate of the channel that leaves a data center | Exfiltration is bounded by a **policy** in the accelerator guard: the cap on readable output | **Weakened: the bound is only as good as the policy.**  It holds if the policy is right and the accelerator's software sends bulk output through the sealed window.  Policies are not signed yet, and the cap is per link (the edge links still bound the data center's total) |
+| Exfiltration is bounded physically: two one-way diodes, the fixed rate of the channel that leaves an enclave | Exfiltration is bounded by a **policy** in the accelerator guard: the cap on readable output | **Weakened: the bound is only as good as the policy.**  It holds if the policy is right and the accelerator's software sends bulk output through the sealed window.  Policies are not signed yet, and the cap is per link (the edge links still bound the enclave's total) |
 | A packet counter is persisted across restarts and sent in the clear with the run id | Nothing persisted; no counter on the wire; each run keyed from two fresh nonces | Changed, not lost: a key could recur only if both guards' random sources repeated.  Less is visible on the wire |
 | Classical and quantum-safe modes | Quantum-safe only, with ML-KEM-1024 | Nothing lost: the classical mode's two documented gaps are gone |
 | ChaCha20-Poly1305 | AES-256-GCM, which the target hardware provides | Same strength; the datapath enforces each key's usage limit |
@@ -144,6 +144,7 @@ guard/
     ├── test_pair.c         11 tests
     ├── test_threats.c      30 scenarios
     ├── bench_guard.c       the benchmark, built twice (bench_guard, bench_guard_logic)
+    ├── demo_record.c       records the guard's replay demo (make demo-data)
     └── demo.sh             the two-process demonstration
 ```
 
@@ -158,7 +159,8 @@ Each guard reads a stream of TLPs (back to back, each as long as its header says
 
 - `--key-file` and `--share-file` in place of `--secret`, with files from `../tools/guard_keygen DIR`;
 - `--guarded`, `--cap`, `--sealed-window`, `--unseal-window` and `--allow` at the accelerator guard, for the guarded profile;
-- `--expect-policy HASH` at the host guard, to pass data only when the accelerator guard reports that policy.
+- `--expect-policy HASH` at the host guard, to pass data only when the accelerator guard reports that policy;
+- `--era-cells` and `--bringup-cells`, an era's length and a short era's in cell times.  An era is a second's worth by default, and a short era an eighth of one, not the protocol's sixty-fourth: the firmware needs at least 16 cell times in a short era, and at 200 cells a second a sixty-fourth is three.
 
 `softguard` is a test bench: its AES-GCM is the slow reference, `--secret` derives every key from one phrase, and the policy is taken unsigned from the command line.
 
