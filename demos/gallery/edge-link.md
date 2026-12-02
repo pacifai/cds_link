@@ -4,7 +4,7 @@
 
 # Edge link under attack
 
-Protocol version 9 · recorded 2026-11-30 from source `96fda15-dirty`
+Protocol version 9 · recorded 2026-12-02 from source `457a911`
 
 **[▶ Play the interactive replay](https://demo.pacif.ai/cds_link_demo_draft/edge/)** · [all demos](README.md)
 
@@ -555,4 +555,4 @@ Both ends run the link's own C code (peer.c, sender.c, receiver.c) in one proces
 - The attackers are those of the threat suite, edge/tests/test_threats.c, run with fixed seeds.
 - The quantum attacker is simulated by reading the X25519 secrets out of the receiving end; no quantum computation is run.
 
-Recorder: `edge/tests/demo_record.c` · source `96fda15-dirty` · 2026-11-30. Regenerate with `make demo-data`, then `python3 demos/gallery/make_gallery.py`.
+Recorder: `edge/tests/demo_record.c` · source `457a911` · 2026-12-02. Regenerate with `make demo-data`, then `python3 demos/gallery/make_gallery.py`.

@@ -2,7 +2,7 @@ CDSDemo.addIndex({
   "format":"cds-demo-index/1","demo":"edge","title":"Edge link","protocol":"protocol version 9",
   "recorded":{"program":"edge/tests/demo_record.c",
     "harness":"Both ends run the link's own C code (peer.c, sender.c, receiver.c) in one process through the test simulator edge/tests/link_sim.h, which plays the wire and keeps a virtual clock.",
-    "source":"ff38762-dirty","date":"2026-12-02",
+    "source":"457a911","date":"2026-12-02",
     "limits":["One process: no network, no operating system scheduling and no real hardware.",
       "The wire is simulated and the clock is virtual, so times on the page are link time, not measured speed.",
       "Each recording is a window of 48 forward blocks taken once era keys are in use; the counters cover that window.",
