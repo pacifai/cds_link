@@ -3,22 +3,31 @@
 
 One direction of the tunnel hop, from the first sealed cell of a run.
 
-* The **sender** emits one cell per step.  Before a step it may move to its next key
-  (`SLOT_ARM`).  A cell carries the index of the key that sealed it (0 is `K0`, then one more
-  per change) and the counter of its nonce.
+* The **sender** emits one cell per step (`dp_tx_cell`).  Before a step it may move to its next
+  key (`SLOT_ARM`: `csr_slot_arm`, then `dp_tx_switch` and `lane_switch`).  A cell is sealed
+  under a key, numbered here by its index (0 is `K0`, then one more per change), and a nonce
+  counter.  On the wire it carries only the key's epoch bit (`CELL_FLAG_EPOCH`); the counter is
+  never sent.
 * The **wire** is the attacker's: it delivers any sequence of items, each either a genuine
   cell (by its index among those sent, so drops, repeats and reordering are all allowed) or a
   forgery.  Cryptography is ideal: a cell opens under a key slot and a counter only if it was
   sealed under that key with that counter, and a forgery opens under nothing.
-* The **receiver** holds the key in use and, at the environment's choice at every step, the
-  next one (firmware fills that slot when it decapsulates a CT; `KeySwitch` proves it is
-  filled whenever the sender changes key).  It opens a cell under the key in use at the
-  expected counter, or under the next key; on success it delivers the cell's contents.  Once a
-  cell has opened (the run is *established*), a cell that does not open ends the run (`dead`),
-  and nothing is delivered afterwards.
+* The **receiver** (`dp_rx_cell`) holds the key in use and, at the environment's choice at
+  every step, the next one (firmware fills that slot when it decapsulates a CT; `KeySwitch`
+  proves it is filled whenever the sender changes key).  It opens a cell under the key in use
+  at the counter it expects, or under the next key at that same counter; on success it delivers
+  the cell's contents.  (The C picks which slot to try by the epoch bit; with ideal cryptography
+  that is the same as trying both.)  Once a cell has opened (the run is *established*), a cell
+  that does not open ends the run (`dead`; `rx_end_run`), and nothing is delivered afterwards
+  (`dp_pop_tlp` delivers only while `dp_link_up`).
+
+The C also ends a run on a malformed cell, a flow-control breach, a full control queue or a key
+past `key_cells_max`.  Each of these only cuts delivery short, and the model leaves them out.
+It also leaves out HELLO cells, which are not sealed and do not touch the lane.
 
 Results, for the counter rule the guard now uses (the counter is the cell's position in the
-run and does not restart with a key):
+run, `lane->position`, which `lane_switch` does not reset; it resets only the key's own cell
+count, `lane->counter`):
 
 * `delivered_prefix`: whatever the wire does and whenever the next key is held, the receiver
   delivers a prefix of what was sent: in order, each once, nothing else.
@@ -43,7 +52,8 @@ structure Cell (α : Type) where
   deriving DecidableEq, Repr
 
 /-- The sender, from key `k` and counter `c`: each event says whether to change key first,
-and what to send.  `restart` is the old rule: the counter restarts at 0 with each key. -/
+and what to send (`dp_tx_cell` seals with `cell_seal(&lane->cur, lane->position, …)`).
+`restart` is the old rule: the counter restarts at 0 with each key. -/
 def sendFrom {α : Type} (restart : Bool) (k c : Nat) : List (Bool × α) → List (Cell α)
   | [] => []
   | (sw, b) :: es =>
@@ -66,8 +76,9 @@ structure Rx (α : Type) where
 
 def Rx.init {α : Type} : Rx α := ⟨0, 0, 0, false, false, []⟩
 
-/-- Opening one wire item (`none` is a forgery), with the next key held or not (`nx`).
-Returns whether the next key was used, and the contents. -/
+/-- Opening one wire item (`none` is a forgery), with the next key held or not (`nx`): `cell_open`
+under `lane->cur`, or `lane->next`, at the expected counter.  Returns whether the next key was
+used, and the contents. -/
 def openItem {α : Type} (restart : Bool) (sent : List (Cell α)) (r : Rx α) (nx : Bool) :
     Option Nat → Option (Bool × α)
   | none => none
@@ -79,7 +90,9 @@ def openItem {α : Type} (restart : Bool) (sent : List (Cell α)) (r : Rx α) (n
       else if nx = true ∧ cl.key = r.key + 1 ∧ cl.ctr = (if restart then 0 else r.ctr) then some (true, cl.body)
       else none
 
-/-- One step of the receiver (`dp_rx_cell`). -/
+/-- One step of the receiver (`dp_rx_cell`): a cell that opens is delivered, taking the next key
+into use if it was sealed under it (`lane_switch`); one that does not open ends an established
+run (`rx_end_run`) and is ignored before. -/
 def step {α : Type} (restart : Bool) (sent : List (Cell α)) (r : Rx α) (nx : Bool) (w : Option Nat) : Rx α :=
   if r.dead then r else
   match openItem restart sent r nx w with
@@ -127,7 +140,8 @@ theorem sendFrom_ctr {α : Type} (k c : Nat) (es : List (Bool × α)) :
       simp only [sendFrom, Bool.and_false, Bool.false_eq_true, ite_false, List.getElem?_cons_succ] at h
       have := ih _ _ n cl h; omega
 
-/-- Under either rule, each cell's key is the previous cell's key, or one more (`k` before the first). -/
+/-- Under either rule, each cell's key is the previous cell's key, or one more (`k` before the
+first). -/
 theorem sendFrom_key {α : Type} (restart : Bool) (k c : Nat) (es : List (Bool × α)) :
     ∀ n (cl : Cell α), (sendFrom restart k c es)[n]? = some cl →
       cl.key = (match n with
@@ -255,7 +269,7 @@ theorem delivered_prefix {α : Type} (es : List (Bool × α)) (ws : List (Bool �
   refine ⟨_, ?_, h.out_eq⟩
   have := h.pos_le; rw [send, sendFrom_length] at this; exact this
 
-/-- Contents sent are the event's contents, in order. -/
+/-- The cells carry the events' contents, in order. -/
 theorem sendFrom_bodies {α : Type} (restart : Bool) (k c : Nat) (es : List (Bool × α)) :
     (sendFrom restart k c es).map Cell.body = es.map Prod.snd := by
   induction es generalizing k c with

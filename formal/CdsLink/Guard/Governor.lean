@@ -1,19 +1,25 @@
 /-!
 # The governor's bound (PROTOCOL-guard.md 6.1–6.3; `governor.c` `gov_submit`, `gov_tick`)
 
-The accelerator guard holds every outbound TLP in one queue and releases only at release
-intervals.  At each interval the bucket gains `refill` bytes, up to `burst`; then the queue is
-released from its head: a sealed record passes (at most `maxSealed` an interval), a readable TLP
-`t` passes if the bucket covers `|t| + 3` (at most `maxReadable` an interval), and the release
-may stop at any point (the C stops when the tunnel is backed up or the next readable TLP does
-not fit).  The model allows every such choice.
+The accelerator guard holds every outbound TLP in one queue (`gov_submit` appends it to `held`)
+and releases only at release intervals (`gov_tick`, once every `interval_cells` cell times).  At
+each interval the bucket gains `refill` bytes, up to `burst`; then the queue is released from its
+head: a sealed record passes (at most `maxS` an interval, `SEALED_PER_INTERVAL_MAX`), a readable
+TLP `t` passes if the bucket covers `|t| + 3` (`READABLE_TLP_CHARGE_BYTES`; at most `maxR` an
+interval, `READABLE_PER_INTERVAL_MAX`), and the release may stop at any point (the C stops when
+the tunnel is backed up, a limit is reached or the next readable TLP does not fit).  The model
+allows every such choice.  In the C, `refill` is `readable_bytes_per_era /
+release_intervals_per_era − RELEASE_PATTERN_CHARGE_BYTES` (`csr.c` `csr_policy_load`), and
+`interval_cells` is `era_cells / release_intervals_per_era` rounded down.  When that division is
+not exact, an era holds more than `release_intervals_per_era` intervals and so gains more than
+`readable_bytes_per_era`.  The bounds here count intervals, not eras.
 
 * `released_in_order`: what has been released, followed by what still waits, is everything
   submitted, in order.
 * `charged_le`: the total charged since power-on, plus the bucket, is at most the bucket at
-  power-on plus `refill` per interval; the bucket never exceeds `burst`.
+  power-on plus `refill` per interval; the bucket never exceeds `burst` if it started within it.
 * `window_bound`: between any two moments, at most `burst + k · refill` bytes are charged, for
-  `k` intervals between them, restarts or not.
+  `k` intervals between them.
 * `view_round_trip`, `view_length`: what the host can see of one interval's release, the order
   of sealed records and readable TLPs and the readable TLPs' bytes, is recovered exactly from a
   byte string of `5 + Σ (|t| + 3)` bytes: two bytes for the number of readable TLPs, three for each
@@ -22,10 +28,26 @@ not fit).  The model allows every such choice.
   bucket pays for every byte of the view, and `views_le` bounds the view bytes over any span of
   intervals by the cap.
 
-Sealed records all have one length, the window's next address and one header (`Signalling
-through sealed traffic`, in the threat suite), and their contents are ciphertext; the model
-treats them as indistinguishable, which is that assumption.  A readable TLP is self-delimiting:
-its length follows from its first four bytes (`tlp_total_bytes`).
+Sealed records all have one length, the window's next address and one header (`seal_record`;
+`Signalling through sealed traffic`, in the threat suite `test_threats.c`), and their contents
+are ciphertext; the model treats them as indistinguishable, which is that assumption.  A
+readable TLP is self-delimiting: its length follows from its first four bytes
+(`tlp_total_bytes`).
+
+Restarts.  `gov_restart` empties the queue but keeps the bucket and the release clock.  `fw.c`
+loads the same policy in every run, and loading it again changes neither the bucket nor the
+clock.  The model has no restart step.  A restart only drops
+queued items: that charges nothing and leaves the bucket and the interval count alone, which is
+all the invariant behind `charged_le`, `window_bound` and `views_le` mentions (`Rel2.paid`,
+`Rel2.bucket`).  `released_in_order` is about a stretch without a restart, since what a restart
+drops is neither released nor queued.
+
+Not modeled: the inbound side (`gov_inbound`, `restore`), and the refusals the guard sends in
+the accelerator's place for requests the allow-list refuses.  Those go to the tunnel without
+passing the queue; `gov_inbound` notes that each one is fixed by the request and the policy.
+A second, different policy loaded within a run is not modeled either.  `csr_policy_load`
+accepts one: it replaces `refill`, `burst` and the interval, and only ever lowers the bucket.
+`Cfg` is fixed here, so the bounds hold for a stretch under one policy.
 -/
 
 namespace CdsLink.Guard.Governor
@@ -35,7 +57,8 @@ inductive Item where
   | readable : List Nat → Item
   deriving DecidableEq, Repr
 
-/-- What a released item costs the bucket. -/
+/-- What a released item costs the bucket: a readable TLP its length plus
+`READABLE_TLP_CHARGE_BYTES` (3), a sealed record nothing (`gov_tick`). -/
 def cost : Item → Nat
   | .sealed => 0
   | .readable t => t.length + 3
@@ -45,8 +68,9 @@ def charge (l : List Item) : Nat := (l.map cost).sum
 theorem charge_append (a b : List Item) : charge (a ++ b) = charge a + charge b := by
   simp [charge]
 
-/-- One release, from the head of the queue: `Rel tok s r q out rest tok'` releases `out`, leaving
-`rest` and `tok'` in the bucket, having already released `s` sealed and `r` readable this interval. -/
+/-- One release, from the head of the queue (the loop in `gov_tick`): `Rel tok s r q out rest tok'`
+releases `out`, leaving `rest` queued and `tok'` in the bucket, `s` sealed and `r` readable having
+passed this interval. -/
 inductive Rel (maxS maxR : Nat) : Nat → Nat → Nat → List Item → List Item → List Item → Nat → Prop
   | stop {tok s r q} : Rel maxS maxR tok s r q [] q tok
   | sealed {tok s r q out rest tok'} (h : s < maxS) :
@@ -86,10 +110,11 @@ structure Cfg where
   maxR   : Nat
 
 inductive Step (c : Cfg) : Gov → Gov → Prop
-  /-- The accelerator offers TLPs (sealed ones already turned into records). -/
+  /-- The accelerator offers TLPs (`gov_submit`): a write into the sealed window is already
+  turned into records (`seal_record`), anything else is held as it came. -/
   | submit (g : Gov) (items : List Item) :
       Step c g { g with queue := g.queue ++ items, submitted := g.submitted ++ items }
-  /-- A release interval: refill, then release. -/
+  /-- A release interval (`gov_tick`): refill, then release. -/
   | interval (g : Gov) (out rest : List Item) (tok' : Nat)
       (h : Rel c.maxS c.maxR (min c.burst (g.tok + c.refill)) 0 0 g.queue out rest tok') :
       Step c g { g with tok := tok', queue := rest, released := g.released ++ out,
@@ -99,7 +124,8 @@ inductive Reach (c : Cfg) (g0 : Gov) : Gov → Prop
   | init : Reach c g0 g0
   | step {g g'} : Reach c g0 g → Step c g g' → Reach c g0 g'
 
-/-- At power-on: nothing queued, the bucket at `tok0` (the C starts it at 0). -/
+/-- At power-on: nothing queued, the bucket at `tok0`.  The C starts it at 0 (`dp_init` zeroes
+the datapath, and `gov_restart` leaves the bucket alone). -/
 def start (tok0 : Nat) : Gov := ⟨tok0, [], [], [], 0, 0⟩
 
 /-- What holds between `g0` and any later state, whatever `g0` is. -/
@@ -254,8 +280,8 @@ def decode (len : LenFn) (bytes : List Nat) : View :=
   let (segs, l2) := decSegs len k l1
   ⟨segs, (unbe3 l2).1⟩
 
-/-- A view the governor can produce: fewer than 2^16 readable TLPs, fewer than 2^24 sealed records,
-and well-formed TLPs. -/
+/-- A view the governor can produce: fewer than 2^16 readable TLPs, each count of sealed records
+(before a TLP, or trailing) below 2^24, and well-formed TLPs. -/
 def Valid (len : LenFn) (v : View) : Prop :=
   v.segs.length < 65536 ∧ v.trailing < 16777216 ∧ ∀ p ∈ v.segs, p.1 < 16777216 ∧ WellFormed len p.2
 
@@ -320,7 +346,8 @@ theorem view_length (v : View) : (encode v).length = 5 + charge (toItems v) := b
 def sealedCount (l : List Item) : Nat := (l.filter (· == .sealed)).length
 
 /-- What one release (`Rel` from the start of an interval) can show the host: a valid view, as long
-as the per-interval limits are those of `guard_constants.h` and its readable TLPs are well formed. -/
+as the per-interval limits are at most those of `guard_constants.h` (`SEALED_PER_INTERVAL_MAX`,
+`READABLE_PER_INTERVAL_MAX`) and its readable TLPs are well formed. -/
 theorem release_view_valid (len : LenFn) {maxS maxR tok q out rest tok'}
     (hS : maxS ≤ 16777215) (hR : maxR ≤ 65535)
     (h : Rel maxS maxR tok 0 0 q out rest tok') (hwf : ∀ t, Item.readable t ∈ out → WellFormed len t) :
@@ -383,7 +410,7 @@ theorem interval_view (len : LenFn) {maxS maxR tok q out rest tok'}
 
 /-- **The cap, in view bytes**: over the intervals between two moments, the views the host saw
 take at most `burst + k · (refill + 5)` bytes; with `refill = cap / intervals - 5` that is
-`burst + k · cap / intervals`. -/
+`burst + k · cap / intervals`, the bound in the header comment of `governor.c`. -/
 theorem views_le {c : Cfg} {tok0 : Nat} (hb : tok0 ≤ c.burst) {g1 g2 : Gov}
     (h1 : Reach c (start tok0) g1) (h12 : Reach c g1 g2) :
     (g2.charged - g1.charged) + 5 * (g2.intervals - g1.intervals) ≤

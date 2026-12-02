@@ -14,10 +14,10 @@ Machine-checked proofs, in Lean 4, of the properties claimed by [SPEC/PROTOCOL-e
 ```
 cd formal
 ~/.elan/bin/lake build                          # Lean 4.36.0, pinned in lean-toolchain; about 10 s
-~/.elan/bin/lake env lean scripts/axioms.lean   # prints the axioms behind each of the 114 main theorems
+~/.elan/bin/lake env lean scripts/axioms.lean   # prints the axioms behind each of the 128 main theorems
 ```
 
-or `make proofs` from the repository's top directory.  80 of the main theorems are the edge link's, 34 the guard's.
+or `make proofs` from the repository's top directory.  93 of the main theorems are the edge link's, 35 the guard's.
 
 The modelling of the guard found one flaw, now fixed in the specification, the C model and the tests: the cell counter restarted with each key, which let an attacker on the hop delete the last cells before a key change without an alarm ([finding 8](#fixed)).
 
@@ -29,9 +29,9 @@ The modelling of the edge link found one open flaw, in PROTOCOL-edge.md 4.2 step
 formal/
 ├── README.md               this file
 ├── CdsLink.lean            the library's root: imports every file below
-├── CdsLink/                the edge link: Params, Position, Counter, Replay, KeySchedule, Carousel,
-│   │                       Symbolic, Delivery, Window (one section each below)
-│   └── Guard/              the guard: Params, Tunnel, KeySwitch, Nonce, Governor
+├── CdsLink/                the edge link: Carousel, Counter, Delivery, Exfil, KeySchedule, Params,
+│   │                       Position, Replay, Symbolic, Window (one section each below)
+│   └── Guard/              the guard: Governor, KeySwitch, Nonce, Params, Tunnel
 ├── scripts/
 │   ├── axioms.lean         prints the axioms behind every main theorem
 │   └── k0_keyrow_malleability.py   finding 1, shown with the real Reed-Solomon code
@@ -40,6 +40,53 @@ formal/
 ```
 
 ## What is proved: the edge link
+
+### [`Carousel.lean`](CdsLink/Carousel.lean)
+
+PROTOCOL-edge.md 3.2, 3.3.  Key-row slots are numbered from the era's first block and slot `s` carries fragment `s mod cycle`.
+
+- **Every fragment appears in every pass**, `slots / cycle` times per era (`fragment_repeats`).
+- **A late snapshot starts the carousel mid-era** (`sender.c` `begin_era`): from slot `s0`, `(slots − s0) / cycle` passes, two if `s0 + 2 · cycle ≤ slots` (`fragment_repeats_from`, `two_passes_from`).
+- **Fragments reassemble across passes**:
+  - an object is complete once each fragment got through in some pass (`complete_iff`);
+  - a fragment missing from one pass needs only that fragment from the next (`second_pass_fills`);
+  - a clean pass completes the object;
+  - more passes never hurt.
+
+### [`Counter.lean`](CdsLink/Counter.lean)
+
+PROTOCOL-edge.md 5.1.  A state machine of the sender across runs and crashes (start, send below `counter_limit`, missed ticks, durable writes, publishing the limit, crash).
+
+- **No counter is sent twice** (`counters_nodup`).
+- **Every counter of a later run exceeds every counter of an earlier one** (`runs_ordered`).
+- With **arbitrary rollbacks** of the file, `(run, counter)` still never repeats, so no `(key, nonce)` repeats if keys of different runs differ (`nonce_unique_with_rollback`).
+
+### [`Delivery.lean`](CdsLink/Delivery.lean)
+
+PROTOCOL-edge.md 2, 4.2, 5.6.
+
+- **The current delivery rule is unsound against a holder of `K0`** (`current_rule_unsound`), and a corrected rule is sound for any correct erasure decoder (`fixed_rule_sound`).
+- The corrected rule still delivers nothing in a `K0` era (`fixed_rule_K0_era`).
+
+### [`Exfil.lean`](CdsLink/Exfil.lean)
+
+PROTOCOL-edge.md, "Where the link runs" and "An enclave's budget"; 1, 5.6.  The exfiltration bound of a channel that leaves an enclave, under assumptions A1 and A2 ([Assumptions of the exfiltration bound](#assumptions-of-the-exfiltration-bound)).  The sender is modelled for one setting of everything the enclave's software does not choose: on each tick it sends a packet that is any function of that setting and of the packets already sent, and on a data row it also takes the symbol the software gave it, a decoy or up to `appPerSymbol` bytes.  The software picks each symbol from its secret and from every packet sent so far.  The view is every byte of every packet, so the bound holds against an observer who holds every key, an accomplice in the agents subnet included.
+
+- **The bound** (`exfil_bound`): over any span of ticks, whatever the secret and however the symbols are picked, the run is one of at most `symChoices A ^ d` views, `d` the data rows in the span and `symChoices A = Σ_{l ≤ A} 256^l`.  So at most `d · log₂ symChoices A` bits leave.  Key rows and repair rows add nothing.
+- **Bits per data row** (`symChoices_geom`, `bits_per_symbol`, `views_le_bits`): `255 · symChoices A + 1 = 256^(A+1)`, so a data row carries less than `8A + 0.0057` bits, at most `8A + 1` in whole bits.
+- **In time** (`dataCount_blocks`, `channel_bound`): `B` whole blocks hold `B · (k − key_rows)` data rows (with `Position.rowKind`), so they leak at most `B · (k − key_rows) · (8A + 1)` bits.
+- **At the presets** (`rate_table`): 410,250 bits a second on the backward channel in quantum-safe mode, against a goodput of 410,000 (51.3 kB a second); 10,615,909 on the forward channel, against 10,614,545.  The bound is the goodput plus one bit per data row.
+- **Bounds add** (`bounds_add`): for two links whose senders do not depend on each other, the counts multiply and the bits add.
+- **Behind a gate** (`gate_bound`, `gate_rate`): with A1 replaced by A1′, the software owns every byte of every packet, and the bound is the wire rate: `8S + 1` bits a tick, 1,024,500 bits a second at the backward preset against 1,024,000 on the wire.
+
+### [`KeySchedule.lean`](CdsLink/KeySchedule.lean)
+
+PROTOCOL-edge.md 2, 4.1, 4.2.
+
+- The `dk` table (`era mod 4`, retired by `engine_retire`, prepared at most one era ahead) **holds `dk_j` from own era `j` through `j + KEEP_DK - 1`** (`dk_available`), and keeps each `dk_j` only in slot `j mod 4` (`dk_sound`).  That slot may also hold an era four or more away, which is why the lookup, `schedule_on_peer_ct`, matches the stored era.
+- The era-key table returns only the asked era's key and, after a packet of era `e`, **holds nothing from an era `≤ e - 4`** (`eraKey_retired`).
+- **The receiver's key choice is exact** except for the `not_ready` case (`key_choice_exact`).
+- The sender puts **no application data in a key row or under `K0`** (`no_app_under_K0`).
 
 ### [`Params.lean`](CdsLink/Params.lean)
 
@@ -50,14 +97,14 @@ PROTOCOL-edge.md 1, 3.1–3.3, 4.1, 5.1, 5.5.
   - the object sizes (`EK` 32 / 2,304, `CT` 32 / 2,208 bytes);
   - fragments per object (1 / 3 forward, 1 / 12 backward);
   - cycle lengths (3 / 9, 3 / 36) and whole passes per era (`repeats_table`: 30 / 10, 13 / 2, the "2.2");
-  - two carousel passes per era for every preset (`two_passes`);
+  - two carousel passes per era for every preset (`two_passes`), and with a snapshot up to 84 / 72 forward and 34 / 4 backward blocks late, classical / quantum-safe; 4 backward blocks are 96 ms (`late_snapshot_slack`);
   - the reassembly bounds of `constants.h`;
   - the carousel lengths (33 / 99 ms forward, 72 / 432 ms backward: `carousel_lengths`);
   - the `KEEP_DK` timing inequality for both ends and modes (`keep_dk_margin`).
 - Eras at other rates (3.1):
   - the rule's values (`eraBlocksAt_values`);
   - two passes at every rate (`two_passes_at`);
-  - the `KEEP_DK` inequality from 400 to 50,000 forward and 250 to 4,000 backward packets a second (`keep_dk_forward_rates`, `keep_dk_backward_rates`), with the slow rates where it fails (`keep_dk_slow_fails`).
+  - the `KEEP_DK` inequality at every forward rate from 400 to 50,000 and every backward rate from 250 to 4,000 packets a second, each with the other channel at its preset (`keep_dk_forward_rates`, `keep_dk_backward_rates`).  As a rate rises its era in blocks never shrinks and its packet interval never grows, so a few stretches of rates, each checked at its two ends, cover each range (`stretchesOk_sound`).  The slow rates where it fails are shown too (`keep_dk_slow_fails`).
 - Goodput (10.6 / 0.48 / 0.41 Mbit/s), key material per era (72 / 4,520 bytes), the reserve (about 35 min).
 
 ### [`Position.lean`](CdsLink/Position.lean)
@@ -68,14 +115,6 @@ PROTOCOL-edge.md 1, 5.1.
 - Row kinds partition a block.
 - `choose_first_counter`'s rounding gives a counter `≥ N`, `< N + era`, on an era boundary, whose first packet is a key row (`first_packet_is_key_row`).
 
-### [`Counter.lean`](CdsLink/Counter.lean)
-
-PROTOCOL-edge.md 5.1.  A state machine of the sender across runs and crashes (start, send below `counter_limit`, missed ticks, durable writes, publishing the limit, crash).
-
-- **No counter is sent twice** (`counters_nodup`).
-- **Every counter of a later run exceeds every counter of an earlier one** (`runs_ordered`).
-- With **arbitrary rollbacks** of the file, `(run, counter)` still never repeats, so no `(key, nonce)` repeats if keys of different runs differ (`nonce_unique_with_rollback`).
-
 ### [`Replay.lean`](CdsLink/Replay.lean)
 
 PROTOCOL-edge.md 4.2, 5.1, 5.3.  A receiver across any number of its own restarts: adoption above the mark, the window, in-order delivery, rejoin, give-up.
@@ -85,26 +124,6 @@ PROTOCOL-edge.md 4.2, 5.1, 5.3.  A receiver across any number of its own restart
 - Adoption only moves to newer runs (`adopt_only_newer`); a counter at or below the mark is never adopted, which is the rollback lock-out (`below_mark_not_adopted`).
 - **At most one trial per `m` datagrams, plus one, per kind** (`trials_le`), two per `m` for both kinds (`two_kinds_trials_le`), and the first packet of a new run may be tried at once (`first_trial_allowed`).
 - **A lock-out raises the stall alarm** once every `STALL_ERAS` eras' worth of datagrams for as long as it lasts (`lockout_alarms`).
-
-### [`KeySchedule.lean`](CdsLink/KeySchedule.lean)
-
-PROTOCOL-edge.md 2, 4.1, 4.2.
-
-- The `dk` table (`era mod 4`, retired by `engine_retire`, prepared at most one era ahead) **holds `dk_j` from own era `j` through `j + KEEP_DK - 1`** (`dk_available`) and never returns another era's key (`dk_sound`).
-- The era-key table returns only the asked era's key and, after a packet of era `e`, **holds nothing from an era `≤ e - 4`** (`eraKey_retired`).
-- **The receiver's key choice is exact** except for the `not_ready` case (`key_choice_exact`).
-- The sender puts **no application data in a key row or under `K0`** (`no_app_under_K0`).
-
-### [`Carousel.lean`](CdsLink/Carousel.lean)
-
-PROTOCOL-edge.md 3.2, 3.3.  Key-row slots are numbered from the era's first block and slot `s` carries fragment `s mod cycle`.
-
-- **Every fragment appears in every pass**, `slots / cycle` times per era (`fragment_repeats`).
-- **Fragments reassemble across passes**:
-  - an object is complete once each fragment got through in some pass (`complete_iff`);
-  - a fragment missing from one pass needs only that fragment from the next (`second_pass_fills`);
-  - a clean pass completes the object;
-  - more passes never hurt.
 
 ### [`Symbolic.lean`](CdsLink/Symbolic.lean)
 
@@ -121,13 +140,6 @@ PROTOCOL-edge.md 2, 5.6, 8.  A Dolev–Yao model with X25519 (CDH), ML-KEM (IND-
   - **with the PSK and one key file it still cannot pose as the other end** (`quantum_receiver_keyfile_no_forge_pq`, `quantum_sender_keyfile_no_read_pq`: the `kem_se` / `kem_es` terms).
 - Two theorems prove attacks on classical mode: the quantum attacker reads it passively (`quantum_breaks_classical`) and, with the whole PSK, actively (`quantum_active_breaks_classical`).  They are why classical mode is deprecated and switched off (PROTOCOL-edge.md section 8).
 
-### [`Delivery.lean`](CdsLink/Delivery.lean)
-
-PROTOCOL-edge.md 2, 4.2, 5.6.
-
-- **The current delivery rule is unsound against a holder of `K0`** (`current_rule_unsound`), and a corrected rule is sound for any correct erasure decoder (`fixed_rule_sound`).
-- The corrected rule still delivers nothing in a `K0` era (`fixed_rule_K0_era`).
-
 ### [`Window.lean`](CdsLink/Window.lean)
 
 PROTOCOL-edge.md 4.2 step 5.  The receive window of `block.c`: the head block, the highest block seen, and how many symbols each block holds.  `Replay` proves no block is delivered twice; this proves no complete block is lost.
@@ -139,6 +151,30 @@ PROTOCOL-edge.md 4.2 step 5.  The receive window of `block.c`: the head block, t
 ## What is proved: the guard
 
 The guard's files model its rules as `guard/model` and `guard/fw` implement them; each file cites the C it follows.  The cryptographic assumptions are those of the edge link's models: AEAD and hashes ideal.  The guard's exchange is the edge link's quantum-safe exchange with ML-KEM-1024 in place of ML-KEM-768 and another label; [`Symbolic.lean`](CdsLink/Symbolic.lean) does not depend on the ML-KEM parameter set, so its quantum-safe results (era-secret agreement, identity binding, the quantum attacker) cover the guard's exchange as they stand.
+
+### [`Guard/Governor.lean`](CdsLink/Guard/Governor.lean)
+
+PROTOCOL-guard.md 6.1–6.3; `governor.c` `gov_submit`, `gov_tick`.  Any interleaving of submissions and release intervals; at each interval any release the C could make (stopping early when the tunnel is backed up included).
+
+- **Order is kept** (`released_in_order`).
+- **The bound**: charged plus bucket never exceeds the starting bucket plus one refill per interval, and the bucket never exceeds the burst (`charged_le`); between any two moments, at most `burst + k · refill` bytes are charged for `k` intervals (`window_bound`).
+- **The charge pays for the view**: what the host sees of an interval (the order of sealed records and readable TLPs, and the TLPs' bytes) is recovered exactly from a string of `5 + Σ(|t| + 3)` bytes (`view_round_trip`, `view_length`, `interval_view`), so the views over `k` intervals take at most `burst + k · cap / intervals` bytes (`views_le`).  Sealed records are taken to be indistinguishable to the host (one size, the window's next address, one header, ciphertext), as the threat suite checks.
+
+### [`Guard/KeySwitch.lean`](CdsLink/Guard/KeySwitch.lean)
+
+PROTOCOL-guard.md 4.3; `fw.c` (`prepare_era`, `on_ctrl`, `era_boundary`).  The sending and receiving firmware exchange CT and READY over in-order queues, interleaved arbitrarily; a pending key may be replaced until it is confirmed, and READYs for replaced keys arrive late.
+
+- **The sender switches only to the key the receiver holds** (`switch_only_to_held_key`), and **the first cell under a new key finds that key in the receiver's next slot** (`first_cell_finds_its_key`).  This is the premise `Tunnel` takes from the environment.
+- **The lanes agree** whenever no such cell is in flight (`lanes_agree`).
+- **No key seals more than its limit** whatever firmware does (`cells_per_key_le`); with `Params.grace_fits_usage_limit`, no key exceeds the usage limit.
+
+### [`Guard/Nonce.lean`](CdsLink/Guard/Nonce.lean)
+
+PROTOCOL-guard.md 2.2, 6.2; `fw.c` `begin_hello`, `governor.c` `seal_record`.
+
+- **No key and counter twice, with nothing persisted** (`seals_nodup`): over every run either guard takes part in, both directions, any pattern of key changes; the one assumption is that each guard's own nonce differs across the runs in which it seals.  That is what `fw.c` ensures.  A guard that is not yet keyed may keep its nonce when the peer's changes, but it seals nothing until it is keyed, and it draws a fresh nonce whenever it leaves a keyed run.  Fresh nonces in every run are a special case (`seals_nodup_of_fresh`).  Era secrets need not be distinct: the run-wide counter alone separates a run's cells.
+- **A replayed HELLO cannot make a key recur** (`replayed_hello_new_keys`).
+- The same for sealed records (`records_nodup`).
 
 ### [`Guard/Params.lean`](CdsLink/Guard/Params.lean)
 
@@ -159,30 +195,6 @@ PROTOCOL-guard.md 1, 4.3, 5.4; `datapath.c`.  One direction of the tunnel, from 
 - **A faithful wire delivers everything** (`faithful_wire_delivers_all`), the next key held at each change.
 - Finding 8: under the old rule a dropped last cell before a key change goes unnoticed (`restart_rule_deletes_silently`); under the guard's rule the same wire ends the run (`position_rule_catches_it`).
 
-### [`Guard/KeySwitch.lean`](CdsLink/Guard/KeySwitch.lean)
-
-PROTOCOL-guard.md 4.3; `fw.c` (`prepare_era`, `on_ctrl`, `era_boundary`).  The sending and receiving firmware exchange CT and READY over in-order queues, interleaved arbitrarily; a pending key may be replaced until it is confirmed, and READYs for replaced keys arrive late.
-
-- **The sender switches only to the key the receiver holds** (`switch_only_to_held_key`), and **the first cell under a new key finds that key in the receiver's next slot** (`first_cell_finds_its_key`).  This is the premise `Tunnel` takes from the environment.
-- **The lanes agree** whenever no such cell is in flight (`lanes_agree`).
-- **No key seals more than its limit** whatever firmware does (`cells_per_key_le`); with `Params.grace_fits_usage_limit`, no key exceeds the usage limit.
-
-### [`Guard/Nonce.lean`](CdsLink/Guard/Nonce.lean)
-
-PROTOCOL-guard.md 2.2, 6.2; `fw.c` `begin_hello`, `governor.c` `seal_record`.
-
-- **No key and counter twice, with nothing persisted** (`seals_nodup`): over every run either guard takes part in, both directions, any pattern of key changes; the one assumption is that each guard's own nonce is fresh per run.  Era secrets need not be distinct: the run-wide counter alone separates a run's cells.
-- **A replayed HELLO cannot make a key recur** (`replayed_hello_new_keys`).
-- The same for sealed records (`records_nodup`).
-
-### [`Guard/Governor.lean`](CdsLink/Guard/Governor.lean)
-
-PROTOCOL-guard.md 6.1–6.3; `governor.c` `gov_submit`, `gov_tick`.  Any interleaving of submissions and release intervals; at each interval any release the C could make (stopping early when the tunnel is backed up included).
-
-- **Order is kept** (`released_in_order`).
-- **The bound**: charged plus bucket never exceeds the starting bucket plus one refill per interval, and the bucket never exceeds the burst (`charged_le`); between any two moments, at most `burst + k · refill` bytes are charged for `k` intervals (`window_bound`).
-- **The charge pays for the view**: what the host sees of an interval (the order of sealed records and readable TLPs, and the TLPs' bytes) is recovered exactly from a string of `5 + Σ(|t| + 3)` bytes (`view_round_trip`, `view_length`, `interval_view`), so the views over `k` intervals take at most `burst + k · cap / intervals` bytes (`views_le`).  Sealed records are taken to be indistinguishable to the host (one size, the window's next address, one header, ciphertext), as the threat suite checks.
-
 ### Not covered for the guard
 
 - The C itself, as for the edge link: the models follow `datapath.c`, `fw.c` and `governor.c` rule by rule but are models.  The packing of TLPs into cells (the first-TLP offset) and flow control are tested, not proved.
@@ -200,12 +212,25 @@ These are the model's hypotheses.  They are not proved here.
 - **Era keys after a restart are fresh** (`Replay.Step.gainKey`).  An era key obtained after a receiver restart is for an era later than every block delivered before it. The reason: its `dk` is generated after the restart, and the sender encapsulates to a new `EK` only for the era after the one it hears it in.  This step is argued in real time, so it is an assumption here.
 - **Timing becomes arithmetic.**  `keep_dk_margin` checks the inequality of 4.1.  That the inequality makes a `CT` arrive within `KEEP_DK - 1` eras is a real-time argument, so it is not formalized.  The inequality has no term for the time packets spend on the path, which across the Internet is a round trip of up to a few tenths of a second and comes out of the margin (PROTOCOL-edge.md 4.1).
 
+## Assumptions of the exfiltration bound
+
+[`Exfil.lean`](CdsLink/Exfil.lean) rests on two assumptions about the deployment.  Neither holds in this repository, where the peer is a program on the enclave's own host and nothing stops other traffic leaving beside it.  They describe the trusted hardware of PROTOCOL-edge.md 5.6 and section 6 (the FPGA target), which is not built.
+
+- **(A1) The peer is trusted hardware.**  The enclave's end of the link (sender, receiver and key engine) runs on hardware that software in the enclave cannot program, pause, slow or restart.  That software can only write application bytes into the channel that leaves.  The hardware's clock, its random source, the `run_id`, the counter, the packet size, the rate and the IP and UDP headers are its own.  Its output may depend on what it receives from the peer, but nothing the enclave's software does reaches its output except through the bytes written.  In the model: `Sender`'s functions are fixed before the run, and every tick sends exactly one packet.
+- **(A2) A single exit.**  That hardware is the enclave's only way out.  Nothing else inside can put a packet on any path that leaves, so the link's packets are everything an observer outside sees of the enclave.  In the model: the view is the run.
+
+- **The setting is independent of the secret.**  The count is for one setting of everything the enclave's software does not choose (keys, randomness, the path, an accomplice's replies), which may react to the packets sent.  Read as a bound in bits, it needs that setting to be independent of the secret except through those packets, which A1 or A1′, and A2, give.  An attacker on the path, dropping, delaying or injecting, is part of that setting.
+- **(A1′) A gate, in place of A1.**  The sender may be software the enclave's software owns, but a gate at the single exit sends exactly one packet of `S > 0` bytes a tick on its own clock: the packet offered for the tick if it is `S` bytes, its own filler otherwise.  It holds the IP and UDP headers fixed.  `gate_bound` assumes this and A2.
+
+With A1 and A2, the re-timing gate of 5.6 is the sender's own tick loop.  The outer tag of 5.6 is not assumed: under A1 it is one way to provide A2 where other hosts can reach the gate, and under A1′ the gate's one packet a tick already bounds a parallel stream.
+
 ## Not covered by the edge link's models
 
 - The C code itself: memory safety, the lock-free rings and the snapshot box, and that `rs_decode` is a correct MDS decoder.  The models follow the code's rules line by line (cited in each file), but they are models.
-- The stall alarm's by-era and by-silence checks, and traffic-analysis resistance (fixed size and rate).  These are timing and information-flow properties outside this model.
-- Other traffic leaving an enclave, and the boundary controls PROTOCOL-edge.md 5.6 requires against it (single egress path, re-clocking gate, outer tag).  They are not part of the protocol modelled here, and are set aside for now (PROTOCOL-edge.md section 8).  In a deployment the network designers fix each link's rates and bake them into its hardware; in this repository a rate is a start-up option that nothing enforces, and whoever runs it is assumed to give the right one.  That a channel's rate bounds what an enclave leaks rests on the rate being kept and on nothing else leaving, and is not proved.  Nor is the sum over an enclave's links (PROTOCOL-edge.md, "An enclave's budget").  [`tools/link_budget.py`](../tools/link_budget.py) adds those bounds up and evaluates the inequality of 4.1 at whatever rates it is given, with the arithmetic of `Params.keepDkAt`; `ref/unit_tests.py` holds it to the rates the theorems list.  That is a calculation, not a theorem.
-- The low rates that the two rate rules use (PROTOCOL-edge.md 3.1, "Setting the rates", and section 8).  `Params` checks the timing from 400 forward and from 250 backward packets a second up, each with the other channel at its preset, and shows it failing below (`keep_dk_slow_fails`).  The floors under those, 220 forward and 125 backward, rest on the stale-`EK` rule once the two ends' eras differ, which is measured, not modelled.  Nor is a link with both channels on the backward preset modelled: `Params` evaluates the presets as they are paired, forward with backward.
+- The stall alarm's by-era and by-silence checks, a timing property outside this model.
+- Traffic-analysis resistance: that an observer without the keys learns nothing of the load.  `Exfil` bounds what an observer with every key learns; that one without learns nothing needs computational assumptions.
+- Other traffic leaving an enclave, and the boundary controls PROTOCOL-edge.md 5.6 requires against it (single egress path, re-clocking gate, outer tag).  They are not part of the protocol modelled here, and are set aside for now (PROTOCOL-edge.md section 8).  In a deployment the network designers fix each link's rates and bake them into its hardware; in this repository a rate is a start-up option that nothing enforces, and whoever runs it is assumed to give the right one.  That a channel's rate bounds what an enclave leaks is proved only under A1 or A1′, and A2 ([`Exfil.lean`](CdsLink/Exfil.lean)), which take the rate as kept and nothing else as leaving; that the hardware meets them is not.  The sum over an enclave's links is proved only for links that do not depend on each other (`Exfil.bounds_add`), and holding an enclave to it is not (PROTOCOL-edge.md, "An enclave's budget").  [`tools/link_budget.py`](../tools/link_budget.py) adds those bounds up and evaluates the inequality of 4.1 at whatever rates it is given, with the arithmetic of `Params.keepDkAt`; `ref/unit_tests.py` holds it to the rates the theorems list.  That is a calculation, not a theorem.
+- The low rates that the two rate rules use (PROTOCOL-edge.md 3.1, "Setting the rates", and section 8).  `Params` proves the timing at every rate from 400 to 50,000 forward and from 250 to 4,000 backward packets a second, each with the other channel at its preset, and shows it failing below (`keep_dk_slow_fails`).  The floors under those, 220 forward and 125 backward, rest on the stale-`EK` rule once the two ends' eras differ, which is measured, not modelled.  Nor is a link with both channels on the backward preset modelled: `Params` evaluates the presets as they are paired, forward with backward.
 - Computational security bounds.
 
 ## Findings
@@ -238,7 +263,7 @@ PROTOCOL-edge.md was corrected where it disagreed with what is proved, one flaw 
 
 5. **The quantum-safe backward carousel is 0.43 s, not "a quarter of a second".  Fixed in PROTOCOL-edge.md 4.1 and edge/README.md (2026-11-21).**  With the static ML-KEM identities the backward key objects are 12 fragments each, so one cycle is 36 fragments over 2 key rows: 18 blocks of 24 ms (`carousel_lengths`).  The `KEEP_DK` inequality still holds with room (`keep_dk_margin`, `carousels_short`: every carousel is under half an era), so only the words are wrong.
 
-6. **Eras counted in blocks broke the key schedule at other rates.  Fixed in both implementations (2026-11-23), PROTOCOL-edge.md 3.1.**  `keep_dk_margin` held only at the presets: a faster forward channel shortened the external's eras below the enclave's, and the stale-`EK` rule then dropped the enclave's key between its eras (measured by `make scale`).  Eras now keep the preset's length in seconds at every rate, and the inequality is checked across a grid of rates (`keep_dk_forward_rates`, `keep_dk_backward_rates`).  It still fails for channels much slower than the presets (`keep_dk_slow_fails`); those need longer eras than the rule gives.
+6. **Eras counted in blocks broke the key schedule at other rates.  Fixed in both implementations (2026-11-23), PROTOCOL-edge.md 3.1.**  `keep_dk_margin` held only at the presets: a faster forward channel shortened the external's eras below the enclave's, and the stale-`EK` rule then dropped the enclave's key between its eras (measured by `make scale`).  Eras now keep the preset's length in seconds at every rate, and the inequality is proved at every rate from 400 to 50,000 forward and 250 to 4,000 backward (`keep_dk_forward_rates`, `keep_dk_backward_rates`).  It still fails for channels much slower than the presets (`keep_dk_slow_fails`); those need longer eras than the rule gives.
 
 7. **The C receive window could discard a complete block.  Fixed in the C (2026-11-23), found by the external assessment.**  A packet more than `REORDER_WINDOW` blocks ahead made `rx_window_insert` push out every block it passed, including one already holding `k` symbols and waiting behind an incomplete block, so data the erasure code had fully recovered was counted lost.  The Python reference (`_drain`) never did this.  The insert now stops at a complete block and returns `RX_DRAIN_FIRST`; the receiver drains and inserts again (`Window.insert_never_evicts_complete`, `drain_first_head_delivered`; the old behaviour is `old_insert_can_drop_complete`, and `test_window_bound_keeps_complete_block` in `edge/tests/test_block.c`).  `Replay` had proved only that no block is delivered twice, which is why the models did not catch it.
 

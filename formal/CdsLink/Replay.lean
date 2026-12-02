@@ -1,5 +1,5 @@
 /-!
-# Replay protection at the receiver (PROTOCOL-edge.md 4.2, 5.3; `receiver.c`, `block.c`)
+# Replay protection at the receiver (PROTOCOL-edge.md 4.2, 5.1, 5.3; `receiver.c`, `block.c`)
 
 A model of one receiving end across any number of its own restarts:
 
@@ -12,6 +12,13 @@ A model of one receiving end across any number of its own restarts:
 * application data is delivered from a block only if the era key of its era is held;
 * a restart loses everything in memory and starts from any high-water value at all.
 
+The C's delivery rule is stricter: `deliver_block` delivers a block's data only if every data
+row and repair of it opened under an era key (`delivered_k0_rows == 0`), and keys are retired
+(`retire_era_keys`, `forget_era_keys`), which the model never does.  A row opens under `K_g`
+only while `K_g` is held, and the model keeps every key from the moment it is gained until the
+next adoption or restart, so whatever the C delivers the model may deliver too.  The C also
+drops packets that carry its own run id, which only removes behaviours.
+
 Results:
 
 * `data_nodup`: **no block's application data is ever delivered twice**, whatever
@@ -20,16 +27,21 @@ Results:
   of the `dk`s does it (assumption `gainKey`, below).
 * `window_nodup`: within one lifetime of the receiver no block is delivered twice,
   application data or not.
-* `trials_le`: unknown-run trials of each kind are at most one per `m` packets.
+* `high_mono`, `below_mark_not_adopted`, `adopt_only_newer`: the mark only rises within a
+  lifetime, a run at or below it is not adopted, and adoption moves only to newer runs.
+* `trials_le`, `two_kinds_trials_le`, `first_trial_allowed`: unknown-run trials of each kind
+  are at most one per `m` datagrams, plus one, and a fresh receiver may try the first.
+* `lockout_alarms`, `stall_threshold`: a lock-out raises the stall alarm at least every
+  `T + 1` datagrams, `T` being three eras' packets.
 
 Assumptions (the hypotheses of the model, not proved here):
 
 * `Sent` is the set of genuine packets, and its runs are ordered by counter: this is
   `Counter.runs_ordered`.  Only genuine packets authenticate (AEAD integrity).
-* `gainKey`: an era key obtained after a restart is for an era later than every block
-  delivered before it.  Its `dk` was generated after the restart, and the sender
-  encapsulates to a new `EK` only for the era after the one in which it receives it,
-  which is after every packet it sent before the restart.
+* `gainKey`: an era key the receiving end obtains after one of its restarts is for an era
+  later than every block it delivered before that restart.  The key's `dk` was generated
+  after the restart, and the sender encapsulates to a new `EK` only for the era after the one
+  in which that `EK` reaches it, which comes after every packet it sent before the restart.
 -/
 
 namespace CdsLink.Replay
@@ -43,12 +55,12 @@ theorem raise_ge (o : Option Nat) (c h : Nat) (ho : o = some h) : ∃ h', raise 
 
 structure Rx where
   run       : Option Nat         -- the adopted peer run
-  high      : Option Nat         -- the high-water mark
+  high      : Option Nat         -- the high-water mark, `high` (`high_counter` in 4.2)
   next      : Nat                -- `next_block`
   highBlock : Nat                -- `high_block`
   window    : List (Nat × Nat)   -- ghost: (run, block) delivered in this lifetime
   keys      : List Nat           -- eras whose era key is held
-  floor     : Nat                -- ghost: eras of everything delivered before the last restart
+  floor     : Nat                -- ghost: ≥ the era of all delivered before the last restart
   data      : List (Nat × Nat)   -- ghost: (run, block) whose application data was delivered, ever
 
 section
@@ -242,17 +254,18 @@ theorem high_mono {s s' : Rx} (h : Step m W J E Sent s s') (hr : s'.run ≠ none
   | gainKey g _ => intro hv hhv; exact ⟨hv, hhv, Nat.le_refl _⟩
   | restart hp fl _ _ => exact absurd rfl hr
 
-/-- **A rolled-back counter file locks the sender out, and nothing else** (5.1): a packet of
-another run at or below the mark is never adopted, since adoption needs `high < counter`;
-the only way out is a counter above the mark.  Stated on the adoption rule itself. -/
+/-- **A rolled-back counter file locks the sender out** (5.1): a packet of another run at or
+below the mark fails the adoption premise `high < counter` (`process_packet` drops it as
+`old_run`), so the sender's new run is adopted only once its counter passes the mark.  Stated
+on that premise of `Step.adopt`. -/
 theorem below_mark_not_adopted {s : Rx} {c hv : Nat} (hh : s.high = some hv) (hc : c ≤ hv) :
     ¬ (∀ h, s.high = some h → h < c) := by
   intro hall
   have := hall hv hh
   omega
 
-/-- Adoption only ever moves to a newer run: an older run, replayed with any counter
-above the mark, cannot be adopted because none of its counters is above the mark. -/
+/-- Adoption only ever moves to a newer run: every counter of an older run is below one of the
+current run's, which is at or below the mark, so none passes `high < counter`. -/
 theorem adopt_only_newer
     (hord : ∀ r c r' c', Sent (r, c) → Sent (r', c') → r < r' → c < c')
     {s : Rx} (hs : Inv E Sent s) {cur r c : Nat} (hcur : s.run = some cur) (hsent : Sent (r, c))
@@ -309,7 +322,7 @@ theorem trials_le (m : Nat) (ws : List Bool) :
   omega
 
 /-- The two kinds (key rows, data rows) have a budget each: **at most two trials per `m`
-datagrams, plus two**, so "a flood of made-up run ids costs no more than a flood of bad tags". -/
+datagrams, plus two**: a made-up run id costs "no more than a flood of bad tags" (5.3). -/
 theorem two_kinds_trials_le (m : Nat) (ws ws' : List Bool) (h : ws'.length = ws.length) :
     ((Budget.run m ⟨m, 0, 0⟩ ws).trials + (Budget.run m ⟨m, 0, 0⟩ ws').trials) * m
       ≤ 2 * (m + ws.length) := by
@@ -319,8 +332,10 @@ theorem two_kinds_trials_le (m : Nat) (ws ws' : List Bool) (h : ws'.length = ws.
   rw [Nat.add_mul]
   omega
 
-/-- **A genuine new run is adopted at once**: the budget starts at `seen = m`, so the very
-first packet of a new run may be tried (5.3, "adopted within one block"). -/
+/-- **The first datagram may be tried**: a fresh receiver's budget starts at `seen = m`
+(`receiver_start`), so if the first datagram it gets is a packet of a new run, that packet is
+tried at once.  After a trial, the next one of the same kind waits until `m` more datagrams
+have arrived, hence 5.3's "adopted within one block". -/
 theorem first_trial_allowed (m : Nat) : (Budget.step m ⟨m, 0, 0⟩ true).trials = 1 := by
   simp [Budget.step]
 
@@ -328,10 +343,13 @@ theorem first_trial_allowed (m : Nat) : (Budget.step m ⟨m, 0, 0⟩ true).trial
 
 `check_stall_by_count` (`receiver.c`): every datagram increments `seen`; if
 `seen - stall_seen > T` (`T = STALL_ERAS × m × era_blocks`) an alarm is raised and
-`stall_seen := seen`.  Nothing else moves `stall_seen` except a packet that opens under
-an era key or the adoption of a run, and a lock-out (a rolled-back counter file, or a
-forged high-water mark) allows neither: every packet is dropped below the mark.  `d` is
-`seen - stall_seen`. -/
+`stall_seen := seen`.  Besides the alarms themselves (`stall_alarm`, also raised by era and
+by silence), only a packet that opens under an era key or the adoption of a run moves
+`stall_seen`.  A lock-out (a rolled-back counter file, or a forged high-water mark) allows
+neither, since every packet is dropped below the mark.  Nor can the other two alarms fire
+while packets keep arriving: the alarm by era needs an authenticated packet of the current
+run, and the one by silence needs a poll with nothing received.  The pair below is
+(`seen - stall_seen`, alarms raised so far). -/
 
 def stallStep (T : Nat) (p : Nat × Nat) : Nat × Nat :=
   if T < p.1 + 1 then (0, p.2 + 1) else (p.1 + 1, p.2)

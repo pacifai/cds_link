@@ -1,15 +1,17 @@
 /-!
 # Delivery and erasure decoding against a holder of `K0` (PROTOCOL-edge.md 2, 4.2 step 5, 5.6)
 
-The note claims that a holder of `K0` (the PSK and one identity secret) can neither read
-nor inject application data, because a receiver "delivers application data only from a
-block in which every data row and repair opened under `K_g`".
+A receiver delivers application data only from a block whose data rows and repairs all
+opened under `K_g` (4.2 step 5).  The aim was that a holder of `K0` (the PSK and one
+identity secret) could neither read nor inject application data.
 
 That rule looks at data rows and repairs only.  **Key rows are always under `K0`, and the
 erasure decoder uses them** (`rs_decode` takes the `k` lowest-indexed present symbols,
 key rows first).  When a data row is missing, every rebuilt data row is a linear
 combination that includes the key rows, so a `K0` holder on the path who replaces a key
-row (and drops a data row) shifts the rebuilt data by an amount it chooses.
+row (and drops a data row) shifts the rebuilt data by an amount it chooses.  The flaw is
+accepted and documented in 5.6 (`formal/README.md`, finding 1); the rule is unchanged
+(`receiver.c` `deliver_block`, `block.c` `deliver`).
 
 * `current_rule_unsound`: a counterexample with a genuine MDS code (one XOR parity,
   the `r = 1` Reed–Solomon code).  Every `K_g` symbol is genuine, the block passes the

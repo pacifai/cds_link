@@ -31,6 +31,8 @@ PROTOCOL-edge.md 5.6, which are not built.  The model (PROTOCOL-edge.md, "An enc
                 block, less the symbol header.  A link whose sender is the trusted hardware of
                 5.6 counts for this much instead: add :trusted.
   the sum       bounds add.  The enclave's limit is the sum of what its links count for.
+  proved        both figures bound a link's leak, within a bit per packet, and bounds add, under
+                the assumptions of formal/CdsLink/Exfil.lean (gate_bound, exfil_bound, bounds_add).
   the budget    the size of the weights divided by the time the enclave must hold out.
   the rates     two checks on each link's pair of rates, in quantum-safe mode:
                   the floor (3.1): the eras of the two ends must stay within a factor of two of

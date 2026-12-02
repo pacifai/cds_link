@@ -1,9 +1,10 @@
 /-!
-# Channel presets and the numbers of PROTOCOL-edge.md sections 1, 3, 4.1 and 5
+# Channel presets and the numbers of PROTOCOL-edge.md sections 1, 2.3, 3, 4.1 and 5
 
 Every figure the protocol note states about the two presets, checked by
-evaluation in the kernel (`decide`).  The presets are copied from
-`edge/include/constants.h` (`CHANNEL_FORWARD`, `CHANNEL_BACKWARD`).
+evaluation in the kernel (`decide`).  The `KEEP_DK` inequality over whole ranges of rates
+(section 3.1 below) adds a monotonicity argument (`stretchesOk_sound`).  The presets are copied
+from `edge/include/constants.h` (`CHANNEL_FORWARD`, `CHANNEL_BACKWARD`).
 -/
 
 namespace CdsLink
@@ -100,7 +101,7 @@ theorem era_lengths :
 
 /-! ## Section 3.2: fragments per object -/
 
-/-- Section 1 and constants.h: the object sizes, 32 / 2,304 (`EK`) and 32 / 2,208 (`CT`). -/
+/-- Section 2.3 and constants.h: the object sizes, 32 / 2,304 (`EK`) and 32 / 2,208 (`CT`). -/
 theorem object_sizes :
     ekBytes .classical = 32 ∧ ekBytes .pq = 2304 ∧ ctBytes .classical = 32 ∧ ctBytes .pq = 2208 ∧
     ctObjBytes .pq = 2216 := by decide
@@ -149,6 +150,19 @@ theorem two_passes (c : Channel) (hc : c = forward ∨ c = backward) (mode : Mod
     2 * cycle c mode ≤ c.eraBlocks * keyRows c mode := by
   rcases hc with rfl | rfl <;> cases mode <;> decide
 
+/-- How many blocks late an era's snapshot can be and still leave two passes of its carousel
+(`Carousel.two_passes_from`): 84 / 72 forward, 34 / 4 backward (classical / quantum-safe).
+Four backward blocks are 96 ms; a snapshot later than that leaves fewer than two passes of its
+own carousel in the era. -/
+theorem late_snapshot_slack :
+    (forward.eraBlocks * keyRows forward .classical - 2 * cycle forward .classical) /
+      keyRows forward .classical = 84 ∧
+    (forward.eraBlocks * keyRows forward .pq - 2 * cycle forward .pq) / keyRows forward .pq = 72 ∧
+    (backward.eraBlocks * keyRows backward .classical - 2 * cycle backward .classical) /
+      keyRows backward .classical = 34 ∧
+    (backward.eraBlocks * keyRows backward .pq - 2 * cycle backward .pq) / keyRows backward .pq = 4 ∧
+    4 * backward.m * backward.intervalUs = 96000 := by decide
+
 /-! ## Section 4.1: `KEEP_DK` against the era lengths
 
 `(KEEP_DK - 1) × own_era > own_era + carousel(send) + carousel(receive)`, for each
@@ -171,7 +185,8 @@ theorem carousel_lengths :
     carouselUs backward .classical = 72000 ∧ carouselUs backward .pq = 432000 := by decide
 
 /-- Every carousel is under half an era of either channel, so `keep_dk_margin` holds with
-room: the inequality's right side is at most an era plus two half eras against two eras. -/
+room: the right side is under an era plus two half eras, the left side two eras.  (Checked
+against the backward era, 0.96 s, the shorter of the two; the forward era is 0.99 s.) -/
 theorem carousels_short (mode : Mode) :
     2 * carouselUs forward mode < backward.eraUs ∧ 2 * carouselUs backward mode < backward.eraUs := by
   cases mode <;> decide
@@ -227,18 +242,104 @@ def keepDkAt (mode : Mode) (f b : Nat) : Prop :=
 
 instance (mode : Mode) (f b : Nat) : Decidable (keepDkAt mode f b) := by unfold keepDkAt; infer_instance
 
-/-- **With eras sized by the rule, the inequality holds from 400 to 50,000 forward packets a
-second**, the backward channel at its preset, in both modes: raising the forward rate shortens
-its carousel and leaves the eras' length alone, so it only adds margin. -/
-theorem keep_dk_forward_rates (mode : Mode) :
-    ∀ f ∈ [400, 500, 1000, 2000, 4000, 5000, 8000, 10000, 16000, 20000, 25000, 40000, 50000],
-      keepDkAt mode f 500 := by
-  cases mode <;> decide
+/-! ### Every rate in a range
 
-/-- **... and for backward rates from 250 to 4,000**, the forward channel at its preset. -/
-theorem keep_dk_backward_rates (mode : Mode) :
-    ∀ b ∈ [250, 400, 500, 1000, 2000, 4000], keepDkAt mode 2000 b := by
-  cases mode <;> decide
+As a rate rises, a channel's era in blocks (`eraBlocksAt`) never shrinks and its packet interval
+(`intervalNs`) never grows.  So across a stretch of rates `[lo, hi]` the era is at least
+`eraBlocksAt lo` blocks of `intervalNs hi` each, and the carousel at most its length at `lo`.
+A check at the two ends of a stretch (`stretchOk`) therefore covers every rate inside it, and a
+list of breakpoints (`stretchesOk`) covers a whole range. -/
+
+theorem intervalNs_anti {a b : Nat} (ha : 0 < a) (h : a ≤ b) : intervalNs b ≤ intervalNs a :=
+  Nat.div_le_div_left h ha
+
+theorem eraBlocksAt_mono (c : Channel) {a b : Nat} (h : a ≤ b) :
+    eraBlocksAt c a ≤ eraBlocksAt c b := by
+  unfold eraBlocksAt
+  have : (c.eraBlocks * a + c.pps / 2) / c.pps ≤ (c.eraBlocks * b + c.pps / 2) / c.pps :=
+    Nat.div_le_div_right (Nat.add_le_add_right (Nat.mul_le_mul_left _ h) _)
+  exact Nat.max_le.mpr ⟨Nat.le_trans this (Nat.le_max_left _ _), Nat.le_max_right _ _⟩
+
+theorem carouselNsAt_anti (c : Channel) (mode : Mode) {a b : Nat} (ha : 0 < a) (h : a ≤ b) :
+    carouselNsAt c mode b ≤ carouselNsAt c mode a :=
+  Nat.mul_le_mul_left _ (intervalNs_anti ha h)
+
+/-- One stretch's arithmetic: if an era of `e` blocks of `k` packets, at the interval `Q`,
+outlasts a carousel of `cf` packets by more than `C`, then so does an era of `E ≥ e` blocks at
+any interval `q ≥ Q`. -/
+theorem gap_le {E q e Q cf C k : Nat} (hE : e ≤ E) (hq : Q ≤ q) (hc : cf ≤ e * k)
+    (hgap : C < (e * k - cf) * Q) : cf * q + C < E * k * q :=
+  calc cf * q + C < cf * q + (e * k - cf) * Q := Nat.add_lt_add_left hgap _
+    _ ≤ cf * q + (e * k - cf) * q := Nat.add_le_add_left (Nat.mul_le_mul_left _ hq) _
+    _ = e * k * q := by rw [← Nat.add_mul, Nat.add_sub_of_le hc]
+    _ ≤ E * k * q := Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ hE)
+
+/-- The check for the stretch of rates `[lo, hi]`: channel `c`'s era in blocks at `lo`, timed
+at the interval of `hi`, outlasts its own carousel by more than `C`. -/
+def stretchOk (c : Channel) (mode : Mode) (C lo hi : Nat) : Bool :=
+  decide (0 < lo ∧ cycleBlocks c mode * c.m ≤ eraBlocksAt c lo * c.m ∧
+    C < (eraBlocksAt c lo * c.m - cycleBlocks c mode * c.m) * intervalNs hi)
+
+/-- A stretch that passes the check: at every rate in it, the era outlasts the channel's own
+carousel and `C` more. -/
+theorem stretchOk_sound {c : Channel} {mode : Mode} {C lo hi x : Nat}
+    (h : stretchOk c mode C lo hi = true) (h1 : lo ≤ x) (h2 : x ≤ hi) :
+    carouselNsAt c mode x + C < eraNsAt c x := by
+  simp only [stretchOk, decide_eq_true_eq] at h
+  exact gap_le (eraBlocksAt_mono c h1) (intervalNs_anti (Nat.lt_of_lt_of_le h.1 h1) h2) h.2.1 h.2.2
+
+/-- The last breakpoint, or `lo` if there are none. -/
+def lastOf : Nat → List Nat → Nat
+  | lo, [] => lo
+  | _, hi :: rest => lastOf hi rest
+
+/-- Every stretch between consecutive breakpoints, starting from `lo`, passes `stretchOk`. -/
+def stretchesOk (c : Channel) (mode : Mode) (C : Nat) : Nat → List Nat → Bool
+  | _, [] => true
+  | lo, hi :: rest => stretchOk c mode C lo hi && stretchesOk c mode C hi rest
+
+/-- Breakpoints that pass cover every rate from the first to the last. -/
+theorem stretchesOk_sound (c : Channel) (mode : Mode) (C : Nat) :
+    ∀ (rest : List Nat) (lo hi x : Nat), stretchesOk c mode C lo (hi :: rest) = true →
+      lo ≤ x → x ≤ lastOf hi rest → carouselNsAt c mode x + C < eraNsAt c x
+  | [], lo, hi, x, h, h1, h2 => by
+    change (stretchOk c mode C lo hi && true) = true at h
+    rw [Bool.and_true] at h
+    exact stretchOk_sound h h1 h2
+  | hi' :: rest, lo, hi, x, h, h1, h2 => by
+    change (stretchOk c mode C lo hi && stretchesOk c mode C hi (hi' :: rest)) = true at h
+    simp only [Bool.and_eq_true] at h
+    by_cases hx : x ≤ hi
+    · exact stretchOk_sound h.1 h1 hx
+    · exact stretchesOk_sound c mode C rest hi hi' x h.2 (by omega) h2
+
+/-- **With eras sized by the rule, the inequality holds at every forward rate from 400 to
+50,000 packets a second**, the backward channel at its preset, in both modes.  The external's
+side is checked over nine stretches of forward rates.  On the enclave's side the forward
+carousel is longest at the slowest rate, 400. -/
+theorem keep_dk_forward_rates (mode : Mode) (f : Nat) (h1 : 400 ≤ f) (h2 : f ≤ 50000) :
+    keepDkAt mode f 500 := by
+  have hown : carouselNsAt forward mode f + carouselNsAt backward mode 500 < eraNsAt forward f :=
+    stretchesOk_sound forward mode _ [560, 810, 1300, 2500, 5200, 11000, 24000, 50000] 400 450 f
+      (by cases mode <;> decide) h1 h2
+  have hcar := carouselNsAt_anti forward mode (by decide) h1
+  have hpeer : carouselNsAt backward mode 500 + carouselNsAt forward mode 400 < eraNsAt backward 500 := by
+    cases mode <;> decide
+  unfold keepDkAt keepDk
+  omega
+
+/-- **... and at every backward rate from 250 to 4,000**, the forward channel at its preset.
+The enclave's side is checked over two stretches of backward rates.  On the external's side the
+backward carousel is longest at the slowest rate, 250. -/
+theorem keep_dk_backward_rates (mode : Mode) (b : Nat) (h1 : 250 ≤ b) (h2 : b ≤ 4000) :
+    keepDkAt mode 2000 b := by
+  have hown : carouselNsAt backward mode b + carouselNsAt forward mode 2000 < eraNsAt backward b :=
+    stretchesOk_sound backward mode _ [4000] 250 2100 b (by cases mode <;> decide) h1 h2
+  have hcar := carouselNsAt_anti backward mode (by decide) h1
+  have hpeer : carouselNsAt forward mode 2000 + carouselNsAt backward mode 250 < eraNsAt forward 2000 := by
+    cases mode <;> decide
+  unfold keepDkAt keepDk
+  omega
 
 /-- **Lowering a rate is what can break it**: slower channels have longer carousels.  At
 200 backward packets a second, or 250 forward, the quantum-safe inequality fails, and such a

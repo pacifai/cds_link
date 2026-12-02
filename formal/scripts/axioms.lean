@@ -22,6 +22,7 @@ open CdsLink
 #print axioms cycle_blocks_table
 #print axioms repeats_table
 #print axioms two_passes
+#print axioms late_snapshot_slack
 #print axioms keep_dk_margin
 #print axioms carousel_lengths
 #print axioms carousels_short
@@ -89,6 +90,8 @@ open CdsLink
 #print axioms Carousel.fragment_in_pass
 #print axioms Carousel.pass_slot_in_era
 #print axioms Carousel.fragment_repeats
+#print axioms Carousel.fragment_repeats_from
+#print axioms Carousel.two_passes_from
 #print axioms Carousel.complete_iff
 #print axioms Carousel.complete_of_clean_pass
 #print axioms Carousel.second_pass_fills
@@ -98,6 +101,17 @@ open CdsLink
 #print axioms Window.insert_never_evicts_complete
 #print axioms Window.drain_first_head_delivered
 #print axioms Window.old_insert_can_drop_complete
+
+#print axioms Exfil.exfil_bound
+#print axioms Exfil.symChoices_geom
+#print axioms Exfil.bits_per_symbol
+#print axioms Exfil.views_le_bits
+#print axioms Exfil.bounds_add
+#print axioms Exfil.dataCount_blocks
+#print axioms Exfil.channel_bound
+#print axioms Exfil.rate_table
+#print axioms Exfil.gate_bound
+#print axioms Exfil.gate_rate
 
 -- The guard (protocol version 10)
 open CdsLink.Guard
@@ -126,6 +140,7 @@ open CdsLink.Guard
 #print axioms KeySwitch.lanes_agree
 #print axioms KeySwitch.cells_per_key_le
 #print axioms Nonce.seals_nodup
+#print axioms Nonce.seals_nodup_of_fresh
 #print axioms Nonce.replayed_hello_new_keys
 #print axioms Nonce.records_nodup
 #print axioms Governor.released_in_order

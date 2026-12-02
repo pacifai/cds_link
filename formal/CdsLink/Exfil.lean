@@ -1,0 +1,383 @@
+import CdsLink.Params
+import CdsLink.Position
+
+/-!
+# The exfiltration bound (PROTOCOL-edge.md, "Where the link runs", "An enclave's budget", 5.6)
+
+**The claim.**  Malware in an enclave can leak through a channel that leaves it no more than
+about the channel's goodput, whatever it does; or, if only a gate holds the channel (A1′), no
+more than its wire rate.
+
+**Assumptions** about the deployment, not proved (`formal/README.md`, "Assumptions of the
+exfiltration bound"):
+
+* **(A1) The peer is trusted hardware.**  The enclave's end of the link (sender, receiver and key
+  engine) runs on hardware that software in the enclave cannot program, pause, slow or restart.
+  That software can only write application bytes into the channel that leaves.  The hardware's
+  clock, its random source, the `run_id`, the counter, the packet size, the rate and the IP and
+  UDP headers are its own.
+* **(A2) A single exit.**  That hardware is the enclave's only way out: nothing else inside can put
+  a packet on any path that leaves.
+* **(A1′) A gate, in place of A1**: see the last section.
+
+**The model.**  The sender sends one packet per *tick* (`sender.c` `sender_thread`).  A *symbol*
+is what the malware gives one data row: nothing (the row carries a decoy) or up to
+`A = appPerSymbol` bytes.  Under A1 that is the malware's only way to affect the sender.  (In
+the C, `build_block` fills a block's data rows from the stream when it builds the block,
+`stream_take` giving each row up to `app_per_symbol` bytes, or `T_DUMMY` when it is empty, and
+`prepare` seals each row at its tick.  The model lets every symbol depend on every packet sent
+before it, which gives the malware more choice than that, not less.)  So each packet is a
+function of:
+
+* the *environment*: everything the malware does not choose, fixed for the run (keys, the
+  hardware's randomness, the peer's input, an accomplice's or a path attacker's replies);
+* the packets already sent, so the environment may react to them;
+* on a data row only, the malware's symbol.
+
+Key rows carry key frames from the key engine, and repair rows are computed from their block's
+earlier rows: neither takes a symbol.  The *view* is every byte of every packet, in order: what
+an observer holding every key sees.  An observer who sees less sees a function of it.
+
+**The argument.**  Fix the environment.  The view is then determined by the symbols, so it is one
+of at most `symChoices A ^ d` views, `d` being the number of data rows, and at most `log₂` of
+that many bits about the malware's secret reach the observer.  Reading the count as bits needs
+the environment to be independent of the secret except through the packets sent, which A1 (or
+A1′) and A2 give.
+
+* `exfil_bound`: over `n` ticks with `d` data rows, whatever the secret and however the malware
+  picks its symbols, the view is one of at most `symChoices A ^ d`.
+* `symChoices_geom`, `bits_per_symbol`, `views_le_bits`: a symbol takes one of
+  `symChoices A = 256⁰ + 256¹ + … + 256^A` values: under `8A + 0.0057` bits, `8A + 1` in whole bits.
+* `dataCount_blocks`, `channel_bound`: `B` whole blocks hold `B · (k − key_rows)` data rows, so
+  they leak at most `B · (k − key_rows) · (8A + 1)` bits.
+* `rate_table`: that in bits a second at the presets; backward, quantum-safe: 410,250, against a
+  goodput of 410,000.
+* `bounds_add`: for two links that do not depend on each other, the bits add.
+* `gate_bound`, `gate_rate`: under A1′ the malware chooses every byte, and the bound is the wire
+  rate: `8S + 1` bits a tick for `S`-byte packets.
+-/
+
+namespace CdsLink.Exfil
+
+/-- A packet as it leaves: its bytes, header included. -/
+abbrev Packet := List Nat
+/-- What the malware gives one data row: no bytes (a decoy), or up to `A` of them. -/
+abbrev Symbol := List Nat
+
+/-- A symbol of at most `A` bytes. -/
+def Valid (A : Nat) (c : Symbol) : Prop := c.length ≤ A ∧ ∀ b ∈ c, b < 256
+
+/-! ## Counting symbols -/
+
+/-- Every byte string of length exactly `l`. -/
+def strings : Nat → List Symbol
+  | 0 => [[]]
+  | l + 1 => (List.range 256).flatMap fun b => (strings l).map (b :: ·)
+
+/-- Every byte string of length at most `A`. -/
+def upTo : Nat → List Symbol
+  | 0 => [[]]
+  | A + 1 => upTo A ++ strings (A + 1)
+
+/-- How many symbols a data row can carry: `256⁰ + 256¹ + … + 256^A`. -/
+def symChoices : Nat → Nat
+  | 0 => 1
+  | A + 1 => symChoices A + 256 ^ (A + 1)
+
+theorem length_flatMap_const {α β : Type} (l : List α) (f : α → List β) (n : Nat)
+    (h : ∀ a, (f a).length = n) : (l.flatMap f).length = l.length * n := by
+  induction l with
+  | nil => simp
+  | cons a l ih => simp [List.flatMap_cons, h, ih, Nat.succ_mul]; omega
+
+theorem length_strings (l : Nat) : (strings l).length = 256 ^ l := by
+  induction l with
+  | zero => rfl
+  | succ l ih =>
+    simp only [strings]
+    rw [length_flatMap_const _ _ (256 ^ l) (by intro b; simp [ih])]
+    simp [Nat.pow_succ, Nat.mul_comm]
+
+theorem length_upTo (A : Nat) : (upTo A).length = symChoices A := by
+  induction A with
+  | zero => rfl
+  | succ A ih => simp [upTo, symChoices, ih, length_strings]
+
+theorem mem_strings (c : Symbol) (hb : ∀ b ∈ c, b < 256) : c ∈ strings c.length := by
+  induction c with
+  | nil => simp [strings]
+  | cons b c ih =>
+    simp only [strings, List.length_cons, List.mem_flatMap, List.mem_range, List.mem_map]
+    exact ⟨b, hb b (by simp), c, ih (fun x hx => hb x (by simp [hx])), rfl⟩
+
+theorem mem_upTo {A : Nat} {c : Symbol} (h : Valid A c) : c ∈ upTo A := by
+  induction A with
+  | zero =>
+    have : c = [] := List.eq_nil_of_length_eq_zero (by have := h.1; omega)
+    simp [upTo, this]
+  | succ A ih =>
+    simp only [upTo, List.mem_append]
+    by_cases hl : c.length = A + 1
+    · exact Or.inr (hl ▸ mem_strings c h.2)
+    · exact Or.inl (ih ⟨by have := h.1; omega, h.2⟩)
+
+/-- The geometric sum: `symChoices A = (256 ^ (A + 1) − 1) / 255`. -/
+theorem symChoices_geom (A : Nat) : 255 * symChoices A + 1 = 256 ^ (A + 1) := by
+  induction A with
+  | zero => rfl
+  | succ A ih =>
+    simp only [symChoices, Nat.mul_add]
+    rw [Nat.pow_succ 256 (A + 1)]
+    omega
+
+/-- A symbol carries at most `8A + 1` bits (in fact under `8A + 0.0057`). -/
+theorem bits_per_symbol (A : Nat) : symChoices A ≤ 2 ^ (8 * A + 1) := by
+  have hg := symChoices_geom A
+  have hp : 2 ^ (8 * A + 1) = 2 * 256 ^ A := by
+    rw [Nat.pow_succ, Nat.pow_mul, Nat.mul_comm]
+  rw [Nat.pow_succ] at hg
+  omega
+
+/-! ## Sequences of symbols -/
+
+/-- Every sequence of `n` symbols of at most `A` bytes. -/
+def seqs (A : Nat) : Nat → List (List Symbol)
+  | 0 => [[]]
+  | n + 1 => (upTo A).flatMap fun c => (seqs A n).map (c :: ·)
+
+theorem length_seqs (A n : Nat) : (seqs A n).length = symChoices A ^ n := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    simp only [seqs]
+    rw [length_flatMap_const _ _ (symChoices A ^ n) (by intro c; simp [ih]), length_upTo,
+      Nat.pow_succ, Nat.mul_comm]
+
+theorem mem_seqs {A : Nat} (cs : List Symbol) (hv : ∀ c ∈ cs, Valid A c) :
+    cs ∈ seqs A cs.length := by
+  induction cs with
+  | nil => simp [seqs]
+  | cons c cs ih =>
+    simp only [seqs, List.length_cons, List.mem_flatMap, List.mem_map]
+    exact ⟨c, mem_upTo (hv c (by simp)), cs, ih (fun x hx => hv x (by simp [hx])), rfl⟩
+
+/-! ## The sender -/
+
+/-- The trusted sender of one channel, with the environment fixed.  On tick `t`, with `h` the
+packets sent so far (oldest first), it sends `dataRow t h c` on a data row, `c` being the malware's
+symbol, and `other t h` on any other row.  The functions are arbitrary: the environment is in
+them, and reading `h` lets it react to what has been sent. -/
+structure Sender where
+  isData  : Nat → Bool
+  dataRow : Nat → List Packet → Symbol → Packet
+  other   : Nat → List Packet → Packet
+
+/-- `n` ticks from tick `t`, after the packets `h`.  The malware's strategy `σ` picks each symbol
+from the tick and the packets sent so far (more than it can see). -/
+def runA (s : Sender) (σ : Nat → List Packet → Symbol) : Nat → List Packet → Nat → List Packet
+  | _, h, 0 => h
+  | t, h, n + 1 =>
+    if s.isData t then runA s σ (t + 1) (h ++ [s.dataRow t h (σ t h)]) n
+    else runA s σ (t + 1) (h ++ [s.other t h]) n
+
+/-- The same run, with the symbols given up front: a list, one per data row, in order. -/
+def run (s : Sender) : Nat → List Packet → Nat → List Symbol → List Packet
+  | _, h, 0, _ => h
+  | t, h, n + 1, cs =>
+    if s.isData t then run s (t + 1) (h ++ [s.dataRow t h (cs.headD [])]) n cs.tail
+    else run s (t + 1) (h ++ [s.other t h]) n cs
+
+/-- Data rows among `n` ticks from tick `t`. -/
+def dataCount (s : Sender) : Nat → Nat → Nat
+  | _, 0 => 0
+  | t, n + 1 => (if s.isData t then 1 else 0) + dataCount s (t + 1) n
+
+/-- Whatever a strategy does, its run is the run on one fixed list of valid symbols, so counting
+lists counts runs. -/
+theorem realize (s : Sender) {A : Nat} (σ : Nat → List Packet → Symbol)
+    (hv : ∀ t h, Valid A (σ t h)) (n : Nat) :
+    ∀ t h, ∃ cs : List Symbol, cs.length = dataCount s t n ∧ (∀ c ∈ cs, Valid A c) ∧
+      run s t h n cs = runA s σ t h n := by
+  induction n with
+  | zero => intro t h; exact ⟨[], rfl, by simp, rfl⟩
+  | succ n ih =>
+    intro t h
+    by_cases hd : s.isData t
+    · obtain ⟨cs, hl, hcs, hr⟩ := ih (t + 1) (h ++ [s.dataRow t h (σ t h)])
+      refine ⟨σ t h :: cs, ?_, ?_, ?_⟩
+      · simp [dataCount, hd, hl]; omega
+      · intro c hc
+        simp only [List.mem_cons] at hc
+        rcases hc with rfl | hc
+        · exact hv t h
+        · exact hcs c hc
+      · simp [run, runA, hd, hr]
+    · obtain ⟨cs, hl, hcs, hr⟩ := ih (t + 1) (h ++ [s.other t h])
+      exact ⟨cs, by simp [dataCount, hd, hl], hcs, by simp [run, runA, hd, hr]⟩
+
+/-- **The bound.**  With the environment `s` fixed, whatever the secret `x` and whatever strategy
+`σ x` picks the symbols, the `n` ticks from `t` produce one of the views in a single list `L` of
+`symChoices A ^ d` views, `d` being the data rows among the ticks. -/
+theorem exfil_bound (s : Sender) (A t n : Nat) {Secret : Type}
+    (σ : Secret → Nat → List Packet → Symbol) (hv : ∀ x t h, Valid A (σ x t h)) :
+    ∃ L : List (List Packet), L.length = symChoices A ^ dataCount s t n ∧
+      ∀ x, runA s (σ x) t [] n ∈ L := by
+  refine ⟨(seqs A (dataCount s t n)).map (run s t [] n), by simp [length_seqs], ?_⟩
+  intro x
+  obtain ⟨cs, hl, hcs, hr⟩ := realize s (σ x) (hv x) n t []
+  rw [← hr, ← hl]
+  exact List.mem_map.mpr ⟨cs, mem_seqs cs hcs, rfl⟩
+
+/-- In bits: at most `8A + 1` per data row. -/
+theorem views_le_bits (A d : Nat) : symChoices A ^ d ≤ 2 ^ ((8 * A + 1) * d) := by
+  rw [Nat.pow_mul]
+  exact Nat.pow_le_pow_left (bits_per_symbol A) d
+
+/-- **Bounds add.**  For two links whose senders do not depend on each other, the pair of views
+is one of (first count) × (second count), so their bits add.  The independence is what lets
+each link's list of possible views (`hL`, `hM`) be found with the other link left out. -/
+theorem bounds_add {Secret : Type} {V W : Type} (v : Secret → V) (w : Secret → W)
+    (L : List V) (M : List W) (hL : ∀ x, v x ∈ L) (hM : ∀ x, w x ∈ M) :
+    ∃ P : List (V × W), P.length = L.length * M.length ∧ ∀ x, (v x, w x) ∈ P := by
+  refine ⟨L.flatMap fun a => M.map (a, ·), ?_, ?_⟩
+  · exact length_flatMap_const _ _ M.length (by intro a; simp)
+  · intro x
+    exact List.mem_flatMap.mpr ⟨v x, hL x, List.mem_map.mpr ⟨w x, hM x, rfl⟩⟩
+
+/-! ## The protocol's rows (section 1) -/
+
+/-- Data rows by counter, as section 1 places them (`Position.rowKind`). -/
+def isDataRow (m kr k t : Nat) : Bool := Position.rowKind kr k (t % m) == .data
+
+theorem dataCount_split (s : Sender) (a : Nat) : ∀ t b,
+    dataCount s t (a + b) = dataCount s t a + dataCount s (t + a) b := by
+  induction a with
+  | zero => intro t b; simp [dataCount]
+  | succ a ih =>
+    intro t b
+    rw [Nat.add_right_comm, dataCount, ih, dataCount]
+    rw [show t + 1 + a = t + (a + 1) by omega]
+    omega
+
+/-- The data rows among `n` rows of one block, from row `i`: those in `[kr, k)`. -/
+theorem dataCount_in_block (s : Sender) (m kr k b : Nat)
+    (hs : s.isData = isDataRow m kr k) (n : Nat) :
+    ∀ i, i + n ≤ m →
+      dataCount s (m * b + i) n =
+        (min (i + n) k - min (i + n) kr) - (min i k - min i kr) := by
+  induction n with
+  | zero => intro i _; simp [dataCount]
+  | succ n ih =>
+    intro i hi
+    have hmod : (m * b + i) % m = i := by
+      rw [Nat.mul_add_mod]; exact Nat.mod_eq_of_lt (by omega)
+    have hrow := (Position.rowKind_spec kr k i).2.1
+    rw [dataCount, show m * b + i + 1 = m * b + (i + 1) by omega, ih (i + 1) (by omega), hs]
+    simp only [isDataRow, hmod]
+    by_cases hd : Position.rowKind kr k i = .data
+    · have := hrow.mp hd
+      simp [hd]; omega
+    · have : ¬ (kr ≤ i ∧ i < k) := fun h => hd (hrow.mpr h)
+      simp [hd]; omega
+
+/-- `B` whole blocks hold `B · (k − key_rows)` data rows. -/
+theorem dataCount_blocks (s : Sender) (m kr k : Nat) (hk : kr ≤ k) (hm : k ≤ m)
+    (hs : s.isData = isDataRow m kr k) (B : Nat) :
+    ∀ b, dataCount s (m * b) (m * B) = B * (k - kr) := by
+  induction B with
+  | zero => intro b; simp [dataCount]
+  | succ B ih =>
+    intro b
+    rw [Nat.mul_succ, Nat.add_comm, dataCount_split, ← Nat.mul_succ, ih (b + 1)]
+    have := dataCount_in_block s m kr k b hs m 0 (by omega)
+    simp only [Nat.add_zero, Nat.zero_add] at this
+    rw [this]
+    simp only [Nat.min_eq_right hm, Nat.min_eq_right (Nat.le_trans hk hm)]
+    simp [Nat.succ_mul]; omega
+
+/-- **The bound in time**: over `B` whole blocks of a channel, at most
+`B · (k − key_rows) · (8A + 1)` bits, `A = appPerSymbol`. -/
+theorem channel_bound (c : Channel) (mode : Mode) (s : Sender)
+    (hk : keyRows c mode ≤ c.k) (hs : s.isData = isDataRow c.m (keyRows c mode) c.k)
+    (B b : Nat) {Secret : Type} (σ : Secret → Nat → List Packet → Symbol)
+    (hv : ∀ x t h, Valid c.appPerSymbol (σ x t h)) :
+    ∃ L : List (List Packet),
+      L.length ≤ 2 ^ ((8 * c.appPerSymbol + 1) * (B * (c.k - keyRows c mode))) ∧
+      ∀ x, runA s (σ x) (c.m * b) [] (c.m * B) ∈ L := by
+  obtain ⟨L, hl, hL⟩ := exfil_bound s c.appPerSymbol (c.m * b) (c.m * B) σ hv
+  refine ⟨L, ?_, hL⟩
+  rw [hl, dataCount_blocks s c.m (keyRows c mode) c.k hk (by simp [Channel.m]) hs B b]
+  exact views_le_bits _ _
+
+/-- The bound in bits a second, `(k − key_rows) · (8A + 1) · pps / m`.  In quantum-safe mode it is
+250 bits a second above the goodput at the backward preset, and 1,364 at the forward preset. -/
+def boundBps (c : Channel) (mode : Mode) : Nat :=
+  (c.k - keyRows c mode) * (8 * c.appPerSymbol + 1) * c.pps / c.m
+
+theorem rate_table :
+    backward.appPerSymbol = 205 ∧ forward.appPerSymbol = 973 ∧
+    boundBps backward .pq = 410250 ∧ goodputBps backward .pq = 410000 ∧
+    boundBps forward .pq = 10615909 ∧ goodputBps forward .pq = 10614545 := by decide
+
+/-! ## A compromised sender behind a gate (A1′)
+
+A1 replaced by a weaker assumption: the malware may own the sender, but a gate at the single exit
+sends one packet of `S` bytes each tick, on its own clock: the packet offered, if it has `S`
+bytes, and otherwise its own filler.  The malware then chooses every byte of every packet, so the
+bound is the wire rate. -/
+
+/-- The gate as a `Sender`: every tick is a data row, and its symbol is the whole packet. -/
+def gate (S : Nat) (filler : Nat → List Packet → Packet) : Sender where
+  isData  := fun _ => true
+  dataRow := fun t h c => if c.length = S then c else filler t h
+  other   := filler
+
+theorem dataCount_all (s : Sender) (hs : ∀ t, s.isData t = true) (n : Nat) :
+    ∀ t, dataCount s t n = n := by
+  induction n with
+  | zero => intro t; rfl
+  | succ n ih => intro t; simp [dataCount, hs, ih]; omega
+
+/-- Two strategies that make every data row the same packet give the same run. -/
+theorem runA_congr (s : Sender) (σ τ : Nat → List Packet → Symbol)
+    (he : ∀ t h, s.dataRow t h (σ t h) = s.dataRow t h (τ t h)) (n : Nat) :
+    ∀ t h, runA s σ t h n = runA s τ t h n := by
+  induction n with
+  | zero => intro t h; rfl
+  | succ n ih => intro t h; simp only [runA, he, ih]
+
+/-- **The wire bound.**  Behind the gate, the `n` ticks from `t` produce one of at most
+`2 ^ ((8S + 1) · n)` views, whatever the malware offers. -/
+theorem gate_bound (S : Nat) (hS : 0 < S) (filler : Nat → List Packet → Packet) (t n : Nat)
+    {Secret : Type} (σ : Secret → Nat → List Packet → Symbol)
+    (hb : ∀ x t h, ∀ b ∈ σ x t h, b < 256) :
+    ∃ L : List (List Packet), L.length ≤ 2 ^ ((8 * S + 1) * n) ∧
+      ∀ x, runA (gate S filler) (σ x) t [] n ∈ L := by
+  -- Offering a packet the gate refuses is the same as offering nothing.
+  let τ : Secret → Nat → List Packet → Symbol :=
+    fun x t h => if (σ x t h).length = S then σ x t h else []
+  have hv : ∀ x t h, Valid S (τ x t h) := by
+    intro x t h
+    by_cases hl : (σ x t h).length = S
+    · simp only [τ, hl, ite_true]; exact ⟨Nat.le_of_eq hl, hb x t h⟩
+    · simp [τ, hl, Valid]
+  obtain ⟨L, hl, hL⟩ := exfil_bound (gate S filler) S t n τ hv
+  refine ⟨L, ?_, ?_⟩
+  · rw [hl, dataCount_all _ (fun _ => rfl)]; exact views_le_bits S n
+  · intro x
+    have he : ∀ t h, (gate S filler).dataRow t h (σ x t h) = (gate S filler).dataRow t h (τ x t h) := by
+      intro t h
+      show (if (σ x t h).length = S then σ x t h else filler t h) =
+        (if (τ x t h).length = S then τ x t h else filler t h)
+      by_cases hl : (σ x t h).length = S
+      · simp only [τ, hl, ite_true]
+      · have h0 : ([] : Symbol).length ≠ S := by simp; omega
+        simp only [τ, hl, h0, ite_false]
+    rw [runA_congr _ _ _ he]; exact hL x
+
+/-- At the backward preset: 1,024,500 bits a second, against 1,024,000 on the wire (128 kB/s). -/
+theorem gate_rate :
+    8 * backward.packetBytes * backward.pps = 1024000 ∧
+    (8 * backward.packetBytes + 1) * backward.pps = 1024500 := by decide
+
+end CdsLink.Exfil

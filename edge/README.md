@@ -125,7 +125,7 @@ Between a weight enclave and its agents subnet the path is usually one local net
   ```
 
   The floors keep the two ends' eras within a factor of two of each other, and both rates can go lower if they go down together: forward 90 with backward 125, for one.  Below 400 forward or 250 backward packets a second the rates are measured, not proved, and an outage of the reverse channel can cost an era of data (PROTOCOL-edge.md 3.1, "Setting the rates").
-- **An enclave's budget.**  The limit belongs to the enclave, or the data center, not to a link: bounds add over its links.  Each link counts for what its leaving channel puts on the wire, 128 kB a second at the backward preset, or for its application data, 51 kB a second, where its sender is trusted hardware (PROTOCOL-edge.md, "An enclave's budget").  [`../tools/link_budget.py`](../tools/link_budget.py) adds an enclave's links up, sets the sum against a budget, and checks each link's pair of rates:
+- **An enclave's budget.**  The limit belongs to the enclave, or the data center, not to a link: bounds add over its links.  Each link counts for what its leaving channel puts on the wire, 128 kB a second at the backward preset, or for its application data, 51 kB a second, where its sender is trusted hardware (PROTOCOL-edge.md, "An enclave's budget"; both proved under stated assumptions, [`../formal/`](../formal) `Exfil.lean`).  [`../tools/link_budget.py`](../tools/link_budget.py) adds an enclave's links up, sets the sum against a budget, and checks each link's pair of rates:
 
   ```sh
   # a data center, which holds weights at both ends of a link: the enclave on two links and the external on one; its 1 TB must take a year to leave

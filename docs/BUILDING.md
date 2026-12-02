@@ -63,7 +63,7 @@ Every target is available from the repository's top directory; `make help` lists
 | `make asan` | the sanitizer builds of all three suites, and of the guard's threat suite |
 | `make bench` | microseconds per primitive operation |
 | `make vectors` | regenerates the Python-derived test vectors of both links from [`ref`](../ref) (`ACVP=DIR` adds NIST's ML-KEM-1024 vectors) |
-| `make proofs` | builds the Lean 4 proofs of both links in [formal](../formal) and prints the axioms behind each of the 114 main theorems (needs Lean 4.36.0 through elan; about 10 seconds) |
+| `make proofs` | builds the Lean 4 proofs of both links in [formal](../formal) and prints the axioms behind each of the 128 main theorems (needs Lean 4.36.0 through elan; about 10 seconds) |
 
 The edge link:
 

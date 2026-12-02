@@ -1,15 +1,16 @@
 /-!
-# The receive window: a complete block is delivered, never evicted (`block.c`, PROTOCOL-edge.md 4.2)
+# The receive window: a complete block is delivered, not evicted (`block.c`, PROTOCOL-edge.md 4.2)
 
 `Replay` proves the window's *safety* (no block delivered twice).  This file proves the
 liveness property it does not: a block that already holds `k` symbols is delivered, not
 discarded, when a packet far ahead pushes the window forward.
 
-The receiver keeps `REORDER_WINDOW + 1` slots.  A packet of a block more than `W` blocks
-past the head (`next`) makes `rx_window_insert` move the head forward, dropping blocks as
-it goes.  Before the fix (assessment R1) it dropped every block it passed, complete or not:
-`old_insert_can_drop_complete` is the counterexample.  Now it stops at a complete head and
-returns `RX_DRAIN_FIRST`; the receiver drains (`rx_window_next`) and inserts again.
+The receiver keeps `W + 1` slots, `W = REORDER_WINDOW`.  A packet of a block more than `W`
+blocks past the head (`next`) makes `rx_window_insert` move the head forward, dropping blocks as
+it goes.  Before the fix (R1 of the external assessment, finding 7 in `formal/README.md`) it
+dropped every block it passed, complete or not: `old_insert_can_drop_complete` is the
+counterexample.  Now it stops at a complete head and returns `RX_DRAIN_FIRST`; the receiver
+drains (`rx_window_next`) and inserts again.
 
 The model keeps only what the loop looks at: the head, the highest block seen, and how many
 symbols each block holds.  `waited` stands for `rx_window_next`'s loss timeout
@@ -47,9 +48,11 @@ inductive Ins | inserted | drainFirst
 inductive Drain | delivered | lost | nothing
   deriving DecidableEq
 
-/-- `rx_window_insert` for a symbol of block `b` (not late), as fixed: while `b` is more
-than `W` blocks past the head, drop the head, unless it holds `k` symbols, in which case
-raise `high` and ask for a drain.  `fuel` bounds the loop (enough fuel: `b - next`). -/
+/-- `rx_window_insert` for a symbol of block `b`, as fixed: while `b` is more than `W` blocks
+past the head, drop the head, unless it holds `k` symbols, in which case raise `high` and ask
+for a drain.  `fuel` bounds the loop (enough fuel: `b - next`).  The symbol is neither late nor
+a repeat: the C answers `RX_LATE` before the loop and `RX_REPEATED` after it, placing nothing,
+where `place` here always adds one. -/
 def insertLoop (k W b : Nat) : Nat → Win → Ins × Win
   | 0, s => (.inserted, place s b)
   | fuel + 1, s =>
@@ -64,7 +67,9 @@ def oldInsertLoop (W b : Nat) : Nat → Win → Win
   | fuel + 1, s => if s.next + W < b then oldInsertLoop W b fuel (advance s) else place s b
 
 /-- `rx_window_next`, one step: deliver the head if it holds `k` symbols; else give it up
-if a later block exists and it is too far behind (`high - next > W`) or has waited too long. -/
+if a later block exists and it is too far behind (`high - next > W`) or has waited too long.
+`.delivered` stands for `RX_DELIVERED` and `RX_RECOVERED`, `.lost` for `RX_LOST` and
+`RX_PREJOIN` (a give-up before the join block, not counted as a loss). -/
 def next (k W : Nat) (waited : Bool) (s : Win) : Drain × Win :=
   if k ≤ s.count s.next then (.delivered, advance s)
   else if s.next < s.high ∧ (s.next + W < s.high ∨ waited = true) then (.lost, advance s)

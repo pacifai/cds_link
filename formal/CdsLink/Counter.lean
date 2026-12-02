@@ -2,23 +2,28 @@ import CdsLink.Position
 
 /-!
 # The persisted counter (PROTOCOL-edge.md 5.1; `peer.c` `choose_first_counter`,
-`keep_counter_reserved`; `sender.c` `counter_limit`)
+`keep_counter_reserved`; `sender.c` `sender_thread`, which sends only below `counter_limit`)
 
 A state machine of one sender across any number of runs and crashes.  The file holds
-the first counter not yet promised; the transmit thread sends only below `limit`,
+the first counter not yet reserved; the transmit thread sends only below `limit`,
 which the engine raises only to a value already durably written.
 
 * `counters_nodup`: with a durable file, no counter is ever sent twice, across any
   interleaving of sends, skipped ticks, file writes and crashes.
 * `runs_ordered`: every counter of a later run exceeds every counter of an earlier
   one (what the receiver's high-water rule relies on, 5.3).
-* `pairs_nodup_with_rollback`: if the file is rolled back arbitrarily, `(run, counter)`
+* `pairs_nodup_with_rollback`: if the file is set to any value between runs, `(run, counter)`
   still never repeats, so with per-run keys no `(key, nonce)` repeats
   (`nonce_unique_with_rollback`).
 
 Model assumption: a write that reports success is durable.  `persist_write_u64`
 ignores a failing directory `fsync`; on such a filesystem a power loss can undo a
-reported write, which is a rollback and falls under the second group of results only.
+reported write: a rollback, which only the rollback results cover.
+
+Counters here are unbounded.  The C stops instead: `choose_first_counter` refuses to start
+when the file's counter is within a reserve and an era of 2^64.  Without `--counter-file`
+the first counter comes from the wall clock (`wall_clock_ns`) and nothing is reserved; that
+mode is not modeled.
 -/
 
 namespace CdsLink.Counter
@@ -36,20 +41,24 @@ structure St where
 
 /-- One step.  `R` is the reserve, `P` the packets per era. -/
 inductive Step (R P : Nat) : St → St → Prop
-  /-- Start: read `N`, write `N + R` (only then send), begin at the era boundary `≥ N`. -/
+  /-- Start: read `N`, write `N + R` (only then send), begin at the era boundary `≥ N`
+  (`choose_first_counter`; `peer_start` hands `N + R` to the sender as `counter_limit`). -/
   | start (s : St) (h : s.running = false) :
       Step R P s { s with running := true, run := s.run + 1, file := s.file + R,
                           limit := s.file + R, next := roundUp s.file P,
                           first := roundUp s.file P }
-  /-- Send the packet at `next`, only if reserved. -/
+  /-- Send the packet at `next`, only if reserved (`sender_thread` sends nothing at or above
+  `counter_limit`). -/
   | send (s : St) (h : s.running = true) (hl : s.next < s.limit) :
       Step R P s { s with sent := (s.run, s.next) :: s.sent, next := s.next + 1 }
-  /-- A missed or unreserved tick: the counter moves on, nothing is sent. -/
+  /-- A missed or unreserved tick: the counter moves on, nothing is sent (`skip_tick`). -/
   | skip (s : St) (h : s.running = true) : Step R P s { s with next := s.next + 1 }
-  /-- A successful durable write of a larger value (`persist_write_u64`). -/
+  /-- A successful durable write of a value no smaller than the file's (`persist_write_u64`;
+  `keep_counter_reserved` writes one more reserve). -/
   | write (s : St) (v : Nat) (h : s.running = true) (hv : s.file ≤ v) :
       Step R P s { s with file := v }
-  /-- After a successful write, `counter_limit` is raised to what was written. -/
+  /-- After a successful write, `counter_limit` is raised to what was written
+  (`keep_counter_reserved`). -/
   | publish (s : St) (h : s.running = true) : Step R P s { s with limit := s.file }
   /-- A crash or stop: everything in memory is lost. -/
   | crash (s : St) : Step R P s { s with running := false }
@@ -208,7 +217,7 @@ theorem runs_ordered {R P N : Nat} (hP : 0 < P) {s : St} (h : Reach R P (init N)
 
 An administrator (or a lost directory `fsync`) may put any value in the file while
 the sender is stopped.  Counters may then repeat, but a fresh `run_id` per start, which
-every key depends on (section 2), keeps `(key, nonce)` unique. -/
+every key depends on (section 2.2), keeps `(key, nonce)` unique. -/
 
 inductive StepR (R P : Nat) : St → St → Prop
   | ok (s s' : St) : Step R P s s' → StepR R P s s'
@@ -280,9 +289,9 @@ theorem nodup_map_of_inj {α β : Type} (f : α → β) :
     exact hnd.1 (this ▸ hb)
 
 /-- **Nonce uniqueness under rollback.**  `key r c` is the key that seals counter `c`
-in run `r`; keys of different runs differ (each includes `root`, salted by that run's
-fresh `run_id`: a collision-resistance assumption on HKDF).  Then no
-`(key, nonce)` pair is ever used twice. -/
+in run `r`.  Assumed: keys of different runs differ (each is derived from `root`, salted
+by that run's fresh `run_id`: collision resistance of HKDF).  Then no `(key, nonce)` pair
+is ever used twice. -/
 theorem nonce_unique_with_rollback {Key : Type} (key : Nat → Nat → Key)
     (hkey : ∀ r r' c c', r ≠ r' → key r c ≠ key r' c')
     {R P N : Nat} {s : St} (h : ReachR R P (init N) s) :

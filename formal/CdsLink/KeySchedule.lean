@@ -1,10 +1,11 @@
 /-!
-# The key schedule (PROTOCOL-edge.md 2, 4.1, 4.2; `era.c`, `receiver.c`, `sender.c`)
+# The key schedule (PROTOCOL-edge.md 2, 4.1, 4.2; `schedule.c`, `era.c`, `receiver.c`, `sender.c`)
 
 * `dk_available`: the `dk` table of `KEEP_DK + 1 = 4` slots indexed by `era mod 4`,
   filled ahead of the transmit era and retired by `engine_retire`, still holds `dk_j`
-  at every own era from `j` to `j + KEEP_DK - 1`.  `dk_sound`: a lookup never returns
-  another era's `dk`.
+  at every own era from `j` to `j + KEEP_DK - 1`.  `dk_sound`: era `j`'s key pair only
+  ever sits in slot `j mod 4`.  That slot can also hold an era four or more away, so a
+  lookup must check the era tag, as `schedule_on_peer_ct` does (`dks[i].j == j`).
 * `eraKey_sound`, `eraKey_retired`: the receive side's table of `KEEP_ERAS = 4` era
   keys returns only the key of the era asked for, and after an authenticated packet of
   era `e` holds no key of an era `≤ e - 4` (forward secrecy by the peer's counter).
@@ -17,7 +18,7 @@
 
 namespace CdsLink.KeySchedule
 
-/-! ## Own decapsulation keys (`engine_t.dks`) -/
+/-! ## Own decapsulation keys (`schedule_t.dks`, `core/src/schedule.c`) -/
 
 /-- The `dk` table: slot `i` holds the era whose key pair sits there, if any.  A key's
 contents are a function of its era (it is generated once per era), so the tag is all
@@ -28,7 +29,7 @@ structure Dk where
   tx       : Nat                 -- `tx_era`
   base     : Nat                 -- the first era of this run
 
-/-- `KEEP_DK = 3`. -/
+/-- `KEEP_DK = 3` (`core/include/schedule.h`). -/
 def keepDk : Nat := 3
 
 inductive DkStep : Dk → Dk → Prop
@@ -138,12 +139,19 @@ theorem dk_available {e0 : Nat} {d : Dk} (h : DkReach (dkInit e0) d) (j : Nat)
     | step _ hs ih => cases hs <;> exact ih
   exact ⟨j % (keepDk + 1), Nat.mod_lt _ (by decide), hd.avail j (hbase ▸ hb) hp ht⟩
 
-/-- **A lookup never returns another era's key**: the slot of era `j` holds `j` or nothing. -/
+/-- **Each key pair sits in the slot of its era**: slot `i` holds only eras `j` with
+`j mod 4 = i` (`schedule_prepare` writes era `j` to slot `j mod 4`).  The slot of era `j`
+may still hold `j - 4` before `j` is prepared, so this is not by itself a sound lookup by
+slot index; the C's lookup, `schedule_on_peer_ct`, matches the stored era (`dks[i].j == j`). -/
 theorem dk_sound {e0 : Nat} {d : Dk} (h : DkReach (dkInit e0) d) (i j : Nat)
     (hs : d.slot i = some j) : j % (keepDk + 1) = i :=
   ((dkInv_reach h).tag i j hs).1
 
-/-! ## Peer era keys at the receiver (`receiver_t.era_keys`) -/
+/-! ## Peer era keys at the receiver (`receiver_t.era_keys`)
+
+`store` is `receiver.c` `drain_keys`, which takes each key the engine derived from a `CT` into
+slot `era mod 4`; `retireKeys` is `retire_era_keys`, and `eraKey` is `era_key`.  The silence
+alarm also wipes every key (`forget_era_keys`); that is not modeled, and it only removes keys. -/
 
 def keepEras : Nat := 4
 
@@ -180,18 +188,20 @@ theorem eraKey_retired (t : EraKeys) (e i g : Nat) (h : retireKeys t e i = some 
     · cases h; omega
   · cases h
 
-/-- Storing the key of era `g + 4` evicts the key of era `g`: the table never holds
-more than four consecutive eras' keys. -/
+/-- Storing the key of era `g + 4` evicts the key of era `g`: the table holds at most one
+key per residue of the era mod 4. -/
 theorem eraKey_evicts (t : EraKeys) (g : Nat) : eraKey (store t (g + keepEras)) g = false := by
   simp [eraKey, store, keepEras]
 
-/-! ## Which key opens which packet (section 2) -/
+/-! ## Which key opens which packet (section 2.4) -/
 
 inductive Key | k0 | era (g : Nat)
   deriving DecidableEq
 
 /-- The sender's key for a row (`sender.c` `prepare`, `begin_era`): key rows under `K0`;
-data rows and repairs under the era key if the era was prepared with a peer `EK`. -/
+data rows and repairs under the era key if one was made for the era, that is, if a peer `EK`
+was held when the era was prepared (`era.c` `engine_prepare`: `have_next && next_era == era`);
+otherwise under `K0`. -/
 def senderKey (keyRows i g : Nat) (prepared : Nat → Bool) : Key :=
   if i < keyRows then .k0 else if prepared g then .era g else .k0
 
@@ -213,7 +223,7 @@ theorem key_choice_exact (keyRows i g : Nat) (prepared holds : Nat → Bool)
   · simp only [hi, false_or]
     cases hh : holds g <;> cases hp : prepared g <;> simp_all
 
-/-! ## What the sender puts in a row (`sender.c` `build_block`) -/
+/-! ## What the sender puts in a row (section 2.5; `sender.c` `build_block`) -/
 
 inductive Content | key | app | dummy
   deriving DecidableEq

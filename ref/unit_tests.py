@@ -2278,8 +2278,9 @@ class TestLinkBudget(SeededTest):
 
     def test_the_timing_check_agrees_with_the_proofs(self):
         """PROTOCOL-edge.md 4.1 as formal/CdsLink/Params.lean states it (keepDkAt): it holds at
-        every rate keep_dk_forward_rates and keep_dk_backward_rates list, fails at the two of
-        keep_dk_slow_fails, and at the presets has the 0.43 s to spare the specification gives."""
+        rates across the ranges keep_dk_forward_rates and keep_dk_backward_rates prove (400 to
+        50,000 forward, 250 to 4,000 backward), fails at the two of keep_dk_slow_fails, and at
+        the presets has the 0.43 s to spare the specification gives."""
         B = self.B
         for f in (400, 500, 1000, 2000, 4000, 5000, 8000, 10000, 16000, 20000, 25000, 40000, 50000):
             self.assertEqual(B.check_rates(f, 500).verdict, "holds", f"{f} forward")

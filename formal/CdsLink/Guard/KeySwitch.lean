@@ -1,9 +1,10 @@
 /-!
-# The hand-over of keys (PROTOCOL-guard.md 4.3, 5.4; `fw.c` `prepare_era`, `on_ctrl`, `era_boundary`)
+# The key hand-over (PROTOCOL-guard.md 4.3, 5.4; `fw.c` `prepare_era`, `on_ctrl`, `era_boundary`)
 
 One direction, between the sending guard's firmware `S` and the receiving guard's firmware `R`.
-Keys are named by their number (`CT` carries it; `READY` echoes it).  Two queues, both in order
-and lossless within a run (a lost cell ends the run: `Tunnel`):
+Keys are named by their number: the 8 bytes (`era + 1`) that `prepare_era` puts before the CT,
+which `READY` echoes.  Two queues, both in order and lossless within a run (a lost cell ends the
+run: `Tunnel`):
 
 * towards `R`, in the cell stream: `ct id` (a CT carrying key `id`) and `sw id` (the first cell
   under key `id`, which tells the receive lane to move to its next key);
@@ -11,14 +12,22 @@ and lossless within a run (a lost cell ends the run: `Tunnel`):
 
 Steps, as in `fw.c` and `datapath.c`:
 
-* `offer`: at an era boundary `S` makes a new key, numbered above every earlier one, puts it in
-  its transmit lane's next slot and sends its CT; it may replace a pending key that is not yet
-  confirmed, never one that is.
-* `recvCt`: `R` decapsulates, writes the key into its receive lane's next slot (overwriting any
-  key there) and sends `READY`.
-* `recvReady`: a `READY` for the pending key confirms it; one for any other key is ignored.
-* `switch`: at an era boundary, a confirmed key becomes the transmit key (`SLOT_ARM`).
-* `recvSw`: the first cell under the new key reaches `R`; its receive lane takes its next key.
+* `offer` (`prepare_era`, when a run becomes keyed and at each era boundary): `S` makes a new
+  key, numbered above every earlier one, puts it in its transmit lane's next slot and sends its
+  CT; it may replace a pending key that is not yet confirmed, never one that is.  (The C offers
+  only when the peer's EK is held and the control queue takes the CT; the model may offer at
+  any time.)
+* `recvCt` (`on_ctrl`, `CTRL_CT`): `R` decapsulates, writes the key into its receive lane's next
+  slot (overwriting any key there) and sends `READY`.
+* `recvReady` (`on_ctrl`, `CTRL_READY`): a `READY` for the pending key confirms it; one for any
+  other key is ignored.
+* `switch` (`era_boundary`): at an era boundary, a confirmed key becomes the transmit key
+  (`SLOT_ARM`: `csr_slot_arm`, `dp_tx_switch`).
+* `recvSw` (`dp_rx_cell`, `lane_switch`): the first cell under the new key reaches `R`; its
+  receive lane takes its next key.
+
+Left out: a CT that `schedule_on_peer_ct` refuses, and a `READY` the control queue cannot take.
+Either leaves its key unconfirmed, since only `READY` confirms a key.
 
 Results:
 
@@ -28,7 +37,11 @@ Results:
 * `lanes_agree`: whenever no such cell is in flight, both lanes use the same key.
 
 And from the datapath, `cells_per_key_le`: whatever firmware does, a lane seals at most
-`KEY_CELLS_MAX` cells under one key (`Params.grace_fits_usage_limit` gives the figure).
+`key_cells_max` cells under one key.  `fw_datapath_config` sets that to
+`(1 + grace_eras) · era_cells`, the figure `Params.grace_fits_usage_limit` checks.  With no grace
+eras (`GRACE_ERAS_GEN7`) that is exactly one era of cells.  `era_boundary` counts each era from
+the pass that notices the boundary, so if firmware notices it late, the datapath wipes the key
+and the run ends (`ALARM_KEY_EXHAUSTED`).  The bound holds, at the cost of the run.
 -/
 
 namespace CdsLink.Guard.KeySwitch
@@ -55,7 +68,8 @@ structure St where
   toR    : List Msg
   toS    : List Nat
 
-/-- A run's first moment: both lanes on `K0` (number 0), nothing pending. -/
+/-- A run's first moment: both lanes on `K0` (number 0), nothing pending.  `derive_run` gives
+the receive lane its `K0`, `become_keyed` arms the transmit lane's. -/
 def init : St := ⟨1, none, 0, 0, none, [], []⟩
 
 inductive Step : St → St → Prop
@@ -285,7 +299,7 @@ theorem first_cell_finds_its_key {s : St} (h : Reach s) (id : Nat) (rest : List 
 theorem lanes_agree {s : St} (h : Reach s) (hn : ∀ id rest, s.toR ≠ .sw id :: rest) : s.sCur = s.rCur :=
   (inv_reach h).no_sw hn
 
-/-! ## The datapath's own limit on one key (`dp_tx_cell`, `KEY_CELLS_MAX`) -/
+/-! ## The datapath's own limit on one key (`dp_tx_cell`, `key_cells_max`) -/
 
 /-- A transmit lane: whether it has a key, and the cells sealed under it. -/
 structure Lane where
@@ -293,9 +307,10 @@ structure Lane where
   count : Nat
 
 inductive LaneStep (max : Nat) : Lane → Lane → Prop
-  /-- Firmware arms a key (`SLOT_ARM`): the count restarts. -/
+  /-- Firmware arms a key (`SLOT_ARM`): the count restarts (`lane_switch` zeroes `lane->counter`). -/
   | arm (l : Lane) : LaneStep max l ⟨true, 0⟩
-  /-- A key at its limit is wiped before the next cell, whatever firmware does. -/
+  /-- A key at its limit is wiped before the next cell, whatever firmware does (`dp_tx_cell`:
+  `lane_reset`, `ALARM_KEY_EXHAUSTED`). -/
   | wipe (l : Lane) (h : max ≤ l.count) : LaneStep max l ⟨false, l.count⟩
   /-- A cell is sealed only under a key below its limit. -/
   | sealCell (l : Lane) (hk : l.keyed = true) (h : l.count < max) : LaneStep max l ⟨true, l.count + 1⟩
