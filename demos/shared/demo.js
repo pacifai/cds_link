@@ -26,6 +26,33 @@
   CDSDemo.version = "1";
   CDSDemo.site = CDSDemo.site || { brand: "cds_link", links: { home: null, edge: null, guard: null } };
   CDSDemo.registry = registry;
+
+  /* Embedded: the page sits in a frame on a host site, which asks with ?embed in the page's address.  The
+     host shows its own header, lead and footer, so the engine leaves those out and keeps the light theme.
+     It tells the host its height, so the frame grows to fit and never scrolls, and its recorded line, as
+     messages { source: "cds-demo", type: "height" | "recorded", ... } to the parent window. */
+  var EMBED = /[?&]embed(=|&|$)/.test(global.location.search || "");
+  CDSDemo.embedded = EMBED;
+  if (EMBED) doc.documentElement.classList.add("cds-embedded");
+
+  function tellHost(type, fields) {
+    if (!EMBED || global.parent === global) return;
+    try { global.parent.postMessage(Object.assign({ source: "cds-demo", type: type }, fields), "*"); } catch (e) { /* no host */ }
+  }
+
+  function reportHeight() {
+    if (!EMBED) return;
+    var last = 0;
+    function send() {
+      /* the root's own box, not scrollHeight: scrollHeight is never less than the frame, so it could not shrink */
+      var height = Math.ceil(doc.documentElement.getBoundingClientRect().height);
+      if (height !== last) { last = height; tellHost("height", { height: height }); }
+    }
+    if (global.ResizeObserver) new global.ResizeObserver(send).observe(doc.documentElement);
+    else global.addEventListener("resize", send);
+    global.addEventListener("load", send);
+    send();
+  }
   CDSDemo.addIndex = function (index) { registry.index = index; };
   CDSDemo.addTrace = function (trace) { if (trace && typeof trace.id === "string") registry.traces[trace.id] = trace; };
 
@@ -775,10 +802,14 @@
     target.focus({ preventScroll: true });
   }
 
-  /* the header, one row: the brand, the demos (the sub-nav), the line that leads to the provenance, the theme */
+  /* the header, one row: the brand, the demos (the sub-nav), the line that leads to the provenance, the theme.
+     A host site with its own header sets site.brand to false (no brand, a "Demos" label instead) and
+     site.theme to false (light only, no theme control). */
   function buildMasthead(current, withRecorded, demoLinks) {
     var host = doc.getElementById("cds-masthead");
+    if (EMBED) applyTheme("light");
     if (!host) return;
+    if (EMBED) { host.hidden = true; return; }
     var site = CDSDemo.site || {};
     var links = site.links || {};
     var navLinks = demoLinks || links;
@@ -787,8 +818,9 @@
     var old = doc.getElementById("cds-subnav");
     if (old) old.parentNode.removeChild(old);
     var row = h("div", { class: "cds-page cds-masthead-row" });
-    row.appendChild(links.home && !demoLinks ? h("a", { class: "cds-brand", href: links.home, text: site.brand || "cds_link" })
-                                             : h("span", { class: "cds-brand", text: site.brand || "cds_link" }));
+    if (site.brand === false) row.appendChild(h("span", { class: "cds-nav-label", "aria-hidden": "true", text: "Demos" }));
+    else row.appendChild(links.home && !demoLinks ? h("a", { class: "cds-brand", href: links.home, text: site.brand || "cds_link" })
+                                                  : h("span", { class: "cds-brand", text: site.brand || "cds_link" }));
     var sub = h("nav", { class: "cds-subnav", id: "cds-subnav", "aria-label": "Demos" });
     var list = h("ul", { class: "cds-nav" });
     /* demos hosted elsewhere (site.before, written by the bundler's --extra-tabs) come first, numbered from 01 */
@@ -797,7 +829,7 @@
       list.appendChild(h("li", null, h("a", { href: tab.href }, [h("span", { class: "cds-nav-num", text: navNumber(i) }), " " + tab.name])));
     });
     ["edge", "guard"].forEach(function (id, i) {
-      var num = h("span", { class: "cds-nav-num", text: navNumber(before.length + i) });
+      var num = h("span", { class: "cds-nav-num", text: ownNumber(id, before.length + i) });
       var item;
       if (id === current) item = h("span", { "aria-current": "page", class: "cds-nav-current" }, [num, " " + names[id]]);
       else if (navLinks[id]) item = h("a", { href: navLinks[id] }, [num, " " + names[id]]);
@@ -813,16 +845,18 @@
       rec.addEventListener("click", goToProvenance);
       tools.appendChild(rec);
     }
-    tools.appendChild(themeButton());
+    if (site.theme === false) applyTheme("light");
+    else tools.appendChild(themeButton());
     row.appendChild(tools);
     clear(host).appendChild(row);
   }
 
   function setRecordedLine(index) {
     var node = doc.getElementById("cds-recorded-text"), button = doc.getElementById("cds-recorded");
+    var rec = (index && index.recorded) || {};
+    var protocol = index && index.protocol ? index.protocol.charAt(0).toUpperCase() + index.protocol.slice(1) : "";
+    if (index) tellHost("recorded", { text: (protocol ? protocol + " · " : "") + "recorded " + (rec.date || "") });
     if (!node || !index) return;
-    var rec = index.recorded || {};
-    var protocol = index.protocol ? index.protocol.charAt(0).toUpperCase() + index.protocol.slice(1) : "";
     clear(node);
     append(node, [protocol ? h("span", { class: "cds-recorded-proto", text: protocol + " · " }) : null, "recorded " + (rec.date || "")]);
     button.setAttribute("aria-label", (protocol ? protocol + ", recorded " : "Recorded ") + (rec.date || "") + ". Go to what was recorded and how.");
@@ -835,6 +869,13 @@
   }
 
   function navNumber(i) { return (i < 9 ? "0" : "") + (i + 1); }
+
+  /* site.nums: fixed labels for this page's own demos (A, B when they sit under a host site's demo),
+     otherwise they number on from site.before */
+  function ownNumber(id, i) {
+    var nums = (CDSDemo.site && CDSDemo.site.nums) || {};
+    return nums[id] || navNumber(i);
+  }
 
   /* the landing page: its sub-nav takes the demos' addresses from the page's own demo links (site.js links
      are relative to a demo page, and the bundler rewrites the landing page's links) */
@@ -885,7 +926,9 @@
     if (SPEEDS.indexOf(stored) >= 0) S.speed = stored;
 
     buildMasthead(opts.current !== undefined ? opts.current : (opts.demo || null), !!index);
+    if (EMBED) { var lead = doc.getElementById("cds-lead"); if (lead) lead.hidden = true; }
     clear(app);
+    reportHeight();
 
     if (!index || !Array.isArray(index.scenarios) || !index.scenarios.length) {
       app.appendChild(h("div", { class: "cds-status", "data-kind": "error", role: "alert" },
@@ -1388,8 +1431,9 @@
     app.appendChild(section);
     var site = CDSDemo.site || {};
     var idx = S.index || {};
+    if (EMBED) return;
     app.appendChild(h("footer", { class: "cds-page cds-foot" }, [
-      h("span", { text: site.brand || "cds_link" }),
+      site.brand === false ? null : h("span", { text: site.brand || "cds_link" }),
       h("span", { text: [idx.title, idx.protocol].filter(Boolean).join(", ") }),
       h("span", { text: "Recorded runs of the project's code. Every figure comes from the recording." })
     ]));

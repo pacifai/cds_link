@@ -1134,6 +1134,15 @@ a.cds-demo-link:hover { background: var(--tomato-hover); color: var(--white); }
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
 
+/* ---------------------------------------------------------------- embedded (?embed): in a host's frame */
+
+/* The frame grows to fit, so the page never scrolls itself.  The host's column sets the width; a 4 px
+   gutter keeps focus rings inside the frame (the host widens the frame by as much on each side). */
+:root.cds-embedded { --gutter: 4px; --gutter-r: 4px; }
+.cds-embedded, .cds-embedded body { overflow: hidden; }
+.cds-embedded .cds-page { max-width: none; }
+.cds-embedded .cds-transport { position: relative; }
+
 @media print {
   .cds-transport { position: static; }
 }

@@ -602,6 +602,19 @@ built shows "Not in this build" in place of its link).
 not given becomes `null` and shows as plain text.  URLs are relative to the demo page; to host all of `OUT`
 as one site: `--home-url ../index.html --edge-url ../edge/index.html --guard-url ../guard/index.html`.
 
+Three more `site.js` keys suit a host site with its own header (set them by hand; the bundler doesn't
+write them yet): `brand: false` replaces the brand with a "Demos" label, `theme: false` keeps the light
+theme and drops the theme control, and `nums: { edge: "A", guard: "B" }` labels the two demos instead of
+numbering them on from the extra tabs.
+
+**Embedded.** With `?embed` in its address (`edge/index.html?embed#replay`), a page is ready to sit in a
+frame on a host site: the engine leaves out the header, the lead and the footer, keeps the light theme,
+and posts messages to the parent window, `{ source: "cds-demo", type: "height", height }` whenever its
+height changes (set the frame to it, so the frame never scrolls) and `{ source: "cds-demo", type:
+"recorded", text }` with the recorded line.  The page keeps a 4 px gutter for focus rings, so widen the
+frame by 4 px on each side.  The control bar doesn't stick to the top in a frame.  demo.pacif.ai's
+`/cross-domain/` page is the worked example.
+
 It refuses (and exits 1) when the page references a file outside its own folder and `demos/shared`, when a
 referenced file is missing, and it refuses to write the single file if any inlined text contains
 `</script`, `<!--` or `</style`.  Test it on the fixture:

@@ -10,6 +10,17 @@ to every page so search engines leave it out, and replaces DIR with the result.
 For demo.pacif.ai, DIR is public/<folder>/ in a checkout of pacifai/compute-verification-demo: Vite copies
 public/ into the site unchanged, so the demos are served at https://demo.pacif.ai/<folder>/ and linked from
 nowhere.  Unlisted is not private: anyone given the address can open it.  Standard library only.
+
+Caution: DIR is deleted and rebuilt from this project alone, so any change made there by hand is lost.
+demo.pacif.ai's public/cross-domain/ is no longer unlisted: its /cross-domain/ page shows the two replays in
+a frame (?embed), and that folder holds site-only pieces this script doesn't write:
+  - frame/ (the Pacifai fonts, logos and frame.css)
+  - in edge/ and guard/ index.html: the head script that turns on embedded mode and sends direct visits to
+    /cross-domain/, and the Pacifai header, contact band, footer, title and favicons
+  - in both shared/site.js: brand false, theme false, nums A and B, and the Cross-domain solution tab
+Publishing there also adds noindex back.  Before publishing into it, copy those pieces aside and put them back
+afterwards (git diff shows what to restore), or publish elsewhere and copy over only shared/demo.*, the lane
+views (edge.js, guard.js, guard.css) and data/.
 """
 
 import os
@@ -89,6 +100,9 @@ def main(argv):
         shutil.copytree(stage, into)
         count = sum(len(files) for _, _, files in os.walk(into))
         print("demo_publish: wrote %d files to %s (%d pages tagged noindex)" % (count, into, tagged))
+        print("demo_publish: note: %s was replaced, so any site-only pieces in it are gone; for demo.pacif.ai's\n"
+              "  public/cross-domain/ that is frame/, the head script and Pacifai frame in edge/ and guard/\n"
+              "  index.html, and the shared/site.js settings.  See --help, and restore them with git." % into)
         return 0
     finally:
         shutil.rmtree(work, ignore_errors=True)
