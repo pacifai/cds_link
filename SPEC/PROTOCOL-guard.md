@@ -1,6 +1,6 @@
 # The guard protocol (version 10): the host–accelerator link
 
-This is the protocol of the *guard*: a pair of devices placed in a PCIe link between a host and an accelerator.  The *host guard* faces the host's root port, the *accelerator guard* faces the accelerator, and everything between the two guards is sealed.  It is implemented as a C model of the hardware with the control plane as firmware ([guard/](../guard)), and in [Python](../ref/guard_ref.py) for the parts both must agree on byte for byte.
+This is the protocol of the *guard*: a pair of devices placed in a PCIe link between a host and an accelerator.  The *host guard* faces the host's root port, the *accelerator guard* faces the accelerator, and everything between the two guards is sealed.  It is implemented as a C model of the hardware with the control plane as firmware ([guard/](../guard)), and in [Python](../ref_python/guard_ref.py) for the parts both must agree on byte for byte.
 
 It is the second protocol in this repository.  The first, [version 9](PROTOCOL-edge.md), joins a weight enclave to the subnet of agents that use it, and data centers to one another, and stays as it is.  The two share their key schedule and most of their code ([core/](../core)); they share no key, even when given the same passphrase.
 

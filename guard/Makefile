@@ -23,7 +23,7 @@
 #   keys       the shared core in the guard's mode: exchange, identities, schedule; vs the Python reference
 #   pair       two guards end to end: bring-up, data, an era key every era, restarts, late keys
 #
-# Vectors come from ref/guard_ref.py through `make -C ../core/primitives vectors-v10`.
+# Vectors come from ref_python/guard_ref.py through `make -C ../core/primitives vectors-v10`.
 
 CC        = cc
 PRIM      = ../core/primitives

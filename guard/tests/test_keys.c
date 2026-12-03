@@ -5,7 +5,7 @@
  *
  * The exchange and the passphrase identities are checked against the Python
  * reference (exchange10_vectors.h and kdf10_vectors.h, from
- * ref/guard_ref.py, whose ML-KEM is kyber-py and whose X25519 is OpenSSL).
+ * ref_python/guard_ref.py, whose ML-KEM is kyber-py and whose X25519 is OpenSSL).
  * The edge link's two modes are tested in edge/tests.
  */
 

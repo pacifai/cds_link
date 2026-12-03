@@ -1,5 +1,5 @@
 #!/bin/sh
-# interop.sh -- the C peer against the Python reference (../../ref),
+# interop.sh -- the C peer against the Python reference (../../ref_python),
 # in both directions.  Each run pairs one C peer with one
 # Python peer (pipe_tool.py, one end of the link as a raw byte pipe), pipes
 # a file through the link in one direction, and compares what comes out.
@@ -28,7 +28,7 @@ for mode in $MODES; do
     case $mode in pq|classical) ;; *) echo "usage: $0 [PATH_TO_CDSLINK [pq|classical ...]]"; exit 2 ;; esac
 done
 PY=${PY:-$HOME/.venvs/cds-vectors/bin/python3}
-PY_REF=../../ref
+PY_REF=../../ref_python
 SECRET="interop test passphrase"
 DEADLINE=${DEADLINE:-120}   # seconds a sending peer may take before the run is failed (a sender holds its
                             # data until the first era key is agreed, PROTOCOL-edge.md 4.1: normally ~2 s)

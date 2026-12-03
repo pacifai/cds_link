@@ -38,7 +38,7 @@ cds_link/
 │   ├── fw/                   the control plane: what will be firmware
 │   ├── softguard/            the two as one program: a guard with no hardware
 │   └── tests/                unit tests, a guard pair in one process, the threat suite, a two-process demo
-├── ref/                      the Python references the C is checked against byte for byte
+├── ref_python/               the Python references the C is checked against byte for byte
 ├── formal/                   Lean 4 proofs of both protocols' properties
 ├── demos/                    replay demos of both links: recorded runs, an untouched wire beside an attacked one
 ├── tools/                    link_budget.py (what can leave an enclave by its edge links), rcalc.py (the guard's
@@ -55,4 +55,4 @@ cds_link/
 Each directory's README lists its own files.
 
 ---
-*Much of this code is Claude generated from the author's designs.  The edge link, the primitives it uses and its proofs have been checked by the author.  The guard (`guard/`, `formal/CdsLink/Guard/`, `ref/guard_ref.py`, `tools/`, and the version-10 additions under `core/`) is new and has not been checked yet.*
+*Much of this code is Claude generated from the author's designs.  The edge link, the primitives it uses and its proofs have been checked by the author.  The guard (`guard/`, `formal/CdsLink/Guard/`, `ref_python/guard_ref.py`, `tools/`, and the version-10 additions under `core/`) is new and has not been checked yet.*

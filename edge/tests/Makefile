@@ -9,13 +9,13 @@
 #   make scale        the live throughput and latency sweep: two peers (a DEBUG build, cdslink_dbg)
 #                     over loopback, the forward rate stepped up; a measurement, not part of `make test`.
 #                     SCALE_ARGS passes options, e.g. SCALE_ARGS="--pps-list 2000,4000 --seconds 10"
-#   make threats      the threat suite, the counterpart of ref/link_tests.py threats: one scenario
+#   make threats      the threat suite, the counterpart of ref_python/link_tests.py threats: one scenario
 #                     per adversary capability; 22 run both ends in this process from the
 #                     program's sources, 2 run two real peers (cdslink_dbg) over loopback.  Not part of
 #                     `make test`.  THREATS_ARGS passes options, e.g. THREATS_ARGS="--offline"
 #   make bench-link   processor time per packet (send, receive, receive with 10 % loss) and per era's key
 #                     exchange, both ends in this process: Table 3 of Overview.pptx for the C (Table 1
-#                     with CLASSICAL=1), the counterpart of ref/link_tests.py bench
+#                     with CLASSICAL=1), the counterpart of ref_python/link_tests.py bench
 #   make CLASSICAL=1 link     the same end-to-end tests in classical mode, which is deprecated and switched
 #                     off: they remain, but nothing runs them unless asked.  It works the same way with
 #                     interop, threats, scale and bench-link.  The programs these runs need are built with

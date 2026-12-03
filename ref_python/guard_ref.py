@@ -345,7 +345,7 @@ def write_vectors(out_dir, write, c_array, pattern):
                   c_array(f"K10_DEMO_{up}_KEM_DK_SHA256", sha(d["kem_dk"]))]
     h, a = demo_keys(secret, "host"), demo_keys(secret, "accelerator")
     parts.append(c_array("K10_DEMO_STATIC", static_secret(x25519(h["x_sk"], a["x_pk"]), h["pair"])))
-    write("kdf10_vectors.h", "KDF10_VECTORS_H", "the version-10 key derivations (kdf10_* in src/kdf.c), from ref/guard_ref.py",
+    write("kdf10_vectors.h", "KDF10_VECTORS_H", "the version-10 key derivations (kdf10_* in src/kdf.c), from ref_python/guard_ref.py",
           "\n".join(parts))
 
     # --- exchange10_vectors.h
@@ -366,7 +366,7 @@ def write_vectors(out_dir, write, c_array, pattern):
                         ("X10_CT_SHA256", sha(ct)), ("X10_CT_HEAD", ct[:48]), ("X10_SS", ss)):
         parts.append(c_array(name, value))
     write("exchange10_vectors.h", "EXCHANGE10_VECTORS_H",
-          "the version-10 era exchange (core/src/exchange.c, MODE_PQ1024), from ref/guard_ref.py", "\n".join(parts))
+          "the version-10 era exchange (core/src/exchange.c, MODE_PQ1024), from ref_python/guard_ref.py", "\n".join(parts))
 
     # --- cell_vectors.h
     parts = ["/* Sealed cells are given by their SHA-256 and their tag: equal digests are equal cells. */\n",
@@ -407,7 +407,7 @@ def write_vectors(out_dir, write, c_array, pattern):
                             unseal=(0x9000_0000, 4 * 4096), restore_base=0xA000_0000, cap=60000, burst=8238,
                             intervals=64, allow=((TLP_MRD | TLP_MWR, 0xF000_0000, 0x10000), (TLP_CPL, 0, 0)))
     parts += [c_array("CV_POLICY_ENCODED", encoded), c_array("CV_POLICY_SHA256", sha(encoded))]
-    write("cell_vectors.h", "CELL_VECTORS_H", "cells, packing, a sealed record and a policy (guard/model), from ref/guard_ref.py",
+    write("cell_vectors.h", "CELL_VECTORS_H", "cells, packing, a sealed record and a policy (guard/model), from ref_python/guard_ref.py",
           "\n".join(parts))
 
 

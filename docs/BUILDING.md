@@ -1,6 +1,6 @@
 # Building and testing
 
-The C in this repository implements two links for [SL5](https://sl5.org/) data centers: the edge link, which joins a weight enclave to the subnet of agents that use it, and also data centers to one another or a data center to the Internet ([`edge/`](../edge), from the Python in [`ref/`](../ref)), and the guard between a host and an accelerator inside the enclave ([`guard/`](../guard); left as it stands for now).  Both are written with hardware in mind, and keep to these guidelines where feasible:
+The C in this repository implements two links for [SL5](https://sl5.org/) data centers: the edge link, which joins a weight enclave to the subnet of agents that use it, and also data centers to one another or a data center to the Internet ([`edge/`](../edge), from the Python in [`ref_python/`](../ref_python)), and the guard between a host and an accelerator inside the enclave ([`guard/`](../guard); left as it stands for now).  Both are written with hardware in mind, and keep to these guidelines where feasible:
 - Avoid dynamic memory allocation / deallocation at runtime.  Similarly avoid recursion, function pointers, and system calls.
 - Prefer fixed-sized loops.
 - Prefer fixed-point arithmetic.
@@ -29,7 +29,7 @@ cds_link/
 │   ├── fw/                  the control plane, and csr.h: the register map as C calls
 │   ├── softguard/           one guard as a program; the key-file writer
 │   └── tests/               unit tests, the guard pair, the threat suite, the two-process demo
-├── ref/                     the Python references: secure_link.py (edge), guard_ref.py (guard)
+├── ref_python/              the Python references: secure_link.py (edge), guard_ref.py (guard)
 ├── formal/                  Lean 4 proofs of both protocols' properties
 │   ├── CdsLink/             one file per group of properties; Guard/ holds the guard's
 │   └── scripts/             the axioms check and the K0 key-row demonstration
@@ -45,7 +45,7 @@ cds_link/
 - [core](../core): what the two links' key management has in common.
 - [edge](../edge): one end of the edge link as one program, `cdslink`: the fixed-rate, encrypted, erasure-coded transmit thread, the receive thread, and the engine that runs the per-direction key exchange, with lock-free mailboxes between them.
 - [guard](../guard): the guard's datapath model and control plane, and `softguard`, which runs them as a program.
-- [ref](../ref): the Python references.  They are what the C tests check against: [`gen_vectors.py`](../core/primitives/tests/gen_vectors.py) and [`gen_vectors_v10.py`](../core/primitives/tests/gen_vectors_v10.py) read them, and [`edge/tests/interop.sh`](../edge/tests/interop.sh) runs the C peer against `pipe_tool.py`.
+- [ref](../ref_python): the Python references.  They are what the C tests check against: [`gen_vectors.py`](../core/primitives/tests/gen_vectors.py) and [`gen_vectors_v10.py`](../core/primitives/tests/gen_vectors_v10.py) read them, and [`edge/tests/interop.sh`](../edge/tests/interop.sh) runs the C peer against `pipe_tool.py`.
 - [formal](../formal): machine-checked proofs of what PROTOCOL-edge.md and PROTOCOL-guard.md claim, with the models' assumptions and their findings.
 
 Each directory's README lists its own files.
@@ -63,7 +63,7 @@ Every target is available from the repository's top directory; `make help` lists
 | `make crosscheck`, `make libtest` | the in-house primitives against the vendored third-party libraries, and the whole primitives suite run against those libraries |
 | `make asan` | the sanitizer builds of all three suites, and of the guard's threat suite |
 | `make bench` | microseconds per primitive operation |
-| `make vectors` | regenerates the Python-derived test vectors of both links from [`ref`](../ref) (`ACVP=DIR` adds NIST's ML-KEM-1024 vectors) |
+| `make vectors` | regenerates the Python-derived test vectors of both links from [`ref`](../ref_python) (`ACVP=DIR` adds NIST's ML-KEM-1024 vectors) |
 | `make proofs` | builds the Lean 4 proofs of both links in [formal](../formal) and prints the axioms behind each of the 128 main theorems (needs Lean 4.36.0 through elan; about 10 seconds) |
 
 The edge link:
@@ -77,8 +77,8 @@ The edge link:
 | `make threats` | the threat suite, the C counterpart of `link_tests.py threats`: 24 scenarios, one per adversary capability, reported PASS, GAP (a documented weakness) or FAIL; 22 drive both ends of the link in one process from the program's own sources, 2 run real peers over loopback (about 15 seconds; real-time priority as for `make link`) |
 | `make bench-link` | processor time per packet on the link's own paths (send; receive with no loss and with 10 % loss) and per era's key exchange, both ends in one process: Table 3 of `Overview.pptx` for the C, the counterpart of `link_tests.py bench` (a few seconds, no privileges) |
 | `make budget` | what can leave an enclave by its edge links ([`tools/link_budget.py`](../tools/link_budget.py)): each link on the wire and as application data, what it counts for, the sum, the time the weights would take, and whether each link's pair of rates is one the protocol holds at.  `BUDGET_ARGS` names the links, as in `BUDGET_ARGS="--hold-days 365 enclave:250:2000 external:220:500"`; with none it prints the presets and the floors.  Arithmetic only: nothing is measured or enforced |
-| the mode | both programs run the quantum-safe exchange, and so does every target above.  Classical mode is deprecated and switched off (`CLASSICAL_MODE` in [`edge/include/constants.h`](../edge/include/constants.h) section 8 and in [`ref/secure_link.py`](../ref/secure_link.py)).  The unit tests still check its code.  Its end-to-end tests remain, but only `CLASSICAL=1` runs them: `make CLASSICAL=1 link`, and likewise `interop`, `threats`, `scale` and `bench-link`, each with programs built with the switch on ([`edge/tests/README.md`](../edge/tests/README.md)) |
-| `python3 ref/secure_link.py --keygen DIR` | writes a set of production key files: one per end, plus the PSK's second share to keep apart from them (both programs take `--key-file` and `--psk-share-file`; `--secret` is for tests) |
+| the mode | both programs run the quantum-safe exchange, and so does every target above.  Classical mode is deprecated and switched off (`CLASSICAL_MODE` in [`edge/include/constants.h`](../edge/include/constants.h) section 8 and in [`ref_python/secure_link.py`](../ref_python/secure_link.py)).  The unit tests still check its code.  Its end-to-end tests remain, but only `CLASSICAL=1` runs them: `make CLASSICAL=1 link`, and likewise `interop`, `threats`, `scale` and `bench-link`, each with programs built with the switch on ([`edge/tests/README.md`](../edge/tests/README.md)) |
+| `python3 ref_python/secure_link.py --keygen DIR` | writes a set of production key files: one per end, plus the PSK's second share to keep apart from them (both programs take `--key-file` and `--psk-share-file`; `--secret` is for tests) |
 
 The guard:
 

@@ -1,6 +1,6 @@
 /*
  * bench_link.c -- processor time per packet on the link's own paths: the C
- * counterpart of `ref/link_tests.py bench`, printed as the
+ * counterpart of `ref_python/link_tests.py bench`, printed as the
  * processing-cost tables of Overview.pptx (Table 1 classical, Table 3
  * quantum-safe).
  *

@@ -1,5 +1,5 @@
 /*
- * cell_vectors.h -- cells, packing, a sealed record and a policy (guard/model), from ref/guard_ref.py
+ * cell_vectors.h -- cells, packing, a sealed record and a policy (guard/model), from ref_python/guard_ref.py
  * Written by tests/gen_vectors_v10.py; do not edit.
  */
 

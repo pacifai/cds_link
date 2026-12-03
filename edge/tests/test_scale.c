@@ -2,7 +2,7 @@
  * test_scale.c -- the live throughput and latency sweep of the C link: two real
  * `cdslink` peers on this host, the forward packet rate stepped up, the
  * backward channel held at its preset (256-byte packets, 500 a second).  The
- * C counterpart of `ref/link_tests.py sweep`, with latency added.
+ * C counterpart of `ref_python/link_tests.py sweep`, with latency added.
  *
  * For each mode and each forward rate:
  *

@@ -250,7 +250,7 @@ bool session_load_keys(const char *key_file, const char *share_file, role_t role
                             "and pair-secret (64 hex digits) lines; make the files with %s\n", key_file,
                     mode == MODE_PQ1024 ? "the guard (ML-KEM-1024)" : "the edge link's quantum-safe mode (ML-KEM-768)",
                     (int)(2 * kem_dk_bytes(mode)), (int)(2 * kem_ek_bytes(mode)),
-                    mode == MODE_PQ1024 ? "tools/guard_keygen" : "ref/secure_link.py --keygen");
+                    mode == MODE_PQ1024 ? "tools/guard_keygen" : "ref_python/secure_link.py --keygen");
             goto done;
         }
         if (!kem_keys_work(mode, &id->ex)) {

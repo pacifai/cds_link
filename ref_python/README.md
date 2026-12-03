@@ -1,4 +1,4 @@
-# ref
+# ref_python
 ## The Python references
 
 This directory holds the Python implementations that the C is checked against byte for byte.  [`secure_link.py`](secure_link.py) and its tools are the edge link's reference: they implement [`PROTOCOL-edge.md`](../SPEC/PROTOCOL-edge.md) (version 9), and the C peer in [`../edge`](../edge) follows them.  This README is about them.  [`guard_ref.py`](guard_ref.py), the guard's reference (version 10), has one row in the [file table](#what-is-in-the-box).  The original implementation (protocol version 7) is in this repository's git history.

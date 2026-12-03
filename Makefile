@@ -20,7 +20,7 @@
 # modules they have no counterpart for from core/primitives/src.  BACKEND=src, added to any target
 # (`make BACKEND=src test`), builds and tests everything with the in-house code instead.
 #   make bench       microseconds per primitive operation
-#   make vectors     regenerate core/primitives/tests/vectors/*.h from the Python reference in ref/:
+#   make vectors     regenerate core/primitives/tests/vectors/*.h from the Python reference in ref_python/:
 #                    the edge link's (secure_link.py), then the guard's (guard_ref.py; ACVP=DIR adds
 #                    NIST's ML-KEM-1024 vectors).  Needs numpy, cryptography and kyber-py;
 #                    PYTHON=... selects the interpreter
@@ -31,7 +31,7 @@
 #   make tsan        its lock-free mailboxes (stream, ring) under ThreadSanitizer
 #   make interop     the C peer against the Python reference (needs the Python above; see
 #                    edge/tests/interop.sh and the PY variable)
-#   make threats     its threat suite, the counterpart of ref/link_tests.py threats: one scenario per
+#   make threats     its threat suite, the counterpart of ref_python/link_tests.py threats: one scenario per
 #                    adversary capability, reported PASS, GAP (a documented weakness) or
 #                    FAIL (not part of `make test`; needs real-time priority like `make link`;
 #                    THREATS_ARGS="--offline" passes options)

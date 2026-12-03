@@ -238,7 +238,7 @@ static void test_distinct_inputs_distinct_keys(void)
 }
 
 /* ------------------------------------------------------------------------ */
-/* Protocol version 10 (the guard): against ref/guard_ref.py                */
+/* Protocol version 10 (the guard): against ref_python/guard_ref.py                */
 /* ------------------------------------------------------------------------ */
 
 /** The run's keys: PSK from its shares, the static secret, both roots, K0 and an era key with their salts. */
@@ -359,7 +359,7 @@ static void test_v10_passphrase_derivations(void)
 
 /*
  * The values below come from OpenSSL 3.6.5 (MacPorts, /opt/local/bin/openssl), which shares
- * no code with src/ or with ref/guard_ref.py.  HKDF and SHA-256 use the helpers in this file's
+ * no code with src/ or with ref_python/guard_ref.py.  HKDF and SHA-256 use the helpers in this file's
  * opening comment.  "salt = none" is HMAC under 32 zero bytes, which RFC 5869 makes the same
  * thing.  X25519 and ML-KEM-1024 come from OpenSSL's own implementations:
  *

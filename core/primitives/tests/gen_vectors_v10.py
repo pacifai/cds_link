@@ -7,9 +7,9 @@ Writes into vectors/:
 
     aes256gcm_vectors.h    AES-256 and AES-256-GCM from the `cryptography` package (OpenSSL)
     mlkem1024_vectors.h    ML-KEM-1024 from kyber-py's seeded internal forms
-    kdf10_vectors.h        the version-10 key derivations, from ref/guard_ref.py
-    exchange10_vectors.h   the version-10 era exchange (X25519 + ML-KEM-1024), from ref/guard_ref.py
-    cell_vectors.h         sealed cells, from ref/guard_ref.py
+    kdf10_vectors.h        the version-10 key derivations, from ref_python/guard_ref.py
+    exchange10_vectors.h   the version-10 era exchange (X25519 + ML-KEM-1024), from ref_python/guard_ref.py
+    cell_vectors.h         sealed cells, from ref_python/guard_ref.py
     mlkem1024_acvp.h       NIST ACVP vectors, only if the third argument names a directory holding
                            ML-KEM-keyGen-FIPS203.json and ML-KEM-encapDecap-FIPS203.json
                            (internalProjection.json of each, from github.com/usnistgov/ACVP-Server)
@@ -183,8 +183,8 @@ mlkem_vectors()
 if ACVP:
     acvp_vectors()
 try:
-    import guard_ref                                                   # ref/guard_ref.py: the version-10 reference
+    import guard_ref                                                   # ref_python/guard_ref.py: the version-10 reference
 except ImportError:
-    print("note: ref/guard_ref.py not found; kdf10, exchange10 and cell vectors not written", file=sys.stderr)
+    print("note: ref_python/guard_ref.py not found; kdf10, exchange10 and cell vectors not written", file=sys.stderr)
 else:
     guard_ref.write_vectors(OUT, write, c_array, pattern)

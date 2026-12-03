@@ -1,6 +1,6 @@
 /*
  * test_threats.c -- the threat suite: the C counterpart of
- * `ref/link_tests.py threats`, one scenario per adversary
+ * `ref_python/link_tests.py threats`, one scenario per adversary
  * capability.  It runs against quantum-safe mode; classical mode, which is
  * deprecated and switched off, is run only when it is named.
  *

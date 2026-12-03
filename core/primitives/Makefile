@@ -35,7 +35,7 @@ CC      = cc
 AR      = ar
 CFLAGS  = -std=c11 -O2 -Wall -Wextra -Iinclude
 PYTHON  = python3
-PY_REF  = ../../ref         # the Python reference (see ../../ref/README.md)
+PY_REF  = ../../ref_python         # the Python reference (see ../../ref_python/README.md)
 LONG    = 0
 
 include backend.mk

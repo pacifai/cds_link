@@ -21,7 +21,7 @@
     { "kind": "folder", "path": "edge" },
     { "kind": "folder", "path": "guard" },
     { "kind": "folder", "path": "formal" },
-    { "kind": "folder", "path": "ref" },
+    { "kind": "folder", "path": "ref_python" },
     { "kind": "folder", "path": "tools" },
     { "kind": "group", "name": "Products" },
   ],

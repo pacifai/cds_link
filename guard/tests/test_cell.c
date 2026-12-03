@@ -3,7 +3,7 @@
  * opening, the HELLO and control messages.
  *
  * Sealed cells are checked against the Python reference's bytes
- * (cell_vectors.h, written by ref/guard_ref.py with OpenSSL's AES-GCM), so
+ * (cell_vectors.h, written by ref_python/guard_ref.py with OpenSSL's AES-GCM), so
  * this file shows the C and the Python agree on the wire format byte for
  * byte.
  */

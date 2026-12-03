@@ -12,10 +12,10 @@
         one line per TLP: kind, address, sizes, the first payload bytes
     tlp.py unseal --secret PHRASE --window BASE < in.tlp > out.tlp
         opens the sealed records (SEAL-0) in a stream with the storage key softguard derives from
-        --secret, using the Python reference (ref/guard_ref.py), and writes the memory writes they
+        --secret, using the Python reference (ref_python/guard_ref.py), and writes the memory writes they
         were sealed from; anything else in the stream is reported and left out
 
-Needs nothing beyond Python 3, except `unseal`, which needs what ref/guard_ref.py needs.
+Needs nothing beyond Python 3, except `unseal`, which needs what ref_python/guard_ref.py needs.
 """
 import argparse
 import hashlib
@@ -133,7 +133,7 @@ def main():
     else:
         if not args.secret:
             sys.exit("tlp.py unseal: --secret is needed")
-        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ref"))
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ref_python"))
         import guard_ref
         storage = guard_ref._demo(args.secret, b"v10/storage")
         opened = other = refused = 0

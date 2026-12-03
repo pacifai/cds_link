@@ -77,7 +77,7 @@ bool session_identity(const uint8_t *passphrase, size_t length, role_t role, lin
 
 /**
  * The long-term secrets of one role from its two files (the format of
- * ref/secure_link.py, load_keys): the key file holds "role",
+ * ref_python/secure_link.py, load_keys): the key file holds "role",
  * "secret-key", "peer-public-key" and "psk-share-a" (64 hex digits each) and,
  * for quantum-safe mode, "kem-secret-key" (the static ML-KEM decapsulation key,
  * 4800 hex digits), "peer-kem-public-key" (2368) and "pair-secret" (64, the

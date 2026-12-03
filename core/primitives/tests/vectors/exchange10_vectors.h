@@ -1,5 +1,5 @@
 /*
- * exchange10_vectors.h -- the version-10 era exchange (core/src/exchange.c, MODE_PQ1024), from ref/guard_ref.py
+ * exchange10_vectors.h -- the version-10 era exchange (core/src/exchange.c, MODE_PQ1024), from ref_python/guard_ref.py
  * Written by tests/gen_vectors_v10.py; do not edit.
  */
 

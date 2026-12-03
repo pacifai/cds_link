@@ -1,7 +1,7 @@
 # edge
 ## The edge link's C peer: fixed-rate, encrypted, erasure-coded
 
-This folder is one end of the edge link as one program, `cdslink`.  Each end sends one channel and receives the other: the **external** sends the forward channel and receives the backward one, the **enclave** the reverse.  It implements the protocol in [`../SPEC/PROTOCOL-edge.md`](../SPEC/PROTOCOL-edge.md), shared byte for byte with the Python reference in [`../ref`](../ref).
+This folder is one end of the edge link as one program, `cdslink`.  Each end sends one channel and receives the other: the **external** sends the forward channel and receives the backward one, the **enclave** the reverse.  It implements the protocol in [`../SPEC/PROTOCOL-edge.md`](../SPEC/PROTOCOL-edge.md), shared byte for byte with the Python reference in [`../ref_python`](../ref_python).
 
 Its main use joins a weight enclave, a subnet that holds model weights, to an agents subnet whose agents send it requests: the enclave runs the enclave role, the agents subnet's gateway the external role.  The two are usually on one local network and may be across a wide-area one; the link is made to cross the open Internet, and the same link joins data centers over the Internet or some other networking infrastructure.  The backward channel, which leaves the enclave, is held to a low rate that bounds what can leak out through the link; it carries the model's answers, shared by every agent.  The forward channel enters the enclave and can be much faster, or, when the external holds weights too (another data center), is turned down to its floor of about 1 Mbit/s (PROTOCOL-edge.md, "Where the link runs").
 
@@ -33,7 +33,7 @@ The wire format, the keys and the key schedule are those of [`../SPEC/PROTOCOL-e
 
 ## Keys to provision
 
-In production each end loads its secrets from two files, in the format `python3 ../ref/secure_link.py --keygen DIR` writes: a key file (`role`, `secret-key`, `peer-public-key`, `psk-share-a`, and for `pq` mode `kem-secret-key`, `peer-kem-public-key` and `pair-secret`) and, kept somewhere else (another disk, a token, a separately provisioned secret store), a share file (`psk-share-b`).  The PSK is derived from both shares, so a leak of one location gives no PSK.  In `pq` mode the ML-KEM keys are checked at start-up: this end's must decapsulate what is encapsulated to it, and the peer's must be a valid encapsulation key.
+In production each end loads its secrets from two files, in the format `python3 ../ref_python/secure_link.py --keygen DIR` writes: a key file (`role`, `secret-key`, `peer-public-key`, `psk-share-a`, and for `pq` mode `kem-secret-key`, `peer-kem-public-key` and `pair-secret`) and, kept somewhere else (another disk, a token, a separately provisioned secret store), a share file (`psk-share-b`).  The PSK is derived from both shares, so a leak of one location gives no PSK.  In `pq` mode the ML-KEM keys are checked at start-up: this end's must decapsulate what is encapsulated to it, and the peer's must be a valid encapsulation key.
 
 `--secret PHRASE` instead derives every key from one passphrase and the role, exactly as the Python reference's `--secret` mode.  That is a testing convenience, reported at start-up: one phrase gives the PSK and both identities, it can be guessed offline from one recorded packet, and it is briefly visible in `ps` (the argument is blanked once read).
 

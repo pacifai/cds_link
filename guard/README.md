@@ -111,7 +111,7 @@ make asan              # all the tests under AddressSanitizer + UndefinedBehavio
 make cell              # one test program (or tlp, datapath, governor, keys, pair)
 ```
 
-Nothing here needs a network, privileges or real-time priority.  The test vectors come from the Python reference, [../ref/guard_ref.py](../ref/guard_ref.py), through `make -C ../core/primitives vectors-v10`.
+Nothing here needs a network, privileges or real-time priority.  The test vectors come from the Python reference, [../ref_python/guard_ref.py](../ref_python/guard_ref.py), through `make -C ../core/primitives vectors-v10`.
 
 ```
 guard/

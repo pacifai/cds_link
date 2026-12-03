@@ -50,7 +50,7 @@ import sys
 from collections import namedtuple
 from fractions import Fraction
 
-# edge/include/constants.h; the presets of ref/secure_link.py are the same, and ref/unit_tests.py
+# edge/include/constants.h; the presets of ref_python/secure_link.py are the same, and ref_python/unit_tests.py
 # (TestLinkBudget) holds these numbers to them.  Key rows and carousel fragments are the
 # quantum-safe mode's, the only mode in use.
 OVERHEAD = 32 + 16          # the packet header and the tag
