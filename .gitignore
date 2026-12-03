@@ -7,6 +7,7 @@ DerivedData/
 build/
 *.o
 *.a
+/core/primitives/backend.stamp
 *.dSYM/
 test_runner
 
