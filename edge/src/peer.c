@@ -26,6 +26,20 @@ static uint64_t era_packets(const channel_t *channel)
 }
 
 /**
+ * The engine's clock (schedule_set_clock): the era it would be preparing with
+ * the transmit thread at `counter`, as prepare_ahead prepares era g + 1 from
+ * PREPARE_AHEAD_BLOCKS blocks before g + 1 begins.  While the engine keeps up
+ * this is the era it has prepared, so a peer EK ages exactly as it did when
+ * its age was counted in eras prepared; while the engine is held up it runs
+ * on with the transmit thread, so a stall neither keeps a key alive nor
+ * stops its age (PROTOCOL-edge.md 4.1).
+ */
+static uint64_t prepare_clock(const peer_t *peer, uint64_t counter)
+{
+    return (counter + (uint64_t)PREPARE_AHEAD_BLOCKS * peer->send_channel->m) / era_packets(peer->send_channel);
+}
+
+/**
  * Prepares and publishes the snapshot for one era of the sending channel,
  * with fresh seeds for the key pair and the encapsulation.
  *
@@ -82,7 +96,10 @@ static void follow_peer_run(peer_t *peer, uint64_t epoch)
  * Turns every key object the receive thread completed into what the engine
  * keeps or the receive thread needs.  Objects completed under a run the
  * receiver has since replaced are dropped; one completed under a newer run
- * than the engine has seen carries the adoption with it.
+ * than the engine has seen carries the adoption with it.  An EK is aged from
+ * when it arrived (the receive thread stamps it with this end's transmit
+ * counter), so an engine that was held up does not take an old key for a
+ * fresh one.
  */
 static void take_objects(peer_t *peer)
 {
@@ -94,8 +111,11 @@ static void take_objects(peer_t *peer)
             secure_zero(&obj, sizeof obj);              /* from a run the receiver has left behind */
             continue;
         }
-        if (obj.kind == K_EK) {
-            engine_on_peer_ek(&peer->engine, obj.run_id, obj.num, obj.bytes, obj.length);
+        if (obj.kind == K_EK && obj.heard_counter != UINT64_MAX) {
+            engine_on_peer_ek_at(&peer->engine, obj.run_id, obj.num, obj.bytes, obj.length,
+                                 prepare_clock(peer, obj.heard_counter));
+        } else if (obj.kind == K_EK) {
+            engine_on_peer_ek(&peer->engine, obj.run_id, obj.num, obj.bytes, obj.length);   /* not stamped: now */
         } else if (obj.kind == K_CT) {
             era_key_t key;
             memcpy(key.run_id, obj.run_id, RUN_ID_BYTES);
@@ -104,7 +124,10 @@ static void take_objects(peer_t *peer)
                 if (ring_put(&peer->keys_ring, &key)) {
                     peer->stats.keys_delivered++;
                 } else {
-                    peer->stats.keys_dropped++;   /* the carousel will bring the CT again */
+                    /* The key is lost: the receive thread, which empties this mailbox between packets, has
+                     * been held up for eras, and its reassembler took the CT as done, so the carousel's
+                     * copies of it are ignored.  That era's packets will not open (not_ready). */
+                    peer->stats.keys_dropped++;
                 }
             }
             secure_zero(&key, sizeof key);
@@ -195,12 +218,22 @@ static void prepare_ahead(peer_t *peer)
     }
 }
 
+/**
+ * One step of the engine.  The order matters: a new run of the peer is
+ * followed, and every key object that has arrived is taken, before the next
+ * era is prepared, so its reply goes to the peer's newest EK of its current
+ * run.  An engine back from a stall would otherwise reply first to the key
+ * it held before the stall, which the peer may have wiped meanwhile, and
+ * lose that era's data.  Retiring first is harmless: a CT can only use a key
+ * pair still held, and preparing never needs one taken in the same step.
+ */
 void peer_step(peer_t *peer)
 {
     engine_retire(&peer->engine, atomic_load(&peer->sender.tx_era));
     follow_peer_run(peer, atomic_load(&peer->receiver.adoptions));   /* before preparing: no era to a dead run's EK */
-    prepare_ahead(peer);
+    engine_set_clock(&peer->engine, prepare_clock(peer, atomic_load(&peer->sender.tx_counter)));
     take_objects(peer);
+    prepare_ahead(peer);
     keep_counter_reserved(peer);
     persist_high_water(peer, false);
 }
@@ -337,6 +370,16 @@ int peer_start(peer_t *peer, const peer_config_t *config)
     }
     peer->send_channel  = &peer->send_at_rate;
     peer->recv_channel  = &peer->recv_at_rate;
+    /* K0 is the same in both directions, so a packet of an earlier run of this end, sent back to it, would
+     * open and be adopted as the peer's, locking the real peer out.  What stops that is the size: each end
+     * receives only the other channel's packets.  One size for both would first need a direction label in
+     * K0's derivation or the AD (PROTOCOL-edge.md 4.2, 8). */
+    if (peer->send_channel->packet_bytes == peer->recv_channel->packet_bytes) {
+        fprintf(stderr, "the two channels have the same packet size (%u bytes): this end's own earlier runs could "
+                        "be sent back to it and taken for the peer's; their sizes must differ\n",
+                (unsigned)peer->send_channel->packet_bytes);
+        return -1;
+    }
     peer->send_key_rows = channel_key_rows(peer->send_channel, config->mode);
     peer->recv_key_rows = channel_key_rows(peer->recv_channel, config->mode);
     atomic_init(&peer->stop_requested, false);
@@ -396,7 +439,9 @@ int peer_start(peer_t *peer, const peer_config_t *config)
         return -1;
     }
 
-    /* The receive thread. */
+    /* The receive side.  Its thread starts after the transmit thread's: sender_start keeps this thread off the
+     * transmit thread's core, and a thread created afterwards inherits that, with or without real-time
+     * priority; and the transmit counter, which stamps key objects, is set by then. */
     receiver_config_t rc;
     memset(&rc, 0, sizeof rc);
     rc.port        = config->listen_port;
@@ -405,29 +450,20 @@ int peer_start(peer_t *peer, const peer_config_t *config)
     memcpy(rc.psk, peer->id.psk, 32);
     memcpy(rc.static_ss, peer->id.static_ss, 32);
     memcpy(rc.own_run_id, peer->keys.run_id, RUN_ID_BYTES);
-    if (!read_high_water(peer, &rc.have_high, &rc.high)) {
-        peer_stop(peer);
-        return -1;
-    }
+    rc.peer_packets_per_second = recv_pps;
+    rc.own_counter = &peer->sender.tx_counter;
     rc.objects_out = &peer->objects;
     rc.keys_in     = &peer->keys_ring;
-    if (config->peer_packets_per_second > 0) {         /* else the channel's preset times the silence alarm */
-        rc.peer_interval_us = (uint32_t)(1000000L / config->peer_packets_per_second);
+    err = platform_random(rc.trial_key, sizeof rc.trial_key);
+    if (err != 0) {
+        fprintf(stderr, "cannot read random bytes: %s\n", strerror(err));
     }
-    if (receiver_start(&peer->receiver, &rc) != 0) {
+    if (err != 0 || !read_high_water(peer, &rc.have_high, &rc.high) || receiver_start(&peer->receiver, &rc) != 0) {
         secure_zero(&rc, sizeof rc);
         peer_stop(peer);
         return -1;
     }
     secure_zero(&rc, sizeof rc);
-    err = pthread_create(&peer->receive_thread, NULL, receive_thread, peer);
-    if (err != 0) {
-        fprintf(stderr, "cannot start the receive thread: %s\n", strerror(err));
-        receiver_stop(&peer->receiver);
-        peer_stop(peer);
-        return -1;
-    }
-    peer->receive_thread_started = true;
 
     /* The transmit thread. */
     sender_config_t sc;
@@ -445,11 +481,21 @@ int peer_start(peer_t *peer, const peer_config_t *config)
     sc.insecure_k0_data   = config->insecure_k0_data;
     if (sender_start(&peer->sender, &sc) != 0) {        /* cleans up after itself on failure */
         secure_zero(&sc, sizeof sc);
+        receiver_stop(&peer->receiver);
         peer_stop(peer);
         return -1;
     }
     peer->sender_started = true;
     secure_zero(&sc, sizeof sc);
+
+    err = pthread_create(&peer->receive_thread, NULL, receive_thread, peer);
+    if (err != 0) {
+        fprintf(stderr, "cannot start the receive thread: %s\n", strerror(err));
+        receiver_stop(&peer->receiver);
+        peer_stop(peer);
+        return -1;
+    }
+    peer->receive_thread_started = true;
 
     fprintf(stderr, "%s, %s mode: receiving on port %u, sending to %s:%u\n", role_name(config->role),
             mode_name(config->mode), config->listen_port, config->destination_ip, config->destination_port);

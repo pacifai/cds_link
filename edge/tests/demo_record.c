@@ -1270,9 +1270,7 @@ static void pre_earlier(lane_t *L)
     node_feed(sim->external, first, 20000);
     sim_run(sim, 200, (adversary_t){hook_record_a, s}, NONE);
     free(first);
-    node_t *old   = sim->external;
-    sim->external = node_new(ROLE_EXTERNAL, sim->mode, sim->clock_ns, &sim->rng);
-    node_free(old);
+    sim_replace(sim, &sim->external);
     sim_run_until(sim, runs_two, NULL, 200, 1, NONE, NONE);
     s->adopted = rx_stats(sim->enclave)->runs == 2 &&
                  memcmp(sim->enclave->peer.receiver.keys.run_id, sim->external->peer.keys.run_id, RUN_ID_BYTES) == 0;

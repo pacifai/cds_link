@@ -401,6 +401,61 @@ static void test_stale_and_new_run_eks(void)
     engine_wipe(&e);
 }
 
+/**
+ * The age of the peer's EK runs on the engine's clock, the era the transmit
+ * thread has reached, not on the eras prepared (PROTOCOL-edge.md 4.1): an
+ * engine held up for two eras that then catches up drops the EK it heard
+ * before the stall, which the peer has likely wiped, rather than reply to
+ * it; an EK that arrived during the stall ages from its arrival, however
+ * late the engine takes it.  At the engine's pace the clock equals the era
+ * prepared and nothing changes.
+ */
+static void test_peer_ek_ages_on_the_clock(void)
+{
+    engine_t   e;
+    run_keys_t k, peer;
+    make_keys(&k, 170);
+    make_keys(&peer, 180);
+    engine_init(&e, MODE_CLASSICAL, &CHANNEL_FORWARD, &k, &ID_B);
+    era_snapshot_t s;
+    uint8_t ek[32];
+    x25519_base(ek, A_SK);
+
+    /* At the engine's pace: the clock is the era prepared; an EK heard in era 10 is used up to era 12. */
+    engine_set_clock(&e, 10);
+    CHECK(prepare(&e, 10, &s));
+    engine_on_peer_ek(&e, peer.run_id, 500, ek, 32);          /* stamped now: era 10 */
+    CHECK_EQ(e.sch.peer_ek.heard_era, 10);
+    engine_set_clock(&e, 11);
+    CHECK(prepare(&e, 11, &s));
+    CHECK_MSG(e.sch.have_next, "an EK heard one era ago was not used");
+
+    /* The engine stalls: the transmit thread is in era 13 when era 12 is prepared.  Counted in eras prepared the
+     * EK would be one era younger and still used; on the clock it is three eras old, and dropped. */
+    engine_set_clock(&e, 13);
+    CHECK(prepare(&e, 12, &s));
+    CHECK_MSG(!e.sch.peer_ek.valid && !e.sch.have_next, "an EK heard before a stall was replied to after it");
+    CHECK_BYTES(s.next_key, k.K0, 32);
+    CHECK_EQ(e.sch.stats.stale_peer_eks, 1);
+
+    /* An EK that arrived in era 12, during the stall, taken only now: aged from its arrival, so it is used. */
+    engine_on_peer_ek_at(&e, peer.run_id, 502, ek, 32, 12);
+    CHECK_EQ(e.sch.peer_ek.heard_era, 12);
+    CHECK(prepare(&e, 13, &s));
+    CHECK_MSG(e.sch.have_next, "an EK heard one era ago (by the clock) was not used");
+
+    /* A copy of the same EK that arrived earlier does not make it look older; one that arrived later, younger. */
+    engine_on_peer_ek_at(&e, peer.run_id, 502, ek, 32, 11);
+    CHECK_EQ(e.sch.peer_ek.heard_era, 12);
+    engine_on_peer_ek_at(&e, peer.run_id, 502, ek, 32, 13);
+    CHECK_EQ(e.sch.peer_ek.heard_era, 13);
+
+    /* The clock never goes back. */
+    engine_set_clock(&e, 5);
+    CHECK_EQ(e.sch.clock, 13);
+    engine_wipe(&e);
+}
+
 /** engine_wipe leaves no key material; the snapshot's fragments are bounded. */
 static void test_wipe_and_bounds(void)
 {
@@ -426,6 +481,7 @@ static void test_wipe_and_bounds(void)
 
 static const test_case_t tests[] = {
     TEST(test_stale_and_new_run_eks),
+    TEST(test_peer_ek_ages_on_the_clock),
     TEST(test_carousel_fragments),
     TEST(test_eras_at_other_rates),
     TEST(test_first_era_without_peer_key),

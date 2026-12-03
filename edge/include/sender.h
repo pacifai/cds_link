@@ -69,12 +69,17 @@ typedef struct {
     stream_t          stream;             /* data to send: main writes, sender takes     */
     rs_t              rs;                 /* the channel's erasure code                  */
     tx_block_t        block;              /* the block being sent                        */
-    era_snapshot_t    snap;               /* the era's keys and carousel                 */
+    era_snapshot_t    snap;               /* the snapshot held: its carousel and next_key (its
+                                             data key is wiped once read)                */
     bool              have_snap;
     bool              snap_late;          /* this era's snapshot was not ready: retried per block */
     uint64_t          era;                /* the era the block being built belongs to    */
-    uint8_t           data_key[32];       /* the era key the data rows are sealed under  */
+    uint8_t           data_key[32];       /* the key the data rows are sealed under: chosen at
+                                             the era's first block, kept to its end      */
     unsigned          carousel_pos;       /* the next carousel fragment to send          */
+    unsigned          carousel_sent;      /* fragments of the held carousel put in blocks since
+                                             it was taken, up to its length: a full pass has
+                                             carried the next era's CT                   */
     uint8_t           packet[PACKET_BYTES_MAX_CHANNEL];  /* the packet prepared for the next tick */
     int               socket_fd;          /* UDP socket, connected to the destination    */
     pthread_t         thread;             /* the sender thread                           */

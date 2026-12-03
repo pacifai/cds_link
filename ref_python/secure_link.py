@@ -41,6 +41,7 @@ import os
 import queue
 import random
 import socket
+import stat
 import struct
 import sys
 import threading
@@ -1188,17 +1189,28 @@ class Peer:
     def _check_stall(self, now):
         """Alarm when no new packet has opened under an era key for more than stall_eras of the
         peer's eras, whatever has been arriving meanwhile: nothing (the peer is silent), data under
-        K0, junk, or an earlier run replayed or locked out by a rolled-back counter file (5.1).  The
-        alarm also wipes the era keys held, as the C's alarm by count does: none of them has opened
-        a new packet for stall_eras eras, and an attacker's junk must not keep them alive."""
+        K0, junk, or an earlier run replayed or locked out by a rolled-back counter file (5.1).
+
+        As the C's alarm by count does, the alarm wipes era keys only if no new packet of the run
+        (one that authenticated under any key, a K0 key row or the adopting packet included, and that
+        the window took as new) arrived since the stall clock last restarted, and then only the keys
+        of eras up to the newest the run has shown (all of them before a run is adopted).  While new
+        packets come, even under K0, the peer's counter ages the keys, and a key that came in ahead
+        of its era is about to open that era's data: wiping it would lose the data until the
+        carousel brought the CT again, as a flood of junk while the first keyed era began did in the
+        C.  (Here the silence rule, _check_silence, wipes them all when no new packet has come for as
+        long.)"""
         cfg = self.rcfg
         window = cfg.stall_eras * cfg.era_blocks * cfg.m * cfg.interval
         since = self._key_time if self._alarm_time is None else max(self._key_time, self._alarm_time)
         if now - since > window:                         # one alarm per stall window while the stall lasts
             self.rx["gen_stall_alarms"] += 1
             self._alarm_time = now
-            if self._rx_keys:
-                self._forget_era_keys()
+            sess = self._sess
+            none_new = sess is None or sess.last_arrival is None or sess.last_arrival <= since
+            if self._rx_keys and none_new:
+                self._forget_era_keys(None if sess is None or self._high is None
+                                      else self._high // (cfg.m * cfg.era_blocks))
             if self.on_alarm:
                 what = "no run of the peer adopted" if self._sess is None else "no new era key"
                 self.on_alarm("stall", f"{what} for over {cfg.stall_eras} eras")
@@ -1216,13 +1228,15 @@ class Peer:
             if now - sess.last_arrival > self.rcfg.stall_eras * era_s:
                 self._forget_era_keys()
 
-    def _forget_era_keys(self):
-        """Wipe every era key, and the finished CT objects they came from: the reassembler ignores
-        repeats of an object it has finished, and the carousel's repeats of the current era's CT
-        must derive its key again when traffic resumes (PROTOCOL-edge.md 5.2)."""
+    def _forget_era_keys(self, through=None):
+        """Wipe the era keys of every era up to `through` (None: all of them), and the CT objects
+        they came from: the reassembler ignores repeats of an object it has finished, and the
+        carousel's repeats of the current era's CT must derive its key again when traffic resumes
+        (PROTOCOL-edge.md 5.2)."""
         with self.lock:
-            self._rx_keys.clear()
-            for key in [k_ for k_ in self._reasm if k_[0] == K_CT]:
+            for g in [g for g in self._rx_keys if through is None or g <= through]:
+                del self._rx_keys[g]
+            for key in [k_ for k_ in self._reasm if k_[0] == K_CT and (through is None or k_[1] <= through)]:
                 del self._reasm[key]
 
     def tick(self):
@@ -1313,8 +1327,15 @@ def read_hex(path):
 # (another disk, a token, a separately provisioned secret store): one leaked location gives no PSK.
 # =============================================================================
 def _read_fields(path):
+    """The `name value` lines of a key file or a share file.  As the C does (core/src/session.c), a
+    file that other users could read or write is refused: its secrets may already have been read,
+    and using them would hide that."""
     fields = {}
     with open(path) as f:
+        mode = os.fstat(f.fileno()).st_mode
+        if mode & (stat.S_IRWXG | stat.S_IRWXO):
+            raise ValueError(f"{path}: other users can read or write it (mode {mode & 0o777:04o}); a file of "
+                             f"secrets must be its owner's alone: chmod 600 {path}")
         for line in f:
             line = line.split("#", 1)[0].strip()
             if line:

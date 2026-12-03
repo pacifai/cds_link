@@ -3,6 +3,8 @@
  * PROTOCOL-edge.md 5.1 (one 8-byte big-endian value, written atomically).
  */
 
+#define _DEFAULT_SOURCE   /* symlink() */
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,12 +89,65 @@ static void test_no_temporary_left(void)
     unlink(path);
 }
 
+/** A temporary file left by an earlier writer is replaced, not written through or appended to. */
+static void test_stale_temporary(void)
+{
+    fresh_path();
+    char tmp[300];
+    snprintf(tmp, sizeof tmp, "%s.tmp.%ld", path, (long)getpid());
+    FILE *f = fopen(tmp, "wb");
+    CHECK(f != NULL);
+    if (f != NULL) {
+        fwrite("stale stale", 1, 11, f);
+        fclose(f);
+    }
+    uint64_t v = 0;
+    CHECK_EQ(persist_write_u64(path, 77), 0);
+    CHECK_EQ(persist_read_u64(path, &v), 0);
+    CHECK(v == 77);
+    CHECK_MSG(access(tmp, F_OK) != 0, "%s was left behind", tmp);
+    unlink(path);
+}
+
+/** A symbolic link planted at the temporary name is removed, not followed: the file it points to is untouched. */
+static void test_planted_link(void)
+{
+    fresh_path();
+    char tmp[300], target[300];
+    snprintf(tmp, sizeof tmp, "%s.tmp.%ld", path, (long)getpid());
+    snprintf(target, sizeof target, "%s.target", path);
+    FILE *f = fopen(target, "wb");
+    CHECK(f != NULL);
+    if (f != NULL) {
+        fwrite("victim", 1, 6, f);
+        fclose(f);
+    }
+    CHECK_EQ(symlink(target, tmp), 0);
+    uint64_t v = 0;
+    CHECK_EQ(persist_write_u64(path, 99), 0);
+    CHECK_EQ(persist_read_u64(path, &v), 0);
+    CHECK(v == 99);
+    char    got[16] = {0};
+    f = fopen(target, "rb");
+    CHECK(f != NULL);
+    if (f != NULL) {
+        CHECK_EQ(fread(got, 1, sizeof got, f), 6);
+        fclose(f);
+    }
+    CHECK_BYTES((const uint8_t *)got, (const uint8_t *)"victim", 6);
+    unlink(target);
+    unlink(tmp);
+    unlink(path);
+}
+
 static const test_case_t tests[] = {
     TEST(test_round_trip),
     TEST(test_layout),
     TEST(test_wrong_size_is_an_error),
     TEST(test_unwritable_path),
     TEST(test_no_temporary_left),
+    TEST(test_stale_temporary),
+    TEST(test_planted_link),
 };
 
 TEST_MAIN(tests)

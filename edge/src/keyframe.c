@@ -154,6 +154,16 @@ void kf_reasm_drop(kf_reasm_t *r, uint8_t kind, uint64_t num)
     }
 }
 
+void kf_reasm_forget_done(kf_reasm_t *r, uint8_t kind, uint64_t through)
+{
+    for (unsigned i = 0; i < REASM_SLOTS; i++) {
+        kf_slot_t *slot = &r->slots[i];
+        if (slot->used && slot->done && slot->kind == kind && slot->num <= through) {
+            secure_zero(slot, sizeof *slot);
+        }
+    }
+}
+
 void kf_reasm_prune(kf_reasm_t *r, uint64_t below)
 {
     for (unsigned i = 0; i < REASM_SLOTS; i++) {

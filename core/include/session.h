@@ -84,7 +84,9 @@ bool session_identity(const uint8_t *passphrase, size_t length, role_t role, lin
  * same in both ends' key files); the share file, kept
  * elsewhere, holds "psk-share-b".  In pq mode the ML-KEM keys are checked: this
  * end's must decapsulate what is encapsulated to it, the peer's must be a valid
- * encapsulation key.
+ * encapsulation key.  Both files must be their owner's alone (no permission
+ * for group or others, as the key generators make them: mode 0600), and at
+ * most 16,383 bytes (the share file 1,023).
  *
  * @param key_file    this end's key file
  * @param share_file  the PSK's second share
@@ -92,8 +94,9 @@ bool session_identity(const uint8_t *passphrase, size_t length, role_t role, lin
  * @param mode        the mode: pq and pq1024 require the ML-KEM keys, of the mode's size
  *                    (for pq1024: 6336 and 3136 hex digits)
  * @param id          receives the secrets (wiped on failure)
- * @return true, or false after printing why (unreadable, malformed, wrong
- *         role, a peer key that is a low-order point, or a bad ML-KEM key)
+ * @return true, or false after printing why (unreadable, open to other users,
+ *         too long, malformed, wrong role, a peer key that is a low-order
+ *         point, or a bad ML-KEM key)
  */
 bool session_load_keys(const char *key_file, const char *share_file, role_t role, link_mode_t mode, identity_t *id);
 
@@ -116,7 +119,8 @@ void run_keys_derive(const uint8_t psk[32], const uint8_t static_ss[32], const u
  * @param key_file  the key file
  * @param name      the field's name
  * @param out       receives 32 bytes
- * @return true, or false (out wiped) if the file is unreadable or has no such line of 64 hex digits
+ * @return true, or false (out wiped) if the file is unreadable, open to other users (as session_load_keys)
+ *         or has no such line of 64 hex digits
  */
 bool session_read_key_field(const char *key_file, const char *name, uint8_t out[32]);
 

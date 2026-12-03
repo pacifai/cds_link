@@ -70,7 +70,7 @@ Link = namedtuple("Link", "role pps peer_pps trusted")
 REFERENCE = (               # with no link named: the settings the documents name, one link each
     ("the presets", "enclave:500:2000"),
     ("backward at its lowest beside a fast forward channel, with a margin", "enclave:250:2000"),
-    ("backward at its lowest of all, the forward channel at its floor", "enclave:125:220"),
+    ("backward at its lowest of all, the forward channel at its floor", "enclave:130:220"),
     ("a data center in the external role: forward at its floor, with a margin", "external:220:500"),
 )
 

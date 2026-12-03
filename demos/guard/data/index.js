@@ -4,7 +4,7 @@ CDSDemo.addIndex({
 "recorded": {
   "program": "guard/tests/demo_record.c",
   "harness": "Two guards run in one process through the pair harness guard/tests/guard_test.h: each is the cycle model of the guard's datapath (guard/model) with its own firmware (guard/fw), joined by a simulated wire, with all randomness from seeded generators.",
-  "source": "457a911", "date": "2026-12-02",
+  "source": "f848618-dirty", "date": "2026-12-03",
   "limits": [
     "This is the software model of the guard, not hardware: the datapath model and the firmware run in one process, and the wire between them is simulated.",
     "Times are cell times on the model's clock, one cell each way per cell time, not measured speed.",

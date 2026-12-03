@@ -12,8 +12,10 @@
  * are handed over the same way.
  *
  * Nothing a packet says changes this receiver's state before the packet
- * authenticates, except three counters: packets seen (the trial budgets),
- * the stall clock in packets, and the silence clock in poll timeouts.
+ * authenticates, except the count of datagrams seen (the trial budgets and
+ * the stall clock in packets) and, for a packet of an unknown run that is
+ * tried, when the next trial may be.  The silence clock restarts only for a
+ * new authenticated packet of the current run; nothing else touches it.
  */
 
 #define _DEFAULT_SOURCE   /* struct timeval and the socket declarations under -std=c11 on Linux */
@@ -33,6 +35,7 @@
 #include "block.h"
 #include "bytes.h"
 #include "constants.h"
+#include "platform.h"
 #include "receiver.h"
 #include "session.h"
 #include "wire.h"
@@ -51,7 +54,7 @@ static int open_receiving_socket(uint16_t port)
     int buffer_bytes = SOCKET_BUFFER_BYTES;   /* best effort: the system may grant less */
     setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buffer_bytes, sizeof buffer_bytes);
     /* A short receive timeout, so the loop notices a stop request, takes era keys while the link is
-     * quiet, and counts the quiet (the silence alarm). */
+     * quiet, and looks at the time while nothing arrives (the silence alarm). */
     struct timeval timeout = {0, RECEIVE_POLL_US};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
 
@@ -104,8 +107,8 @@ static const uint8_t *era_key(const receiver_t *receiver, uint64_t era)
  * authenticated packet of the current run, whatever key opened it: the
  * peer's counter is the clock, so keys age out whether or not new ones arrive
  * (PROTOCOL-edge.md 5.6, forward secrecy: a key lives for about KEEP_ERAS eras,
- * not until the next outage ends).  When nothing arrives at all, the silence
- * alarm wipes them (forget_era_keys).
+ * not until the next outage ends).  When the peer's packets stop coming,
+ * whatever else does, the stall alarm wipes them (forget_era_keys).
  */
 static void retire_era_keys(receiver_t *receiver, uint64_t era)
 {
@@ -119,19 +122,25 @@ static void retire_era_keys(receiver_t *receiver, uint64_t era)
 }
 
 /**
- * Wipes every era key: nothing has arrived for STALL_ERAS eras, so the peer's
- * counter cannot age them.  The carousel brings the current era's CT again
- * when traffic resumes (PROTOCOL-edge.md 5.2).
+ * Wipes the era keys of every era up to `through` (UINT64_MAX: all of them):
+ * the stall alarm fired, so for STALL_ERAS eras no new packet has come to age
+ * them by the peer's counter.  The carousel brings the current era's CT
+ * again when traffic resumes (PROTOCOL-edge.md 5.2), and the CTs of those
+ * eras are forgotten with their keys: the reassembler would otherwise hold
+ * one it had already completed as done and ignore every later copy, so a
+ * peer still in that era, as after an alarm by count, could not key it
+ * again before the era ended.
  */
-static void forget_era_keys(receiver_t *receiver)
+static void forget_era_keys(receiver_t *receiver, uint64_t through)
 {
     for (unsigned i = 0; i < KEEP_ERAS; i++) {
         era_key_slot_t *slot = &receiver->era_keys[i];
-        if (slot->valid) {
+        if (slot->valid && slot->era <= through) {
             secure_zero(slot, sizeof *slot);
             receiver->stats.era_keys_retired++;
         }
     }
+    kf_reasm_forget_done(&receiver->reasm, K_CT, through);
 }
 
 /** Forgets the previous run's keys and window: a new run of the peer was adopted. */
@@ -184,12 +193,19 @@ static void key_frame(receiver_t *receiver, const uint8_t *symbol)
         memset(&obj, 0, sizeof obj);
         memcpy(obj.run_id, receiver->keys.run_id, RUN_ID_BYTES);
         memcpy(obj.peer_root, receiver->keys.root, 32);
-        obj.run_epoch = atomic_load(&receiver->adoptions);   /* which peer run this object belongs to */
-        obj.kind      = kind;
-        obj.num       = num;
-        obj.length    = (uint16_t)olen;
+        obj.run_epoch     = atomic_load(&receiver->adoptions);   /* which peer run this object belongs to */
+        obj.heard_counter = receiver->config.own_counter != NULL ? atomic_load(receiver->config.own_counter)
+                                                                 : UINT64_MAX;   /* when, in this end's time */
+        obj.kind          = kind;
+        obj.num           = num;
+        obj.length        = (uint16_t)olen;
         memcpy(obj.bytes, receiver->object, olen);
-        ring_put(receiver->config.objects_out, &obj);      /* a full mailbox drops the object; the carousel repeats it */
+        if (!ring_put(receiver->config.objects_out, &obj)) {
+            /* The engine is behind and its mailbox is full.  The reassembler holds the object as done and
+             * would ignore the carousel's later copies of it: forget it, so the next copy completes again. */
+            kf_reasm_drop(&receiver->reasm, kind, num);
+            receiver->stats.key_objects_dropped++;
+        }
         secure_zero(&obj, sizeof obj);
     }
     secure_zero(receiver->object, sizeof receiver->object);
@@ -277,23 +293,33 @@ static void drain(receiver_t *receiver)
 
 /*
  * The stall alarm (PROTOCOL-edge.md 5.6): more than STALL_ERAS eras without an
- * era key, measured three ways, because the receiver has no clock in its
- * data path:
+ * era key, measured three ways:
  *   - by count, on every received datagram whatever becomes of it: more than
  *     STALL_ERAS eras' worth of packets (era_blocks x m each, the peer's
- *     fixed rate) since a packet last opened under an era key or a run was
- *     adopted.  Fires under a flood of packets that never authenticate, such
- *     as a rolled-back counter file locking the peer out (5.1) or junk at
- *     line rate, and cannot be reset by anything unauthenticated;
+ *     fixed rate) since a new packet last opened under an era key or a run
+ *     was adopted.  Fires under a flood of packets that never authenticate,
+ *     such as a rolled-back counter file locking the peer out (5.1) or junk
+ *     at line rate, and cannot be reset by anything unauthenticated;
  *   - by era, only for an authenticated data row of the current run that
  *     opened under K0: its era is more than STALL_ERAS past the last era
  *     that opened under an era key (or the era joined in), so the link has
  *     stayed on K0.  Authenticated first, so a made-up counter cannot forge
  *     the alarm or move its bookkeeping;
- *   - by silence, on recv() timeouts: nothing at all for STALL_ERAS eras of
- *     the peer's channel at its packet interval.
- * One alarm per STALL_ERAS eras while the stall lasts.  The alarm is printed
- * in every build: it says nothing about the traffic's content.
+ *   - by silence, in time: more than STALL_ERAS eras of the peer's channel,
+ *     at its rate, since a packet of the current run last authenticated and
+ *     was taken by the window as new (under any key: key rows under K0
+ *     count; the packet that adopts a run counts).  Datagrams of the wrong
+ *     size, of other runs, that do not open, late or repeated never touch
+ *     this clock, so a trickle of junk or of replays cannot hold the alarm
+ *     off.  The receive loop looks at the time after every datagram and
+ *     every poll timeout, so junk arriving faster than the poll cannot
+ *     hold it off either.
+ * The alarms by count and by silence also wipe era keys, which the peer's
+ * counter cannot age while its packets do not arrive (5.6); the alarm by
+ * count only if none of the datagrams it counted was a new packet of the
+ * run, since while those come the counter ages the keys.  One alarm per
+ * STALL_ERAS eras while the stall lasts.  The alarm is printed in every
+ * build: it says nothing about the traffic's content.
  */
 static void stall_alarm(receiver_t *receiver, const char *what)
 {
@@ -308,10 +334,20 @@ static void check_stall_by_count(receiver_t *receiver)
     const channel_t *channel     = receiver->channel;
     uint64_t         era_packets = (uint64_t)channel->m * channel->era_blocks;
     if (receiver->seen - receiver->stall_seen > (uint64_t)STALL_ERAS * era_packets) {
+        bool none_new = receiver->fresh_seen <= receiver->stall_seen;   /* among the datagrams counted */
         char what[160];
         snprintf(what, sizeof what, "%llu packets (over %d eras' worth) received without a packet under an era key",
                  (unsigned long long)(receiver->seen - receiver->stall_seen), STALL_ERAS);
         stall_alarm(receiver, what);
+        /* As the alarm by silence does, wipe the keys the peer's counter has not aged, if none of the datagrams
+         * counted was a new packet of the run: those of every era up to the newest one the run has shown.  While
+         * new packets come, even under K0, the counter ages the keys itself (retire_era_keys), and the key of
+         * the era they have just entered may be one that came in ahead of it, about to open its data: wiping
+         * it would cost that era's data until the carousel brought the CT again (a flood of junk during the
+         * first keyed era did just that).  A key for a later era is kept for the same reason. */
+        if (none_new) {
+            forget_era_keys(receiver, receiver->have_run ? atomic_load(&receiver->high) / era_packets : UINT64_MAX);
+        }
     }
 }
 
@@ -332,16 +368,46 @@ static void check_stall_by_era(receiver_t *receiver, uint64_t era)
     }
 }
 
-/** By silence: called on every recv() timeout. */
-static void check_silence(receiver_t *receiver)
+/** By silence: called by the receive loop, with the time, after a poll timeout or a datagram that was not new. */
+static void check_silence(receiver_t *receiver, int64_t now)
 {
-    if (++receiver->idle_polls >= receiver->silence_polls) {
-        receiver->idle_polls = 0;
+    if (now - receiver->fresh_ns > receiver->silence_ns) {
+        receiver->fresh_ns = now;                 /* one alarm per STALL_ERAS eras while it lasts */
         receiver->stats.silence_alarms++;
         char what[160];
-        snprintf(what, sizeof what, "nothing received for over %d eras of the peer's channel", STALL_ERAS);
+        snprintf(what, sizeof what, "no new packet of the peer's run for over %d eras of its channel", STALL_ERAS);
         stall_alarm(receiver, what);
-        forget_era_keys(receiver);                /* the peer's counter cannot age them while it is silent */
+        forget_era_keys(receiver, UINT64_MAX);    /* the peer's counter cannot age them while none of its packets come */
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* The trial budget                                                         */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * @return a number drawn uniformly from [0, n), 0 < n <= 65,536, from this
+ * receiver's own keystream: ChaCha20 under config.trial_key, which the engine
+ * drew from the operating system at start-up, so there is no system call
+ * here, and one block serves 32 draws.  Rejection keeps the draw exactly
+ * uniform.  The block counter would wrap after 2^37 draws, which no run
+ * comes near.
+ */
+static unsigned trial_draw(receiver_t *receiver, unsigned n)
+{
+    static const uint8_t nonce[CHACHA20_NONCE_BYTES] = {0};
+    const uint32_t       limit = 65536u - 65536u % n;        /* draws from here up would favour small values */
+    for (;;) {
+        if (receiver->trial_used + 2 > sizeof receiver->trial_stream) {
+            chacha20_block(receiver->config.trial_key, receiver->trial_block++, nonce, receiver->trial_stream);
+            receiver->trial_used = 0;
+        }
+        uint32_t x = (uint32_t)receiver->trial_stream[receiver->trial_used] << 8 |
+                     receiver->trial_stream[receiver->trial_used + 1];
+        receiver->trial_used += 2;
+        if (x < limit) {
+            return x % n;
+        }
     }
 }
 
@@ -349,21 +415,25 @@ static void check_silence(receiver_t *receiver)
 /* Receive loop                                                             */
 /* ------------------------------------------------------------------------ */
 
-/** Handles one received datagram. */
-static void process_packet(receiver_t *receiver, const uint8_t *bytes, size_t size)
+/**
+ * Handles one received datagram.
+ *
+ * @return true if it was a new packet of the current run, under whatever key
+ *         (the packet that adopts a run included): the silence clock restarts
+ */
+static bool process_packet(receiver_t *receiver, const uint8_t *bytes, size_t size)
 {
     const channel_t *channel = receiver->channel;
     wire_header_t    header;
 
     receiver->seen++;
-    receiver->idle_polls = 0;
     check_stall_by_count(receiver);                   /* every datagram, whatever becomes of it */
 
     switch (wire_unpack_header(bytes, size, channel->packet_bytes, &header)) {
     case WIRE_OK:                                     break;
-    case WIRE_WRONG_SIZE:   receiver->stats.wrong_size++;   return;
-    case WIRE_BAD_VERSION:  receiver->stats.bad_version++;  return;
-    case WIRE_BAD_RESERVED: receiver->stats.bad_reserved++; return;
+    case WIRE_WRONG_SIZE:   receiver->stats.wrong_size++;   return false;
+    case WIRE_BAD_VERSION:  receiver->stats.bad_version++;  return false;
+    case WIRE_BAD_RESERVED: receiver->stats.bad_reserved++; return false;
     }
     uint64_t block_id = header.counter / channel->m;
     unsigned index    = (unsigned)(header.counter % channel->m);
@@ -374,35 +444,40 @@ static void process_packet(receiver_t *receiver, const uint8_t *bytes, size_t si
     if (!receiver->have_run || memcmp(header.run_id, receiver->keys.run_id, RUN_ID_BYTES) != 0) {
         /* A new run of the peer, a replay of an old one, or junk (PROTOCOL-edge.md 5.3).  This end's
          * own run is never the peer's: both ends derive the same K0 from a run id, so one of its
-         * own packets reflected back would authenticate and be adopted. */
+         * own packets reflected back would authenticate and be adopted.  A packet of an earlier run
+         * of this end cannot get this far: it has the other channel's size, and peer_start refuses
+         * channels of equal sizes for that reason. */
         if (memcmp(header.run_id, receiver->config.own_run_id, RUN_ID_BYTES) == 0) {
             receiver->stats.own_run++;
-            return;
+            return false;
         }
         if (atomic_load(&receiver->have_high) && header.counter <= atomic_load(&receiver->high)) {
             receiver->stats.old_run++;
-            return;
+            return false;
         }
         unsigned kind = key_row ? 0 : 1;
-        if (receiver->seen - receiver->last_trial[kind] < channel->m) {
+        if (receiver->seen < receiver->next_trial[kind]) {
             receiver->stats.untried++;
-            return;
+            return false;
         }
-        receiver->last_trial[kind] = receiver->seen;
+        /* The next trial of this kind waits m + r datagrams, r drawn uniformly from [0, m): still at most
+         * one trial per m datagrams, but at a point an injector cannot foresee, so it cannot keep placing a
+         * made-up run just ahead of the genuine packet that would have had the trial (PROTOCOL-edge.md 5.3). */
+        receiver->next_trial[kind] = receiver->seen + channel->m + trial_draw(receiver, channel->m);
         run_keys_t trial;
         run_keys_derive(receiver->config.psk, receiver->config.static_ss, header.run_id, &trial);
         bool ok = wire_open(trial.K0, bytes, channel->packet_bytes, receiver->symbol);
         if (!ok) {
             secure_zero(&trial, sizeof trial);
             receiver->stats.auth_failed++;
-            return;
+            return false;
         }
         adopt_run(receiver, &trial, block_id, header.counter);
         secure_zero(&trial, sizeof trial);
     } else {
         if (block_id < receiver->window.next_block) {
             receiver->stats.late++;
-            return;
+            return false;
         }
         const uint8_t *key = receiver->keys.K0;
         if (!key_row) {
@@ -418,7 +493,7 @@ static void process_packet(receiver_t *receiver, const uint8_t *bytes, size_t si
             } else {
                 receiver->stats.auth_failed++;
             }
-            return;
+            return false;
         }
         raise_high(receiver, header.counter);
         if (block_id > receiver->window.high_block + REJOIN_BLOCKS) {
@@ -460,9 +535,9 @@ static void process_packet(receiver_t *receiver, const uint8_t *bytes, size_t si
     secure_zero(receiver->symbol, sizeof receiver->symbol);
     switch (placed) {
     case RX_INSERTED:                             break;
-    case RX_LATE:     receiver->stats.late++;     return;
-    case RX_REPEATED: receiver->stats.repeated++; return;
-    case RX_DRAIN_FIRST:                          return;   /* not reached: the loop above */
+    case RX_LATE:     receiver->stats.late++;     return false;
+    case RX_REPEATED: receiver->stats.repeated++; return false;   /* a replay proves nothing (5.6) */
+    case RX_DRAIN_FIRST:                          return false;   /* not reached: the loop above */
     }
     if (under_era_key) {
         /* A new packet under an era key: the stall clock restarts.  Only a new one: a repeat, which
@@ -470,10 +545,30 @@ static void process_packet(receiver_t *receiver, const uint8_t *bytes, size_t si
          * (PROTOCOL-edge.md 5.6). */
         receiver->stall_seen = receiver->seen;
     }
+    receiver->fresh_seen = receiver->seen;           /* a new packet of the run, under whatever key */
     if (!key_row && !under_era_key) {
         rx_window_mark_k0(&receiver->window, block_id, index);   /* this block carries no data (4.2) */
     }
     drain(receiver);
+    return true;
+}
+
+/**
+ * One turn of the receive loop: a datagram of `size` bytes, or a poll timeout
+ * if `size` is negative.  `read_clock` gives the time: now_ns in the loop,
+ * the simulation's clock in the tests.  The time is read after the packet is
+ * handled, which needs none.
+ */
+static void receive_turn(receiver_t *receiver, const uint8_t *bytes, ssize_t size, int64_t (*read_clock)(void))
+{
+    drain_keys(receiver);
+    bool    fresh = size >= 0 && process_packet(receiver, bytes, (size_t)size);
+    int64_t now   = read_clock();
+    if (fresh) {
+        receiver->fresh_ns = now;                     /* a new packet of the peer's run: the silence clock restarts */
+    } else {
+        check_silence(receiver, now);
+    }
 }
 
 int receiver_run(receiver_t *receiver)
@@ -482,12 +577,7 @@ int receiver_run(receiver_t *receiver)
 
     while (!atomic_load(&receiver->stop_requested)) {
         ssize_t size = recv(receiver->socket_fd, bytes, sizeof bytes, 0);
-        drain_keys(receiver);
-        if (size < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                check_silence(receiver);              /* the poll timeout: one tick of the silence clock */
-                continue;
-            }
+        if (size < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
             if (errno == EINTR) {
                 continue;   /* a signal: the loop condition decides */
             }
@@ -497,7 +587,7 @@ int receiver_run(receiver_t *receiver)
             perror("recv");
             return 1;
         }
-        process_packet(receiver, bytes, (size_t)size);
+        receive_turn(receiver, bytes, size, now_ns);  /* size < 0: the poll timed out */
     }
     secure_zero(bytes, sizeof bytes);
     return 0;
@@ -507,12 +597,23 @@ int receiver_run(receiver_t *receiver)
 /* Starting and stopping                                                    */
 /* ------------------------------------------------------------------------ */
 
+int64_t receiver_silence_ns(const channel_t *channel, long peer_packets_per_second)
+{
+    uint64_t pps = peer_packets_per_second > 0 ? (uint64_t)peer_packets_per_second
+                                               : 1000000u / channel->interval_us;   /* the preset rate */
+    uint64_t era_packets = (uint64_t)channel->m * channel->era_blocks;
+    /* At most 3 x 255 x 65,535 x 10^9, about 5 x 10^16: no overflow. */
+    return (int64_t)((uint64_t)STALL_ERAS * era_packets * NANOSECONDS_PER_SECOND / pps);
+}
+
 void receiver_stop(receiver_t *receiver)
 {
     atomic_store(&receiver->stop_requested, true);   /* receiver_run() must have returned (or be about to) */
     close(receiver->socket_fd);
     secure_zero(receiver->config.psk, sizeof receiver->config.psk);
     secure_zero(receiver->config.static_ss, sizeof receiver->config.static_ss);
+    secure_zero(receiver->config.trial_key, sizeof receiver->config.trial_key);
+    secure_zero(receiver->trial_stream, sizeof receiver->trial_stream);
     secure_zero(&receiver->keys, sizeof receiver->keys);
     secure_zero(receiver->era_keys, sizeof receiver->era_keys);
     secure_zero(&receiver->reasm, sizeof receiver->reasm);
@@ -533,23 +634,19 @@ int receiver_start(receiver_t *receiver, const receiver_config_t *config)
     atomic_init(&receiver->high, config->high);
     atomic_init(&receiver->have_high, config->have_high);
     atomic_init(&receiver->adoptions, 0);
-    receiver->last_trial[0] = receiver->last_trial[1] = 0;
-    receiver->seen = (uint64_t)receiver->channel->m;          /* the first packet of either kind may be tried */
-    receiver->alarmed_era = UINT64_MAX;
-    receiver->stall_seen  = receiver->seen;
-
-    /* The silence clock: STALL_ERAS eras of the peer's channel, in poll timeouts. */
-    uint64_t interval_us = config->peer_interval_us != 0 ? config->peer_interval_us : receiver->channel->interval_us;
-    uint64_t era_us      = (uint64_t)receiver->channel->m * receiver->channel->era_blocks * interval_us;
-    receiver->silence_polls = (uint64_t)STALL_ERAS * era_us / RECEIVE_POLL_US;
-    if (receiver->silence_polls < 1) {
-        receiver->silence_polls = 1;
-    }
+    receiver->next_trial[0] = receiver->next_trial[1] = 0;    /* the first packet of either kind may be tried */
+    receiver->trial_used    = sizeof receiver->trial_stream;  /* no keystream drawn yet */
+    receiver->alarmed_era   = UINT64_MAX;
+    receiver->stall_seen    = receiver->seen;
+    receiver->fresh_seen    = receiver->seen;
+    receiver->fresh_ns      = now_ns();                       /* the silence clock starts with the receiver */
+    receiver->silence_ns    = receiver_silence_ns(receiver->channel, config->peer_packets_per_second);
 
     receiver->socket_fd = open_receiving_socket(config->port);
     if (receiver->socket_fd < 0) {
         secure_zero(receiver->config.psk, sizeof receiver->config.psk);
         secure_zero(receiver->config.static_ss, sizeof receiver->config.static_ss);
+        secure_zero(receiver->config.trial_key, sizeof receiver->config.trial_key);
         return -1;
     }
     return 0;

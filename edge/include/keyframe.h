@@ -121,6 +121,12 @@ kf_feed_t kf_reasm_feed(kf_reasm_t *r, const uint8_t *body, size_t length, uint1
 /** Forgets a slot, done or not, so a later copy can complete again. */
 void kf_reasm_drop(kf_reasm_t *r, uint8_t kind, uint64_t num);
 
+/**
+ * Forgets the completed objects of `kind` numbered up to `through`, so later
+ * copies complete them again; slots still being filled are kept.
+ */
+void kf_reasm_forget_done(kf_reasm_t *r, uint8_t kind, uint64_t through);
+
 /** Deletes every slot whose number is below `below`. */
 void kf_reasm_prune(kf_reasm_t *r, uint64_t below);
 

@@ -170,8 +170,9 @@ theorem dk_sound {e0 : Nat} {d : Dk} (h : DkReach (dkInit e0) d) (i j : Nat)
 
 `store` models `drain_keys` in `receiver.c`, which puts each key that the engine derived from a
 `CT` into slot `era mod 4`.  `retireKeys` models `retire_era_keys`, and `eraKey` models
-`era_key`.  The silence alarm and, since the fix of finding 11, the count alarm also wipe every
-key (`forget_era_keys`).  That wipe is not modelled here, since it only removes keys;
+`era_key`.  The silence alarm wipes every key (`forget_era_keys`), and since the fix of finding
+11 the count alarm wipes those of eras up to the mark's, when none of the datagrams it counted was
+a fresh packet of the run.  That wipe is not modelled here, since it only removes keys;
 `Replay.junk_cannot_silence` and `Replay.stale_traffic_wipes_keys` show how often it happens. -/
 
 def keepEras : Nat := 4

@@ -11,7 +11,7 @@
     tlp.py dump < in.tlp
         one line per TLP: kind, address, sizes, the first payload bytes
     tlp.py unseal --secret PHRASE --window BASE < in.tlp > out.tlp
-        opens the sealed records (SEAL-0) in a stream with the storage key softguard derives from
+        opens the sealed records (SEAL-1) in a stream with the storage key softguard derives from
         --secret, using the Python reference (ref_python/guard_ref.py), and writes the memory writes they
         were sealed from; anything else in the stream is reported and left out
 
@@ -76,7 +76,8 @@ def split(stream):
         at += n
 
 
-KINDS = {0x00: "MRd", 0x01: "MRdLk", 0x02: "IO", 0x04: "Cfg0", 0x05: "Cfg1", 0x0A: "Cpl", 0x0B: "CplLk"}
+KINDS = {0x00: "MRd", 0x01: "MRdLk", 0x02: "IO", 0x04: "Cfg0", 0x05: "Cfg1", 0x0A: "Cpl", 0x0B: "CplLk",
+         0x0C: "FetchAdd", 0x0D: "Swap", 0x0E: "CAS", 0x1B: "DMWr"}
 
 
 def describe(tlp):
@@ -88,7 +89,7 @@ def describe(tlp):
         kind = "MWr"
     elif typ == 0x0A and data:
         kind = "CplD"
-    address = int.from_bytes(tlp[8:header], "big") & ~3 if typ in (0, 1, 2) else None
+    address = int.from_bytes(tlp[8:header], "big") & ~3 if typ in (0, 1, 2, 0x0C, 0x0D, 0x0E, 0x1B) else None
     payload = tlp[header:] if data else b""
     return kind, address, header, payload
 

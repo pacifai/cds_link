@@ -2080,10 +2080,11 @@ class TestPeerLossAndAlarms(SeededTest):
                 self.assertEqual(enclave._rx_keys, {}, "wiped by a datagram, with no tick()")
             self.assertEqual(enclave._sess.last_arrival, last_new, "junk restarted nothing")
 
-    def test_stall_alarm_wipes_the_era_keys(self):
-        """The stall alarm (no new packet under an era key for stall_eras eras) wipes the era keys,
-        as the C's alarm by count does, even while new packets of the run keep arriving under K0 and
-        so keep the silence clock running: here only the key rows get through."""
+    def test_stall_alarm_keeps_the_era_keys_while_new_packets_come(self):
+        """The stall alarm (no new packet under an era key for stall_eras eras) wipes no era key while
+        new packets of the run keep arriving, even under K0: the peer's counter ages the keys, as the
+        C's alarm by count does.  Here only the key rows get through: the alarm is raised, and the
+        keys are still held when it is."""
         with VirtualClock() as clock:
             enclave, external, alarms, stall_s = self._stall_link()
             pump(enclave, external, 400, fwd_per_tick=1, bwd_per_tick=1, clock=clock)
@@ -2097,8 +2098,83 @@ class TestPeerLossAndAlarms(SeededTest):
                  fwd_hook=key_rows_only, clock=clock)
             stalls = [a for a in at_alarm if a[0] == "stall"]
             self.assertEqual(len(stalls), 1)
-            self.assertEqual(stalls[0][1], {}, "wiped by the time the alarm is raised")
-            self.assertLessEqual(stalls[0][2], 2 * m * 0.002, "while new packets of the run were still arriving")
+            self.assertLessEqual(stalls[0][2], 2 * m * 0.002, "raised while new packets of the run were arriving")
+            self.assertTrue(stalls[0][1], "and the keys were kept")
+
+    def test_stall_alarm_with_nothing_new_wipes_the_keys_up_to_the_newest_era(self):
+        """When none of the packets since the stall clock last restarted was new, the alarm wipes the
+        keys of the eras up to the newest one the run has shown (the high-water mark's), with the CT
+        objects they came from, and keeps a key that came in ahead of its era.  The silence rule,
+        which would wipe them all at the same moment here, is switched off, so this is the stall
+        alarm alone."""
+        with VirtualClock() as clock:
+            enclave, external, alarms, stall_s = self._stall_link()
+            pump(enclave, external, 400, fwd_per_tick=1, bwd_per_tick=1, clock=clock)
+            m, rows, interval = external.scfg.m, external.key_rows, external.scfg.interval
+            epk = era_packets(external.scfg)
+
+            def forward_one():
+                p = external._next_packet(); clock.advance(interval); enclave.process(p)
+            for _ in range(10 * epk):                     # until the next era's key has come in ahead of it
+                if enclave._high // epk + 1 in enclave._rx_keys:
+                    break
+                forward_one()
+            era = enclave._high // epk
+            self.assertIn(era + 1, enclave._rx_keys)
+            self.assertIn(era, enclave._rx_keys)
+            while external._counter % m < rows:            # then a data row under this era's key, the last new packet
+                forward_one()
+            forward_one()
+            self.assertEqual(enclave._sess.last_arrival, enclave._key_time, "the last new packet opened under an era key")
+            self.assertEqual(enclave._high // epk, era)
+            with mock.patch.object(enclave, "_check_silence", lambda now: None):
+                clock.advance(stall_s * 1.01)
+                enclave.tick()
+            self.assertEqual(alarms.count("stall"), 1)
+            self.assertEqual(sorted(enclave._rx_keys), [era + 1], "the keys up to the newest era wiped, the one ahead kept")
+            self.assertFalse([k for k in enclave._reasm if k[0] == L.K_CT and k[1] <= era], "with their CT objects")
+
+    def test_stall_alarm_at_bring_up_under_a_flood_loses_no_data(self):
+        """The C's first-era loss (PROTOCOL-edge.md 5.6): a stall alarm that lands while the link keys
+        up, after the key of the first keyed era came in and before data opened under it, must not
+        wipe that key.  The backward channel is down for the first 0.3 s, so the forward channel
+        keys up late and its first era key is held, unused, when the alarm comes 3 eras after the
+        run was adopted; 20 packets of made-up runs come ahead of every packet, as in the C's
+        regression.  New packets of the run (key rows and data under K0) kept arriving, so the
+        alarm wipes nothing, and the data fed at the start arrives whole.  (Wiping on every alarm,
+        as before, loses a block of it for outages from 0.22 to 0.5 s.)"""
+        with VirtualClock() as clock:
+            enclave, external, alarms, stall_s = self._stall_link()
+            got = bytearray()
+            enclave.on_data = got.extend
+            msg = self.rand_bytes(20000)
+            external.feed(msg)
+            fwd, epk = external.scfg, era_packets(external.scfg)
+            at_alarm = []
+            enclave.on_alarm = lambda kind, detail: at_alarm.append(
+                (kind, sorted(enclave._rx_keys), enclave._high // epk, enclave.rx["max_used_gen"]))
+            t0, flooded = clock.now, 0
+            while clock.now - t0 < 4.0 and len(got) < len(msg):
+                p = external._next_packet()
+                high = enclave._high if enclave._high is not None else 0
+                for _ in range(20):
+                    enclave.process(L.HDR.pack(L.VERSION, self.rand_bytes(16), high + 1000)
+                                    + self.rand_bytes(fwd.packet_size - L.HDR.size))
+                    flooded += 1
+                clock.advance(fwd.interval)
+                enclave.process(p)
+                b = enclave._next_packet()
+                if clock.now - t0 >= 0.3:
+                    external.process(b)
+            stalls = [a for a in at_alarm if a[0] == "stall"]
+            self.assertTrue(stalls, "a stall alarm came while the link keyed up")
+            kind, keys, era, used = stalls[0]
+            self.assertIn(era, keys, "with the key of the era the run was in already held")
+            self.assertLess(used, era, "and no packet yet opened under it")
+            self.assertGreater(enclave.rx["untried"], flooded // 2, "the flood was dropped untried")
+            self.assertEqual(enclave.rx["runs"], 1)
+            self.assertEqual(enclave.rx["lost_blocks"], 0)
+            self.assertEqual(bytes(got), msg, "the first keyed era's data arrived whole")
 
     def test_wiped_era_keys_come_back_from_the_carousel(self):
         """After a wipe the carousel's repeats of the current era's CT derive its key again within one
@@ -2424,6 +2500,21 @@ class TestKeyFiles(SeededTest):
                 with open(self.key_file("enclave"), "w") as f:
                     f.write(good)
 
+    def test_a_file_others_can_read_or_write_is_refused(self):
+        """As the C does (core/src/session.c), load_keys refuses a key file or a share file with any
+        permission bit for group or others, naming the file and its mode, whatever the keys in it;
+        the same file at 0600, as generate_keys writes them, loads."""
+        for path in (self.key_file("enclave"), self.share):
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode) & 0o077, 0, "generate_keys writes them private")
+            for bit in (self.rng.choice([0o040, 0o020, 0o010]), self.rng.choice([0o004, 0o002, 0o001])):
+                with self.subTest(path=os.path.basename(path), mode=oct(0o600 | bit)):
+                    os.chmod(path, 0o600 | bit)
+                    with self.assertRaisesRegex(ValueError, re.escape(path) + r": other users can read or write it "
+                                                rf"\(mode {0o600 | bit:04o}\).*chmod 600"):
+                        L.load_keys("enclave", self.key_file("enclave"), self.share, "pq")
+                    os.chmod(path, 0o600)
+            L.load_keys("enclave", self.key_file("enclave"), self.share, "pq")
+
 
 class TestNetworkTestsFraming(SeededTest):
     """The record framing network_tests.py uses to tell which data was lost: everything that
@@ -2717,8 +2808,8 @@ class TestLinkBudget(SeededTest):
         its goodput and wire rate are the ones the reference's configuration gives."""
         B = self.B
         for ch, preset in ((B.FORWARD, L.forward_config), (B.BACKWARD, L.backward_config)):
-            for pps in (50, 90, 100, 125, 150, 189, 200, 207, 219, 220, 250, 399, 400, 449, 450, 500, 1000, 2000,
-                        3333, 4000, 8000, 16000, 50000):
+            for pps in (50, 90, 100, 120, 125, 130, 150, 189, 200, 207, 219, 220, 250, 399, 400, 449, 450, 488, 500,
+                        1000, 2000, 3333, 4000, 8000, 16000, 50000):
                 cfg = preset(interval=1.0 / pps)
                 self.assertEqual(B.era_blocks(ch, pps), cfg.era_blocks, f"{ch.name} at {pps}")
                 good = (cfg.k - cfg.key_rows("pq")) * cfg.app_per_symbol / (cfg.m * cfg.interval)
@@ -2726,12 +2817,14 @@ class TestLinkBudget(SeededTest):
                 self.assertAlmostEqual(B.wire(ch, pps), cfg.packet_size / cfg.interval, delta=1e-6 * pps)
 
     def test_the_figures_of_the_documents(self):
-        """The two figures of each setting the documents name (PROTOCOL-edge.md 5.5 and "An
-        enclave's budget"): the presets, the backward floors, the forward floor."""
+        """The two figures of each setting the documents name (PROTOCOL-edge.md 5.5, "Where the link
+        runs" and "An enclave's budget"): the presets, the backward floors, the backward channel
+        between two data centers, the forward floor."""
         B = self.B
         self.assertEqual((B.wire(B.BACKWARD, 500), B.goodput(B.BACKWARD, 500)), (128000, 51250))       # 1.02, 0.41 Mbit/s
+        self.assertEqual((B.wire(B.BACKWARD, 488), B.goodput(B.BACKWARD, 488)), (124928, 50020))       # 1.00, 0.40 Mbit/s
         self.assertEqual((B.wire(B.BACKWARD, 250), B.goodput(B.BACKWARD, 250)), (64000, 25625))
-        self.assertEqual((B.wire(B.BACKWARD, 125), B.goodput(B.BACKWARD, 125)), (32000, 12812.5))      # 0.10 Mbit/s
+        self.assertEqual((B.wire(B.BACKWARD, 130), B.goodput(B.BACKWARD, 130)), (33280, 13325))        # 0.27, 0.11 Mbit/s
         self.assertEqual((B.wire(B.FORWARD, 220), B.goodput(B.FORWARD, 220)), (225280, 145950))        # 1.80, 1.17 Mbit/s
         self.assertEqual(B.wire(B.FORWARD, 2000), 2048000)                                             # 16.4 Mbit/s
         self.assertAlmostEqual(B.goodput(B.FORWARD, 2000) * 8 / 1e6, 10.6, places=1)
@@ -2740,29 +2833,32 @@ class TestLinkBudget(SeededTest):
         self.assertAlmostEqual(days(B.goodput(B.BACKWARD, 500)), 225.8, places=1)      # seven and a half
         self.assertAlmostEqual(days(B.wire(B.FORWARD, 220)), 51.4, places=1)
         self.assertAlmostEqual(days(B.goodput(B.FORWARD, 220)), 79.3, places=1)        # about 80 days
+        self.assertAlmostEqual(days(B.wire(B.BACKWARD, 130)), 347.8, places=1)         # 348 days
+        self.assertAlmostEqual(days(B.goodput(B.BACKWARD, 130)) / 365, 2.38, places=2)  # 2.4 years
 
     def test_the_floors_are_those_of_the_specification(self):
         """PROTOCOL-edge.md 3.1: the forward floor is 207 beside a backward channel at 450 or more,
         the backward floor 219 beside a forward channel at 400 or more and 120 beside one at its
-        own floor of 220; rates the specification records as run are not below a floor, and the
-        ones it records as stalling are."""
+        own floor of 220, where 130 leaves a margin; rates the specification records as run are not
+        below a floor, and the ones it records as stalling are."""
         B = self.B
         self.assertEqual([B.lowest_rate(B.FORWARD, B.BACKWARD, b) for b in (450, 500, 1000)], [207, 207, 207])
         self.assertEqual([B.lowest_rate(B.BACKWARD, B.FORWARD, f) for f in (400, 2000, 16000)], [219, 219, 219])
         self.assertEqual(B.lowest_rate(B.BACKWARD, B.FORWARD, 220), 120)
-        for f, b in ((2000, 500), (220, 500), (207, 500), (2000, 250), (2000, 219), (220, 125), (189, 400),
-                     (150, 250), (90, 125)):
+        for f, b in ((2000, 500), (220, 500), (207, 500), (2000, 250), (2000, 219), (220, 130), (220, 125),
+                     (220, 120), (189, 400), (150, 250), (90, 130)):
             self.assertNotEqual(B.check_rates(f, b).verdict, "fails", f"{f} forward, {b} backward")
         for f, b, slow, lowest in ((200, 500, B.FORWARD, 207), (206, 500, B.FORWARD, 207), (189, 500, B.FORWARD, 207),
                                    (2000, 150, B.BACKWARD, 219), (2000, 218, B.BACKWARD, 219)):
             r = B.check_rates(f, b)
             self.assertEqual((r.verdict, r.slow, r.lowest), ("fails", slow, lowest), f"{f} forward, {b} backward")
             self.assertGreater(r.ratio, 2.0)
-        self.assertFalse(B.check_rates(220, 500).at_floor)            # 220 and 250 leave a margin
+        self.assertFalse(B.check_rates(220, 500).at_floor)            # 220, 250 and 130 leave a margin
         self.assertFalse(B.check_rates(2000, 250).at_floor)
+        self.assertFalse(B.check_rates(220, 130).at_floor)
         self.assertTrue(B.check_rates(207, 500).at_floor)             # the floors themselves leave none
         self.assertTrue(B.check_rates(2000, 219).at_floor)
-        self.assertTrue(B.check_rates(220, 125).at_floor)
+        self.assertTrue(B.check_rates(220, 120).at_floor)
 
     def test_the_timing_check_agrees_with_the_proofs(self):
         """PROTOCOL-edge.md 4.1 as formal/CdsLink/Params.lean states it (keepDkAt): it holds at
@@ -2780,7 +2876,7 @@ class TestLinkBudget(SeededTest):
             self.assertNotEqual(r.verdict, "holds")
         self.assertAlmostEqual(B.check_rates(2000, 500).spare, 0.429, places=3)
         self.assertEqual(B.check_rates(220, 500).verdict, "measured")      # the forward floor: run, not proved
-        self.assertEqual(B.check_rates(220, 125).verdict, "measured")
+        self.assertEqual(B.check_rates(220, 130).verdict, "measured")
 
     def test_the_timing_check_takes_the_round_trip(self):
         """PROTOCOL-edge.md 4.1 across a path: the round trip comes out of the time to spare, exactly
@@ -2845,10 +2941,13 @@ class TestLinkBudget(SeededTest):
         self.assertEqual(status, 1)                              # 89.6 kB/s against 31.7
         self.assertIn("31.7 kB/s", out)
         self.assertIn("OVER THE BUDGET", out)
-        status, out = self.run_tool("--hold-days", "365", "enclave:125:220:trusted", "enclave:125:220:trusted")
-        self.assertEqual(status, 0)                              # 25.6 kB/s against 31.7
+        status, out = self.run_tool("--hold-days", "365", "enclave:130:220:trusted", "enclave:130:220:trusted")
+        self.assertEqual(status, 0)                              # 26.7 kB/s against 31.7: room for two
         self.assertIn("within the budget", out)
-        status, out = self.run_tool("--weights-gb", "100", "--hold-days", "365", "enclave:125:220:trusted")
+        status, out = self.run_tool("--hold-days", "365", "enclave:130:220")
+        self.assertEqual(status, 1)                              # 33.3 kB/s on the wire: no room for one
+        self.assertIn("OVER THE BUDGET", out)
+        status, out = self.run_tool("--weights-gb", "100", "--hold-days", "365", "enclave:130:220:trusted")
         self.assertEqual(status, 1)                              # a tenth of the weights: a tenth of the budget
         status, out = self.run_tool("enclave:150:2000")
         self.assertEqual(status, 1)

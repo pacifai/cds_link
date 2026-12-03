@@ -19,6 +19,7 @@
 #include <stdint.h>
 
 #include "block.h"
+#include "chacha20.h"
 #include "constants.h"
 #include "era.h"
 #include "keyframe.h"
@@ -35,8 +36,14 @@ typedef struct {
     uint8_t          own_run_id[RUN_ID_BYTES]; /* this end's own run: its packets reflected back are dropped */
     bool             have_high;      /* whether `high` holds a persisted high-water mark         */
     uint64_t         high;           /* the highest peer counter spent before this start         */
-    uint32_t         peer_interval_us; /* the peer's packet interval, for timing a silent peer in
-                                          eras; 0: the channel's preset (constants.h section 4) */
+    long             peer_packets_per_second; /* the peer's packet rate, which times the silence
+                                          alarm in eras of its channel; 0: the channel's preset
+                                          (constants.h section 4)                                 */
+    uint8_t          trial_key[32];  /* fresh random bytes from the engine: key the spacing of the
+                                          trials of unknown runs (PROTOCOL-edge.md 5.3)           */
+    const _Atomic uint64_t *own_counter; /* this end's transmit counter (sender_t.tx_counter), read
+                                          when a key object completes, to stamp when it arrived;
+                                          NULL: not stamped                                       */
     ring_t          *objects_out;    /* key objects to the engine (key_object_t)                 */
     ring_t          *keys_in;        /* era keys from the engine (era_key_t)                     */
 } receiver_config_t;
@@ -57,7 +64,9 @@ typedef struct {
     uint64_t bootstrap_packets;  /* data packets opened under K0                                */
     uint64_t era_packets;        /* data packets opened under an era key                        */
     uint64_t eras_keyed;         /* era keys received from the engine                           */
-    uint64_t key_objects;        /* key objects completed and handed to the engine              */
+    uint64_t key_objects;        /* key objects completed                                       */
+    uint64_t key_objects_dropped; /* of those, refused by the engine's full mailbox: forgotten, so the
+                                    carousel's next copy completes them again                   */
     uint64_t old_run;            /* packets of another run at or below the high-water mark      */
     uint64_t untried;            /* packets of another run over the trial budget                */
     uint64_t own_run;            /* packets carrying this end's own run id: reflected, dropped  */
@@ -69,9 +78,10 @@ typedef struct {
     uint64_t auth_failed;        /* did not authenticate                                        */
     uint64_t stall_alarms;       /* stall alarms raised: more than STALL_ERAS eras without an era key
                                     (by era number of the peer's data, by packets received, or by silence) */
-    uint64_t silence_alarms;     /* of those, raised because nothing at all arrived for STALL_ERAS eras */
+    uint64_t silence_alarms;     /* of those, raised because no new packet of the peer's run arrived for
+                                    STALL_ERAS eras of its channel, whatever else did              */
     uint64_t k0_data_dropped;    /* application symbols in a block with a K0 row, or in a key row: never delivered */
-    uint64_t era_keys_retired;   /* era keys wiped as older than KEEP_ERAS eras                 */
+    uint64_t era_keys_retired;   /* era keys wiped: older than KEEP_ERAS eras, or by a stall alarm */
 } receiver_stats_t;
 
 /* An era key the engine delivered. */
@@ -91,16 +101,26 @@ typedef struct {
     _Atomic uint64_t  high;            /* the highest peer counter spent (PROTOCOL-edge.md 4.2)    */
     _Atomic bool      have_high;
     _Atomic uint64_t  adoptions;       /* bumps on each adoption, for the peer to persist `high` */
-    uint64_t          seen;            /* packets of any kind received, for the trial budgets    */
-    uint64_t          last_trial[2];   /* `seen` at the last key-row and data-row trials         */
+    uint64_t          seen;            /* datagrams of any kind received: the trial budgets and the
+                                          stall clock in packets                                  */
+    uint64_t          next_trial[2];   /* `seen` from which the next key-row and data-row trial of an
+                                          unknown run may be made                                 */
+    uint8_t           trial_stream[CHACHA20_BLOCK_BYTES]; /* keystream under config.trial_key: the
+                                          random part of each trial's spacing                     */
+    unsigned          trial_used;      /* bytes of trial_stream used                              */
+    uint32_t          trial_block;     /* the next keystream block                                */
     era_key_slot_t    era_keys[KEEP_ERAS];
     uint64_t          last_keyed_era;  /* the newest era a packet of the current run opened under an era key */
     bool              have_keyed_era;
     uint64_t          alarmed_era;     /* the era the stall alarm last fired in (UINT64_MAX: none) */
     uint64_t          stall_seen;      /* `seen` when a new packet last opened under an era key, a run was adopted,
                                           or the alarm fired: the stall clock, in packets          */
-    uint64_t          idle_polls;      /* recv() timeouts since the last datagram: the silence clock */
-    uint64_t          silence_polls;   /* timeouts that make STALL_ERAS eras of the peer's channel */
+    uint64_t          fresh_seen;      /* `seen` at the last new packet of the peer's current run (as for
+                                          fresh_ns): whether the alarm by count wipes era keys     */
+    int64_t           fresh_ns;        /* the silence clock: when a packet of the peer's current run last
+                                          authenticated and was new, the receiver started, or the
+                                          silence alarm last fired (now_ns)                       */
+    int64_t           silence_ns;      /* STALL_ERAS eras of the peer's channel at its rate        */
     rx_window_t       window;
     kf_reasm_t        reasm;
     uint8_t           symbol[PAYLOAD_BYTES_MAX];
@@ -133,5 +153,12 @@ int receiver_run(receiver_t *receiver);
  * returned.  Statistics are final afterward.
  */
 void receiver_stop(receiver_t *receiver);
+
+/**
+ * @return how long the silence alarm waits: STALL_ERAS eras of `channel` at
+ *         `peer_packets_per_second` (0: the channel's preset rate), in
+ *         nanoseconds
+ */
+int64_t receiver_silence_ns(const channel_t *channel, long peer_packets_per_second);
 
 #endif /* RECEIVER_H */

@@ -53,7 +53,14 @@ int persist_write_u64(const char *path, uint64_t value)
     if (snprintf(tmp, sizeof tmp, "%s.tmp.%ld", path, (long)getpid()) >= (int)sizeof tmp) {
         return ENAMETOOLONG;
     }
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    /* A new file, never one already there: not a symbolic link someone planted, which would turn this write
+     * into one wherever it points, nor a file of another writer.  One left by a run that died between
+     * creating and renaming it (or by an earlier process of the same pid) is removed once, then the
+     * creation tried again. */
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0 && errno == EEXIST && unlink(tmp) == 0) {
+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    }
     if (fd < 0) {
         return errno;
     }

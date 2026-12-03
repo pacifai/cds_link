@@ -8,7 +8,7 @@
  * _Static_assert, so an invalid edit fails to compile.
  *
  * The wire format is that of PROTOCOL-edge.md (wire version 9), shared byte for
- * byte with the Python reference in ../ref (secure_link.py, "Wire format").
+ * byte with the Python reference in ../ref_python (secure_link.py, "Wire format").
  *
  * How each constant is declared:
  *   enum           an integer needed at compile time (array sizes, assertions).
@@ -197,8 +197,8 @@ typedef struct {
     uint8_t  key_rows_pq;        /* the same, quantum-safe                                  */
     uint16_t era_blocks;         /* blocks per era: keys change this often                  */
     uint16_t interval_us;        /* the packet interval the eras are sized for (the Python's
-                                    `interval`): the receiver's clock for a silent peer, unless
-                                    --peer-pps says otherwise                               */
+                                    `interval`): it times the silence alarm in eras of the
+                                    peer's channel, unless --peer-pps gives the peer's rate */
 } channel_t;
 
 static const channel_t CHANNEL_FORWARD = {
@@ -226,6 +226,10 @@ _Static_assert(LOSS_TIMEOUT_BLOCKS >= 1 && LOSS_TIMEOUT_BLOCKS <= REORDER_WINDOW
                "LOSS_TIMEOUT_BLOCKS must lie between 1 and REORDER_WINDOW");
 _Static_assert(STREAM_BYTES >= 2 && (STREAM_BYTES & (STREAM_BYTES - 1)) == 0,
                "STREAM_BYTES must be a power of two");
+/* K0 is the same in both directions, so the size is what keeps an end's own earlier run, sent back to it,
+ * from being taken for the peer's (PROTOCOL-edge.md 4.2 step 2); peer_start() checks the channels in use. */
+_Static_assert(FWD_PACKET_BYTES != BWD_PACKET_BYTES,
+               "the two channels' packets must differ in size, unless a direction label is added to K0 or the AD");
 
 /* ------------------------------------------------------------------------ */
 /* 5. Timing.  The packet rate itself is chosen at run time (main.c).       */
@@ -318,9 +322,10 @@ enum {
 
     /*
      * RECEIVE_POLL_US   How long one recv() waits before the receive loop
-     *   checks for a stop request and takes era keys from the engine.  It is
-     *   also the receiver's only clock: a peer that has gone silent is noticed
-     *   by counting these timeouts (the silence alarm, PROTOCOL-edge.md 5.6).
+     *   checks for a stop request and takes era keys from the engine.  The
+     *   loop also looks at the clock then, and after every datagram, for the
+     *   silence alarm (PROTOCOL-edge.md 5.6), so with nothing arriving the
+     *   alarm fires at most this late.
      *   Range:   1000 upwards, and well below one era of either channel.
      *   Only latency to a stop request and to a key that arrived while the
      *   link was quiet, and the resolution of the silence alarm, depend on it.
@@ -404,7 +409,7 @@ _Static_assert((EK_PQ_BYTES + 193) / 194 == 12 && (CT_OBJ_PQ_BYTES + 193) / 194 
                "the backward quantum-safe carousel is 12 + 12 + 12 fragments");
 _Static_assert((int)FRAG_BODY_BYTES_MAX == APP_PER_SYMBOL_MAX, "a key-frame body fills a symbol exactly like data");
 _Static_assert((long)RECEIVE_POLL_US * 10 <= (long)BWD_M * 40 * 2000 && (long)RECEIVE_POLL_US * 10 <= (long)FWD_M * 90 * 500,
-               "the receive poll must be a small fraction of an era, so the silence alarm is timed in eras");
+               "the receive poll must be a small fraction of an era, so the silence alarm keeps to its eras");
 _Static_assert((int)RUN_ID_BYTES == (int)KDF_RUN_ID_BYTES, "the run id of the wire header is the one the root is derived with");
 _Static_assert(KEEP_DK == 3, "the schedule constants of PROTOCOL-edge.md 4.1");
 

@@ -23,7 +23,8 @@
  *   - never takes a lock, never waits for another thread (the era snapshot
  *     is read once per era from a lock-free box) and never runs any key
  *     agreement or key derivation
- *   - (Linux only) runs only on its own CPU core, separate from the main thread.
+ *   - (Linux only) runs only on its own CPU core, separate from the engine
+ *     and receive threads.
  * The first two items above are requested, and a prominent warning is printed
  * if either cannot be had: the program still runs (so it can be tried without
  * root), but a sender that can be delayed by other work shows those delays on
@@ -168,45 +169,109 @@ static long next_interval_ns(const sender_t *sender, long *carried)
 /* Sender thread                                                            */
 /* ------------------------------------------------------------------------ */
 
+/** Holds a snapshot the box gave: its carousel starts again from the top. */
+static void take_snapshot(sender_t *sender, const era_snapshot_t *fresh)
+{
+    sender->snap          = *fresh;
+    sender->have_snap     = true;
+    sender->carousel_pos  = 0;
+    sender->carousel_sent = 0;
+}
+
 /**
- * Enters a new era of the sending channel: takes the engine's snapshot for it
- * if one is published.  If not, the era is sealed under the key a snapshot of
- * the era before already prepared for it (its next_key), or K0 if there is
- * none, and the old carousel keeps repeating (PROTOCOL-edge.md 6.3); the box is
- * read again at every block of the era until the snapshot arrives.
- * Constant work: one copy, no waiting.
+ * Leaves the fragments of CT(era) out of the carousel held: the era is
+ * sealed under K0, and a receiver that turned CT(era) into the era's key
+ * would try that key on the era's packets and fail on every one.  The EK is
+ * never left out, so the carousel never empties.
+ */
+static void leave_out_ct(sender_t *sender, uint64_t era)
+{
+    era_snapshot_t *snap = &sender->snap;
+    unsigned        kept = 0;
+    for (unsigned i = 0; i < snap->frag_count; i++) {
+        const uint8_t *frag = snap->frags[i];
+        if (snap->frag_len[i] >= KF_HEADER_BYTES && frag[0] == K_CT && load_u64_be(frag + 1) == era) {
+            continue;
+        }
+        if (kept != i) {
+            memcpy(snap->frags[kept], frag, snap->frag_len[i]);
+            snap->frag_len[kept] = snap->frag_len[i];
+        }
+        kept++;
+    }
+    if (kept != snap->frag_count) {
+        snap->frag_count     = kept;
+        sender->carousel_pos = 0;
+    }
+}
+
+/**
+ * Called at the first block of every era, and again at every block of an
+ * era whose snapshot was late, until it comes.  Constant work: at most two
+ * copies of a snapshot, no waiting.
+ *
+ * The data key changes only here, at the first block of an era, and it
+ * follows what the receiver can hold.  K_era's CT is the last item of the
+ * carousel of the snapshot of the era before.  If that snapshot is the one
+ * held and its carousel has gone out in full since it was taken, CT(era) is
+ * on the wire and the receiver may hold K_era, so the era must be sealed
+ * under it: a receiver that holds an era's key opens the era's data rows
+ * under that key alone (4.2), and decoys under K0 would fail there and
+ * their blocks be counted lost.  Otherwise the receiver cannot hold K_era:
+ * the era is sealed under K0, so it carries decoys, not data, and CT(era)
+ * is left out of the carousel.  At the engine's pace the first case always
+ * holds, as every era has room for two carousel passes (PROTOCOL-edge.md
+ * 3.1); the second happens only after the engine was held up (6.3).
+ *
+ * A snapshot that comes late, during its era, is taken for its carousel,
+ * which puts the next era's CT on the wire, and for its next_key, but not
+ * for its data key: the era goes on under the key it began with, as the
+ * receiver cannot have the late snapshot's CT(era) yet.
  */
 static void begin_era(sender_t *sender, uint64_t era)
 {
+    const uint8_t *K0 = sender->config.keys.K0;
     era_snapshot_t fresh;
     bool           ok;
     bool           new_era = !sender->have_snap || era != sender->era;
     snapshot_box_read(sender->config.box, &fresh, ok);
-    if (ok && fresh.era == era && fresh.frag_count > 0) {
-        sender->snap         = fresh;
-        sender->have_snap    = true;
-        sender->snap_late    = false;
-        sender->carousel_pos = 0;
-        memcpy(sender->data_key, fresh.data_key, 32);
-    } else if (new_era) {
-        /* A newer snapshot of the era before is better than the one held: its next_key is this era's key. */
-        if (ok && fresh.era + 1 == era && fresh.frag_count > 0) {
-            sender->snap         = fresh;
-            sender->have_snap    = true;
-            sender->carousel_pos = 0;
-        }
-        bool prepared = sender->have_snap && sender->snap.era + 1 == era;
-        memcpy(sender->data_key, prepared ? sender->snap.next_key : sender->config.keys.K0, 32);
-        secure_zero(sender->snap.data_key, sizeof sender->snap.data_key);   /* K_{g-1}: no longer needed */
-        sender->snap_late = true;
-        sender->stats.snapshot_late++;
-    }
-    secure_zero(&fresh, sizeof fresh);
+    ok = ok && fresh.frag_count > 0;
     if (new_era) {
+        bool ct_out = sender->have_snap && sender->snap.era + 1 == era &&
+                      sender->carousel_sent >= sender->snap.frag_count;
+        if (ok && fresh.era == era) {
+            take_snapshot(sender, &fresh);
+            memcpy(sender->data_key, ct_out ? sender->snap.data_key : K0, 32);
+            sender->snap_late = false;
+        } else {
+            /* Late: the era is sealed under the key the snapshot of the era before prepared for it (its
+             * next_key), if that is the one held, and the old carousel keeps repeating.  A snapshot of the
+             * era before that is not the one held (the engine prepares each era once, so it is newer) is
+             * better, but has never been sent, so not its CT(era). */
+            if (ok && fresh.era + 1 == era && !(sender->have_snap && sender->snap.era == fresh.era)) {
+                take_snapshot(sender, &fresh);
+                ct_out = false;
+            }
+            bool prepared = sender->have_snap && sender->snap.era + 1 == era;
+            memcpy(sender->data_key, prepared && ct_out ? sender->snap.next_key : K0, 32);
+            sender->snap_late = true;
+            sender->stats.snapshot_late++;
+        }
         sender->era = era;
         sender->stats.eras++;
         atomic_store(&sender->tx_era, era);
+    } else if (ok && fresh.era == era) {
+        take_snapshot(sender, &fresh);            /* this era's snapshot, late: its carousel and next_key */
+        sender->snap_late = false;
+    } else {
+        secure_zero(&fresh, sizeof fresh);
+        return;                                   /* still late: nothing changes */
     }
+    if (ct_equal(sender->data_key, K0, 32)) {
+        leave_out_ct(sender, era);
+    }
+    secure_zero(sender->snap.data_key, sizeof sender->snap.data_key);   /* the key in use is sender->data_key */
+    secure_zero(&fresh, sizeof fresh);
 }
 
 /**
@@ -231,6 +296,9 @@ static void build_block(sender_t *sender, uint64_t block_id)
             unsigned i = sender->carousel_pos;
             tx_block_set_source(&sender->block, channel, row, T_KEY, sender->snap.frags[i], sender->snap.frag_len[i]);
             sender->carousel_pos = (i + 1) % sender->snap.frag_count;
+            if (sender->carousel_sent < sender->snap.frag_count) {
+                sender->carousel_sent++;                /* counts up to one full pass (begin_era) */
+            }
         } else if (row < sender->config.key_rows) {
             tx_block_set_source(&sender->block, channel, row, T_KEY, NULL, 0);   /* no snapshot yet: an empty key frame */
         } else {
@@ -451,6 +519,7 @@ int sender_start(sender_t *sender, const sender_config_t *config)
     sender->channel = config->channel;
     sender->block.block_id = UINT64_MAX;                  /* no block built yet: the first counter forces a build */
     atomic_init(&sender->tx_counter, config->first_counter);
+    atomic_init(&sender->tx_era, config->first_counter / ((uint64_t)sender->channel->m * sender->channel->era_blocks));
     atomic_init(&sender->counter_limit, config->counter_limit);
     stream_init(&sender->stream);
     if (!rs_init(&sender->rs, sender->channel->k, sender->channel->m)) {
@@ -465,7 +534,8 @@ int sender_start(sender_t *sender, const sender_config_t *config)
         return -1;
     }
 
-    /* Keep this thread off the sender's core, if possible. */
+    /* Keep this thread off the sender's core, if possible, and with it the threads it starts later (the
+     * receive thread): they inherit its placement, with or without real-time priority. */
     int main_moved_error = (config->cpu >= 0) ? keep_off_cpu(config->cpu) : 0;
 
     /* Start the sender thread, with a small stack (see SENDER_STACK_BYTES). */
@@ -510,7 +580,8 @@ int sender_start(sender_t *sender, const sender_config_t *config)
     }
     fprintf(stderr, "\n");
     if (config->cpu >= 0 && main_moved_error != 0) {
-        fprintf(stderr, "  WARNING: could not keep the main thread off CPU %d: %s\n", config->cpu, strerror(main_moved_error));
+        fprintf(stderr, "  WARNING: could not keep the engine and receive threads off CPU %d: %s\n", config->cpu,
+                strerror(main_moved_error));
     }
     if (rt->realtime) {
         fprintf(stderr, "  real-time priority\n");

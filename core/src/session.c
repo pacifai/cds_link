@@ -4,8 +4,11 @@
  * made explicit; the derivations themselves are in the primitives' kdf.
  */
 
+#define _POSIX_C_SOURCE 200809L   /* fileno(), fstat() */
+
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "bytes.h"
 #include "kdf.h"
@@ -51,12 +54,14 @@ static bool session_identity_v10(const uint8_t *passphrase, size_t length, role_
 
     secure_zero(id, sizeof *id);
     kdf10_demo_psk(passphrase, length, id->psk);
-    kdf10_demo_x25519_identity(passphrase, length, (const uint8_t *)own, strlen(own), id->ex.own_sk, own_pk);
-    kdf10_demo_x25519_identity(passphrase, length, (const uint8_t *)peer, strlen(peer), peer_sk, id->ex.peer_pk);
+    /* The identity derivations refuse a label over KDF_ROLE_BYTES_MAX; the role names are far shorter. */
+    bool ok = kdf10_demo_x25519_identity(passphrase, length, (const uint8_t *)own, strlen(own), id->ex.own_sk, own_pk)
+           && kdf10_demo_x25519_identity(passphrase, length, (const uint8_t *)peer, strlen(peer), peer_sk,
+                                         id->ex.peer_pk);
     x25519(id->static_ss, id->ex.own_sk, id->ex.peer_pk);
     kdf10_demo_pair_secret(passphrase, length, pair);
     kdf10_static_secret(id->static_ss, pair, id->static_ss);
-    bool ok = kdf10_demo_mlkem_identity(passphrase, length, (const uint8_t *)own, strlen(own), scratch_ek,
+    ok = ok && kdf10_demo_mlkem_identity(passphrase, length, (const uint8_t *)own, strlen(own), scratch_ek,
                                         id->ex.own_kem_dk)
            && kdf10_demo_mlkem_identity(passphrase, length, (const uint8_t *)peer, strlen(peer), id->ex.peer_kem_ek,
                                         scratch_dk);
@@ -84,10 +89,11 @@ bool session_identity(const uint8_t *passphrase, size_t length, role_t role, lin
 
     secure_zero(id, sizeof *id);
     kdf_demo_psk(passphrase, length, id->psk);
-    kdf_demo_x25519_identity(passphrase, length, (const uint8_t *)own, strlen(own), id->ex.own_sk, own_pk);
-    kdf_demo_x25519_identity(passphrase, length, (const uint8_t *)peer, strlen(peer), peer_sk, id->ex.peer_pk);
+    /* The identity derivations refuse a label over KDF_ROLE_BYTES_MAX; the role names are far shorter. */
+    bool ok = kdf_demo_x25519_identity(passphrase, length, (const uint8_t *)own, strlen(own), id->ex.own_sk, own_pk)
+           && kdf_demo_x25519_identity(passphrase, length, (const uint8_t *)peer, strlen(peer), peer_sk, id->ex.peer_pk);
     x25519(id->static_ss, id->ex.own_sk, id->ex.peer_pk);
-    bool ok = kdf_demo_mlkem_identity(passphrase, length, (const uint8_t *)own, strlen(own), scratch_ek,
+    ok = ok && kdf_demo_mlkem_identity(passphrase, length, (const uint8_t *)own, strlen(own), scratch_ek,
                                       id->ex.own_kem_dk)
            && kdf_demo_mlkem_identity(passphrase, length, (const uint8_t *)peer, strlen(peer), id->ex.peer_kem_ek,
                                       scratch_dk);
@@ -190,7 +196,14 @@ static bool kem_keys_work(link_mode_t mode, const exchange_identity_t *ex)
     return own && peer;
 }
 
-/** Reads a small text file into buf (NUL-terminated).  @return true on success */
+/**
+ * Reads a small secret file (a key file or a share file) into buf,
+ * NUL-terminated: up to size - 1 bytes.  A file that other users could read
+ * or write is refused: the secrets in it may already have been read, and
+ * using them would hide that.
+ *
+ * @return true on success; false after printing why
+ */
 static bool read_text(const char *path, char *buf, size_t size)
 {
     FILE *f = fopen(path, "r");
@@ -198,12 +211,30 @@ static bool read_text(const char *path, char *buf, size_t size)
         perror(path);
         return false;
     }
-    size_t n = fread(buf, 1, size - 1, f);
-    bool   too_long = !feof(f);
+    struct stat st;
+    if (fstat(fileno(f), &st) != 0) {
+        perror(path);
+        fclose(f);
+        return false;
+    }
+    if ((st.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
+        fprintf(stderr, "%s: other users can read or write it (mode %04o); a file of secrets must be its owner's "
+                        "alone: chmod 600 %s\n", path, (unsigned)(st.st_mode & 0777), path);
+        fclose(f);
+        return false;
+    }
+    size_t n        = fread(buf, 1, size - 1, f);
+    bool   failed   = ferror(f) != 0;
+    bool   too_long = !failed && n == size - 1 && fgetc(f) != EOF;   /* a file that fills buf exactly is whole */
+    failed          = failed || ferror(f) != 0;
     fclose(f);
     buf[n] = '\0';
+    if (failed) {
+        fprintf(stderr, "%s: cannot be read\n", path);
+        return false;
+    }
     if (too_long) {
-        fprintf(stderr, "%s: longer than a key file can be\n", path);
+        fprintf(stderr, "%s: longer than %zu bytes, more than a key file can be\n", path, size - 1);
         return false;
     }
     return true;
@@ -243,13 +274,24 @@ bool session_load_keys(const char *key_file, const char *share_file, role_t role
         goto done;
     }
     if (pq) {
-        if (!hex_field(key_text, "kem-secret-key", id->ex.own_kem_dk, kem_dk_bytes(mode)) ||
-            !hex_field(key_text, "peer-kem-public-key", id->ex.peer_kem_ek, kem_ek_bytes(mode)) ||
-            !key_field(key_text, "pair-secret", pair)) {
-            fprintf(stderr, "%s: %s needs kem-secret-key (%d hex digits), peer-kem-public-key (%d hex digits) "
-                            "and pair-secret (64 hex digits) lines; make the files with %s\n", key_file,
+        /* Name the line that is missing or of the wrong length: a key file made for the other link, or by an
+         * older tool, has the X25519 lines but not these, or ML-KEM keys of the other size. */
+        const char *bad    = NULL;
+        size_t      digits = 0;
+        if (!hex_field(key_text, "kem-secret-key", id->ex.own_kem_dk, kem_dk_bytes(mode))) {
+            bad    = "kem-secret-key";
+            digits = 2 * kem_dk_bytes(mode);
+        } else if (!hex_field(key_text, "peer-kem-public-key", id->ex.peer_kem_ek, kem_ek_bytes(mode))) {
+            bad    = "peer-kem-public-key";
+            digits = 2 * kem_ek_bytes(mode);
+        } else if (!key_field(key_text, "pair-secret", pair)) {
+            bad    = "pair-secret";
+            digits = 64;
+        }
+        if (bad != NULL) {
+            fprintf(stderr, "%s: no %s line of %zu hex digits, which %s needs; make the key files with %s\n",
+                    key_file, bad, digits,
                     mode == MODE_PQ1024 ? "the guard (ML-KEM-1024)" : "the edge link's quantum-safe mode (ML-KEM-768)",
-                    (int)(2 * kem_dk_bytes(mode)), (int)(2 * kem_ek_bytes(mode)),
                     mode == MODE_PQ1024 ? "tools/guard_keygen" : "ref_python/secure_link.py --keygen");
             goto done;
         }

@@ -16,6 +16,7 @@
 #include "vectors/kdf_vectors.h"
 
 #include <stdio.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "bytes.h"
@@ -99,6 +100,8 @@ static void write_key_files(const char *key_path, const char *share_path, const 
         put_hex(f, "psk-share-b", PYV_KDF_PSK_SHARE_B);
     }
     fclose(f);
+    chmod(key_path, 0600);                                     /* as the key generators make them */
+    chmod(share_path, 0600);
 }
 
 /** Key files: the PSK is the Python's psk_from_shares of the two shares; the identities are as written. */
@@ -138,6 +141,69 @@ static void test_key_files_refused(void)
     unlink(share_path);
     CHECK_MSG(!session_load_keys(key_path, share_path, ROLE_ENCLAVE, MODE_CLASSICAL, &id), "a missing share file was accepted");
     unlink(key_path);
+}
+
+/** Pads a file with a comment line up to exactly `size` bytes. */
+static void pad_to(const char *path, long size)
+{
+    FILE *f = fopen(path, "a");
+    fseek(f, 0, SEEK_END);
+    long have = ftell(f);
+    fputc('#', f);
+    for (long i = have + 2; i < size; i++) {
+        fputc('x', f);
+    }
+    fputc('\n', f);
+    fclose(f);
+}
+
+/**
+ * A key or share file that other users can read or write is refused, as one
+ * longer than the buffer it is read into; a key file that fills that buffer
+ * exactly (16,383 bytes) is whole and loads.
+ */
+static void test_key_file_mode_and_size(void)
+{
+    char key_path[64], share_path[64];
+    snprintf(key_path, sizeof key_path, "/tmp/test_session_mode_%ld.key", (long)getpid());
+    snprintf(share_path, sizeof share_path, "/tmp/test_session_mode_%ld.share", (long)getpid());
+    static identity_t id;
+
+    write_key_files(key_path, share_path, "enclave", PYV_KDF_EXTERNAL_PK, 0);
+    CHECK(session_load_keys(key_path, share_path, ROLE_ENCLAVE, MODE_CLASSICAL, &id));
+    chmod(key_path, 0400);
+    CHECK(session_load_keys(key_path, share_path, ROLE_ENCLAVE, MODE_CLASSICAL, &id));   /* read-only, own: fine */
+    fflush(stdout);
+    fprintf(stderr, "  (test_key_file_mode_and_size: the five refusals below are expected)\n");
+    chmod(key_path, 0640);
+    CHECK_MSG(!session_load_keys(key_path, share_path, ROLE_ENCLAVE, MODE_CLASSICAL, &id),
+              "a key file its group can read was accepted");
+    CHECK_MSG(ct_equal((const uint8_t *)&id, (const uint8_t *)&(identity_t){0}, sizeof id),
+              "a refused load left secrets in the identity");
+    chmod(key_path, 0602);
+    CHECK_MSG(!session_load_keys(key_path, share_path, ROLE_ENCLAVE, MODE_CLASSICAL, &id),
+              "a key file anyone can write was accepted");
+    chmod(key_path, 0600);
+    chmod(share_path, 0644);
+    CHECK_MSG(!session_load_keys(key_path, share_path, ROLE_ENCLAVE, MODE_CLASSICAL, &id),
+              "a share file anyone can read was accepted");
+    chmod(share_path, 0600);
+    uint8_t field[32];
+    chmod(key_path, 0604);
+    CHECK_MSG(!session_read_key_field(key_path, "secret-key", field), "a field read from a key file anyone can read");
+    chmod(key_path, 0600);
+    CHECK(session_read_key_field(key_path, "secret-key", field));
+    CHECK_BYTES(field, PYV_KDF_ENCLAVE_SK, 32);
+
+    pad_to(key_path, 16383);                                   /* exactly the most a key file can be */
+    CHECK(session_load_keys(key_path, share_path, ROLE_ENCLAVE, MODE_CLASSICAL, &id));
+    CHECK_BYTES(id.psk, PYV_KDF_PSK_FROM_SHARES, 32);
+    write_key_files(key_path, share_path, "enclave", PYV_KDF_EXTERNAL_PK, 0);
+    pad_to(key_path, 16384);                                   /* one byte more */
+    CHECK_MSG(!session_load_keys(key_path, share_path, ROLE_ENCLAVE, MODE_CLASSICAL, &id),
+              "a key file longer than the buffer was accepted");
+    unlink(key_path);
+    unlink(share_path);
 }
 
 /**
@@ -293,6 +359,7 @@ static const test_case_t tests[] = {
     TEST(test_identity_depends_on_passphrase),
     TEST(test_key_files_match_python),
     TEST(test_key_files_refused),
+    TEST(test_key_file_mode_and_size),
     TEST(test_pq_key_files),
     TEST(test_run_keys_match_python),
     TEST(test_run_keys_depend_on_run_id_and_identity),

@@ -6,7 +6,10 @@
  * transmit side prepares and hands it, through an optional adversary hook, to
  * the other end's receive path, stepping each end's engine every millisecond
  * of simulated time.  Forward and backward packets go 4:1, the ratio of the
- * two presets' rates (2,000 and 500 a second).
+ * two presets' rates (2,000 and 500 a second).  The receive path reads the
+ * simulated time where the real loop reads the clock (the silence alarm);
+ * the real loop's poll timeouts happen only where a scenario calls
+ * node_idle().
  *
  * Shared by the threat suite (test_threats.c) and the per-packet benchmark
  * (bench_link.c).  Include it once per program, after the system headers.
@@ -184,11 +187,13 @@ typedef struct {
 } ct_record_t;
 
 typedef struct {
-    peer_t      peer;
-    buf_t       got;                   /* what its receive path delivered                       */
-    buf_t       pending;               /* bytes fed and not yet in the stream                    */
-    size_t      pending_pos;
-    ct_record_t cts[CT_RECORDS];       /* the CT(g) objects it sent, by era g                      */
+    peer_t          peer;
+    buf_t           got;               /* what its receive path delivered                       */
+    buf_t           pending;           /* bytes fed and not yet in the stream                    */
+    size_t          pending_pos;
+    ct_record_t     cts[CT_RECORDS];   /* the CT(g) objects it sent, by era g                      */
+    const uint64_t *clock;             /* the simulated time its receive path reads (sim_new and
+                                          sim_replace set it); NULL: always 0, so no silence alarm */
 } node_t;
 
 /** @return the packets per second of a channel preset */
@@ -272,10 +277,18 @@ static inline node_t *node_new(role_t role, link_mode_t mode, uint64_t clock_ns,
     atomic_init(&rx->have_high, false);
     atomic_init(&rx->adoptions, 0);
     atomic_init(&rx->stop_requested, false);
-    rx->seen          = rx->channel->m;
+    rx->config.peer_packets_per_second = preset_pps(recv_preset);
+    rx->config.own_counter             = &p->sender.tx_counter;
+    /* The key of the trials' spacing, deterministic: from the run id, so the simulator's random stream,
+     * and with it every scenario's key material, is what it was before the spacing was random. */
+    memcpy(rx->config.trial_key, p->keys.run_id, RUN_ID_BYTES);
+    memcpy(rx->config.trial_key + RUN_ID_BYTES, p->keys.run_id, RUN_ID_BYTES);
+    rx->trial_used    = sizeof rx->trial_stream;
     rx->alarmed_era   = UINT64_MAX;
     rx->stall_seen    = rx->seen;
-    rx->silence_polls = UINT64_MAX;      /* no receive loop here: the silence clock never ticks */
+    rx->fresh_seen    = rx->seen;
+    rx->fresh_ns      = (int64_t)clock_ns;
+    rx->silence_ns    = receiver_silence_ns(rx->channel, rx->config.peer_packets_per_second);
     rx->socket_fd     = -1;
 
     /* The transmit side, as sender_start() and the start of the transmit thread set it up. */
@@ -293,7 +306,7 @@ static inline node_t *node_new(role_t role, link_mode_t mode, uint64_t clock_ns,
     s->block.block_id            = UINT64_MAX;
     atomic_init(&s->tx_counter, p->first_counter);
     atomic_init(&s->counter_limit, UINT64_MAX);
-    atomic_init(&s->tx_era, 0);
+    atomic_init(&s->tx_era, first_era);
     atomic_init(&s->started, true);
     atomic_init(&s->stop_requested, false);
     stream_init(&s->stream);
@@ -343,12 +356,29 @@ static inline void node_send(node_t *n, uint8_t *out)
     prepare(s, c + 1);
 }
 
+/* The simulated time, for the receive path's silence clock: the clock of the node being served. */
+static const uint64_t *sim_time;
+
+static inline int64_t sim_now_ns(void)
+{
+    return sim_time != NULL ? (int64_t)*sim_time : 0;
+}
+
 /** One datagram into the receive path, as receiver_run() hands it over. */
 static inline void node_receive(node_t *n, const uint8_t *packet, size_t size)
 {
     sim_sink = &n->got;
-    drain_keys(&n->peer.receiver);
-    process_packet(&n->peer.receiver, packet, size);
+    sim_time = n->clock;
+    receive_turn(&n->peer.receiver, packet, (ssize_t)size, sim_now_ns);
+    sim_sink = NULL;
+}
+
+/** A poll timeout of the receive loop: nothing arrived for RECEIVE_POLL_US. */
+static inline void node_idle(node_t *n)
+{
+    sim_sink = &n->got;
+    sim_time = n->clock;
+    receive_turn(&n->peer.receiver, NULL, -1, sim_now_ns);
     sim_sink = NULL;
 }
 
@@ -436,7 +466,7 @@ static inline size_t current_ek(node_t *n, uint8_t ek[EK_PQ_BYTES], uint64_t *er
     return len == exchange_ek_bytes(n->peer.config.mode) ? len : 0;
 }
 
-/** Hands a completed key object straight to an end's engine, as if its reassembler had completed it. */
+/** Hands a completed key object straight to an end's engine, as if its reassembler had completed it now. */
 static inline void inject_object(node_t *n, uint8_t kind, uint64_t num, const uint8_t *bytes, size_t length)
 {
     receiver_t  *rx = &n->peer.receiver;
@@ -444,8 +474,9 @@ static inline void inject_object(node_t *n, uint8_t kind, uint64_t num, const ui
     memset(&obj, 0, sizeof obj);
     memcpy(obj.run_id, rx->keys.run_id, RUN_ID_BYTES);
     memcpy(obj.peer_root, rx->keys.root, 32);
-    obj.run_epoch = atomic_load(&rx->adoptions);
-    obj.kind      = kind;
+    obj.run_epoch     = atomic_load(&rx->adoptions);
+    obj.heard_counter = atomic_load(&n->peer.sender.tx_counter);
+    obj.kind          = kind;
     obj.num       = num;
     obj.length    = (uint16_t)length;
     memcpy(obj.bytes, bytes, length);
@@ -487,7 +518,20 @@ static inline sim_t *sim_new(link_mode_t mode, uint64_t seed)
     sim->clock_ns = UINT64_C(1000) * NANOSECONDS_PER_SECOND;
     sim->enclave  = node_new(ROLE_ENCLAVE, mode, sim->clock_ns, &sim->rng);
     sim->external = node_new(ROLE_EXTERNAL, mode, sim->clock_ns, &sim->rng);
+    sim->enclave->clock  = &sim->clock_ns;
+    sim->external->clock = &sim->clock_ns;
     return sim;
+}
+
+/** Restarts one end (`*slot` is sim->enclave or sim->external) as a fresh run.  @return the new end */
+static inline node_t *sim_replace(sim_t *sim, node_t **slot)
+{
+    node_t *old = *slot;
+    node_t *n   = node_new(old->peer.config.role, sim->mode, sim->clock_ns, &sim->rng);
+    n->clock    = &sim->clock_ns;
+    *slot       = n;
+    node_free(old);
+    return n;
 }
 
 static inline void sim_free(sim_t *sim)

@@ -245,6 +245,38 @@ static void test_drop_allows_retry(void)
     CHECK_BYTES(object, PYV_X_PQ_EK, olen);
 }
 
+/**
+ * Forgetting the finished CTs up to a number (the receiver's stall alarm, which wipes those eras' keys)
+ * lets their next copies complete again; later CTs, EKs and CTs still being filled are kept as they were.
+ */
+static void test_forget_done(void)
+{
+    kf_reasm_t r;
+    kf_reasm_clear(&r);
+    uint8_t object[REASM_BYTES];
+    size_t  olen;
+    uint8_t one[KF_HEADER_BYTES + 1] = {0}, half[KF_HEADER_BYTES + 1] = {0};
+    uint8_t kind; uint64_t num;
+    kf_pack_header(one, K_CT, 5, 0, 1);
+    CHECK_EQ(kf_reasm_feed(&r, one, sizeof one, 194, &kind, &num, object, &olen), KF_COMPLETE);
+    kf_pack_header(half, K_CT, 6, 0, 2);
+    CHECK_EQ(kf_reasm_feed(&r, half, sizeof half, 194, &kind, &num, object, &olen), KF_STORED);
+    kf_pack_header(one, K_CT, 7, 0, 1);
+    CHECK_EQ(kf_reasm_feed(&r, one, sizeof one, 194, &kind, &num, object, &olen), KF_COMPLETE);
+    kf_pack_header(one, K_EK, 5, 0, 1);
+    CHECK_EQ(kf_reasm_feed(&r, one, sizeof one, 194, &kind, &num, object, &olen), KF_COMPLETE);
+
+    kf_reasm_forget_done(&r, K_CT, 6);
+    kf_pack_header(one, K_CT, 5, 0, 1);
+    CHECK_EQ(kf_reasm_feed(&r, one, sizeof one, 194, &kind, &num, object, &olen), KF_COMPLETE);   /* forgotten */
+    kf_pack_header(one, K_CT, 7, 0, 1);
+    CHECK_EQ(kf_reasm_feed(&r, one, sizeof one, 194, &kind, &num, object, &olen), KF_IGNORED);    /* above 6 */
+    kf_pack_header(one, K_EK, 5, 0, 1);
+    CHECK_EQ(kf_reasm_feed(&r, one, sizeof one, 194, &kind, &num, object, &olen), KF_IGNORED);    /* an EK */
+    kf_pack_header(half, K_CT, 6, 1, 2);
+    CHECK_EQ(kf_reasm_feed(&r, half, sizeof half, 194, &kind, &num, object, &olen), KF_COMPLETE); /* kept its half */
+}
+
 /** Pruning below a number removes those slots, done or not, and leaves the rest. */
 static void test_prune(void)
 {
@@ -318,6 +350,7 @@ static const test_case_t tests[] = {
     TEST(test_duplicate_overwrites),
     TEST(test_rejections),
     TEST(test_drop_allows_retry),
+    TEST(test_forget_done),
     TEST(test_prune),
     TEST(test_slot_capacity),
     TEST(test_kinds_are_separate),

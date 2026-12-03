@@ -69,6 +69,8 @@ open CdsLink
 #print axioms Replay.junk_cannot_silence
 #print axioms Replay.stale_traffic_wipes_keys
 #print axioms Replay.old_rule_junk_keeps_keys
+#print axioms Replay.auth_rule_replays_silence
+#print axioms Replay.timeout_rule_junk_stuck
 
 #print axioms KeySchedule.dk_available
 #print axioms KeySchedule.dk_sound

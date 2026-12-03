@@ -22,7 +22,9 @@ int persist_read_u64(const char *path, uint64_t *value);
 
 /**
  * Writes the value atomically: a temporary file, flushed, renamed into
- * place, then the directory flushed.
+ * place, then the directory flushed.  The temporary file ("<path>.tmp.<pid>")
+ * is always created afresh: one already there, a stale file or a symbolic
+ * link, is removed first, never written through.
  *
  * @param path   the file
  * @param value  the value

@@ -31,6 +31,19 @@ void schedule_wipe(schedule_t *s)
     secure_zero(s, sizeof *s);
 }
 
+void schedule_set_clock(schedule_t *s, uint64_t era)
+{
+    if (era > s->clock) {
+        s->clock = era;
+    }
+}
+
+/** @return this end's era now: the newest era prepared, or the clock if that is later */
+static uint64_t schedule_now(const schedule_t *s)
+{
+    return s->clock > s->era ? s->clock : s->era;
+}
+
 bool schedule_prepare(schedule_t *s, uint64_t era, const uint8_t keygen_seeds[][32],
                       const uint8_t encaps_seeds[][32], schedule_step_t *out)
 {
@@ -57,8 +70,13 @@ bool schedule_prepare(schedule_t *s, uint64_t era, const uint8_t keygen_seeds[][
     secure_zero(s->ct_next, sizeof s->ct_next);
     s->have_next = false;
 
-    /* 2. A peer key not heard for KEEP_DK - 1 eras has likely been wiped at the peer: drop it. */
-    if (s->peer_ek.valid && era > s->peer_ek.heard_era + (KEEP_DK - 1)) {
+    /* 2. A peer key not heard for KEEP_DK - 1 eras has likely been wiped at the peer: drop it.  The age runs on
+     *    the caller's clock when it keeps one.  The edge link's engine sets it to the era it would be preparing
+     *    given where its transmit thread is, which is the era it does prepare whenever it keeps up, so the
+     *    threshold is the one counted in eras prepared, unchanged; when the engine falls behind, the clock runs
+     *    on with the transmit thread, and a stall neither keeps a key alive nor stops its age (PROTOCOL-edge.md
+     *    4.1).  The guard keeps no clock: it prepares each era at its start, so eras prepared are its time. */
+    if (s->peer_ek.valid && schedule_now(s) > s->peer_ek.heard_era + (KEEP_DK - 1)) {
         secure_zero(&s->peer_ek, sizeof s->peer_ek);
         s->stats.stale_peer_eks++;
     }
@@ -91,6 +109,12 @@ bool schedule_prepare(schedule_t *s, uint64_t era, const uint8_t keygen_seeds[][
 void schedule_on_peer_ek(schedule_t *s, const uint8_t run_tag[SCHEDULE_RUN_TAG_BYTES], uint64_t j,
                          const uint8_t *ek, size_t length)
 {
+    schedule_on_peer_ek_at(s, run_tag, j, ek, length, schedule_now(s));
+}
+
+void schedule_on_peer_ek_at(schedule_t *s, const uint8_t run_tag[SCHEDULE_RUN_TAG_BYTES], uint64_t j,
+                            const uint8_t *ek, size_t length, uint64_t heard_era)
+{
     if (length != exchange_ek_bytes(s->mode)) {
         return;
     }
@@ -101,9 +125,9 @@ void schedule_on_peer_ek(schedule_t *s, const uint8_t run_tag[SCHEDULE_RUN_TAG_B
         s->peer_ek.j     = j;
         memcpy(s->peer_ek.run_tag, run_tag, SCHEDULE_RUN_TAG_BYTES);
         memcpy(s->peer_ek.ek, ek, length);
-        s->peer_ek.heard_era = s->era;
-    } else if (j == s->peer_ek.j) {
-        s->peer_ek.heard_era = s->era;                /* a repeat: the peer still holds that key */
+        s->peer_ek.heard_era = heard_era;
+    } else if (j == s->peer_ek.j && heard_era > s->peer_ek.heard_era) {
+        s->peer_ek.heard_era = heard_era;             /* a repeat: the peer still holds that key */
     }
 }
 

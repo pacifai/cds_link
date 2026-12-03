@@ -1160,7 +1160,7 @@ typedef struct {
     int         out_fd;
     int         err_fd;          /* the receiving peer's standard error, for its alarms       */
     unsigned    stall_alarms;    /* "ALARM stall" lines the receiving peer printed            */
-    unsigned    silence_alarms;  /* of those, the ones raised for silence (no datagram at all) */
+    unsigned    silence_alarms;  /* of those, the ones raised for silence (no new packet of the run) */
     uint8_t    *out;             /* what the receiving peer wrote                             */
     size_t      out_len;
     int         sender_status, receiver_status;
@@ -1337,9 +1337,10 @@ static void e2e_close(e2e_t *e)
             lseek(e->err_fd, 0, SEEK_SET);
             ssize_t got = read(e->err_fd, err, (size_t)err_size);
             err[got > 0 ? got : 0] = '\0';
+            static const char silence[] = "ALARM stall: no new packet of the peer's run";
             for (const char *p = err; (p = strstr(p, "ALARM stall")) != NULL; p++) {
                 e->stall_alarms++;
-                if (strncmp(p, "ALARM stall: nothing received", 29) == 0) {
+                if (strncmp(p, silence, sizeof silence - 1) == 0) {
                     e->silence_alarms++;
                 }
             }
@@ -1533,7 +1534,10 @@ static void test_wrong_passphrase_delivers_nothing(void)
 /**
  * The silence alarm (PROTOCOL-edge.md 5.6): the sending peer is frozen for longer
  * than STALL_ERAS eras of its channel, and the receiving peer, with no packet
- * to prompt it, reports the silence from its receive loop's poll timeouts.
+ * to prompt it, reports the silence from its receive loop's poll timeouts,
+ * which look at the time.  (Junk and replays, which must not hold the alarm
+ * off either, are the threat suite's "Junk and replays against the silence
+ * alarm".)
  */
 static void test_silence_raises_stall_alarm(void)
 {

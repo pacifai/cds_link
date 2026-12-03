@@ -10,7 +10,7 @@
 #                     over loopback, the forward rate stepped up; a measurement, not part of `make test`.
 #                     SCALE_ARGS passes options, e.g. SCALE_ARGS="--pps-list 2000,4000 --seconds 10"
 #   make threats      the threat suite, the counterpart of ref_python/link_tests.py threats: one scenario
-#                     per adversary capability; 22 run both ends in this process from the
+#                     per adversary capability; 26 run both ends in this process from the
 #                     program's sources, 2 run two real peers (cdslink_dbg) over loopback.  Not part of
 #                     `make test`.  THREATS_ARGS passes options, e.g. THREATS_ARGS="--offline"
 #   make bench-link   processor time per packet (send, receive, receive with 10 % loss) and per era's key

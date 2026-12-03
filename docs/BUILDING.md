@@ -64,7 +64,7 @@ Every target is available from the repository's top directory; `make help` lists
 | `make asan` | AddressSanitizer and UndefinedBehaviorSanitizer builds of all three suites (the primitives with the vendored code too), and of the guard's threat suite |
 | `make bench` | microseconds per primitive operation |
 | `make vectors` | regenerates the Python-derived test vectors of both links from [`ref_python`](../ref_python) (`ACVP=DIR` adds NIST's ML-KEM-1024 vectors) |
-| `make proofs` | builds the Lean 4 proofs of both links in [formal](../formal) and prints the axioms behind each of the 150 main theorems, 105 of the edge link and 45 of the guard (needs Lean 4.36.0 through elan; about 10 seconds) |
+| `make proofs` | builds the Lean 4 proofs of both links in [formal](../formal) and prints the axioms behind each of the 152 main theorems, 107 of the edge link and 45 of the guard (needs Lean 4.36.0 through elan; about 10 seconds) |
 
 The edge link:
 
@@ -74,7 +74,7 @@ The edge link:
 | `make tsan` | the lock-free mailboxes (stream, ring) under ThreadSanitizer |
 | `make interop` | the C peer against the Python reference, in both directions, on both channels |
 | `make scale` | the live throughput and latency sweep of two C peers over loopback, the C counterpart of `link_tests.py sweep` (a measurement, about two minutes; see [edge/tests/README.md](../edge/tests/README.md)) |
-| `make threats` | the threat suite, the C counterpart of `link_tests.py threats`: 24 scenarios, one per adversary capability, reported PASS, GAP (a documented weakness) or FAIL; 22 drive both ends of the link in one process from the program's own sources, 2 run real peers over loopback (about 15 seconds; real-time priority as for `make link`) |
+| `make threats` | the threat suite, the C counterpart of `link_tests.py threats`: 28 scenarios, one per adversary capability, reported PASS, GAP (a documented weakness) or FAIL; 26 drive both ends of the link in one process from the program's own sources, 2 run real peers over loopback (about 15 seconds; real-time priority as for `make link`) |
 | `make bench-link` | processor time per packet on the link's own paths (send; receive with no loss and with 10 % loss) and per era's key exchange, both ends in one process: Table 3 of `Overview.pptx` for the C, the counterpart of `link_tests.py bench` (a few seconds, no privileges) |
 | `make budget` | what can leave an enclave by its edge links ([`tools/link_budget.py`](../tools/link_budget.py)): each link on the wire and as application data, what it counts for, the sum, the time the weights would take, and whether each link's pair of rates is one the protocol holds at.  `BUDGET_ARGS` names the links, as in `BUDGET_ARGS="--hold-days 365 enclave:250:2000 external:220:500"`; with none it prints the presets and the floors.  Arithmetic only: nothing is measured or enforced |
 | the mode | both programs run the quantum-safe exchange, and so does every target above.  Classical mode is deprecated and switched off (`CLASSICAL_MODE` in [`edge/include/constants.h`](../edge/include/constants.h) section 8 and in [`ref_python/secure_link.py`](../ref_python/secure_link.py)).  The unit tests still check its code.  Its end-to-end tests remain, but only `CLASSICAL=1` runs them: `make CLASSICAL=1 link`, and likewise `interop`, `threats`, `scale` and `bench-link`, each with programs built with the switch on ([`edge/tests/README.md`](../edge/tests/README.md)) |

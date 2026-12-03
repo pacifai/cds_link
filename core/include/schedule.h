@@ -11,6 +11,11 @@
  *   3. if a peer EK is held, replies to it: the result is the secret of the
  *      next era's key for the direction it sends, and the CT that carries it.
  *
+ * The age in step 2 is counted in eras prepared, unless the caller keeps a
+ * clock of its own (schedule_set_clock): an end that prepares its eras on a
+ * thread that can fall behind, as the edge link's engine does, counts it on
+ * a clock that keeps running while that thread stalls.
+ *
  * And whenever a CT arrives from the peer, it turns it into the secret of
  * that era's key for the direction it receives.
  *
@@ -52,6 +57,8 @@ typedef struct {
     link_mode_t         mode;
     exchange_identity_t ident;                         /* this end's identity secrets, the peer's public keys */
     uint64_t            era;                           /* the newest era prepared                             */
+    uint64_t            clock;                         /* the caller's clock, in its eras (schedule_set_clock);
+                                                          0 if it keeps none                                  */
     struct {
         bool     used;
         uint64_t j;                                    /* the own era the key was made in                     */
@@ -60,7 +67,7 @@ typedef struct {
     struct {
         bool     valid;
         uint64_t j;
-        uint64_t heard_era;                            /* own era it was last received in                     */
+        uint64_t heard_era;                            /* own era it was last received in, on the clock       */
         uint8_t  run_tag[SCHEDULE_RUN_TAG_BYTES];      /* the peer run it came from                           */
         uint8_t  ek[EK_MAX_BYTES];
     } peer_ek;                                         /* the newest key the peer published                   */
@@ -97,6 +104,20 @@ typedef struct {
 void schedule_init(schedule_t *s, link_mode_t mode, const exchange_identity_t *ident);
 
 /**
+ * Sets the clock the age of the peer's EK is counted on: this end's era by
+ * the caller's own measure, for an end that may prepare its eras late.  An
+ * EK is dropped at an era's preparation once the later of that era and the
+ * clock is more than KEEP_DK - 1 past the era it was heard in, and an EK
+ * given no time of arrival (schedule_on_peer_ek) is stamped with the later
+ * of the clock and the newest era prepared.  Without a call the clock stays
+ * 0 and both count in eras prepared alone.
+ *
+ * @param s    the schedule
+ * @param era  this end's era now, by the caller's clock; it never goes back
+ */
+void schedule_set_clock(schedule_t *s, uint64_t era);
+
+/**
  * The once-per-era steps.  Eras must be prepared in order.
  *
  * @param s             the schedule
@@ -112,7 +133,8 @@ bool schedule_prepare(schedule_t *s, uint64_t era, const uint8_t keygen_seeds[][
 /**
  * A complete EK(j) arrived from the peer: kept if it is newer than the one
  * held, or from a different peer run (whose numbers may be lower); a repeat
- * of the one held marks it as still current.
+ * of the one held marks it as still current.  It is taken as heard now: in
+ * the later of the newest era prepared and the clock.
  *
  * @param s        the schedule
  * @param run_tag  the peer run it arrived under
@@ -122,6 +144,16 @@ bool schedule_prepare(schedule_t *s, uint64_t era, const uint8_t keygen_seeds[][
  */
 void schedule_on_peer_ek(schedule_t *s, const uint8_t run_tag[SCHEDULE_RUN_TAG_BYTES], uint64_t j,
                          const uint8_t *ek, size_t length);
+
+/**
+ * As schedule_on_peer_ek, for an EK that arrived earlier than it is handed
+ * over: it is aged from `heard_era`, on the clock (schedule_set_clock), so a
+ * caller that was held up does not make an old key look fresh.
+ *
+ * @param heard_era  the clock's era when the EK arrived
+ */
+void schedule_on_peer_ek_at(schedule_t *s, const uint8_t run_tag[SCHEDULE_RUN_TAG_BYTES], uint64_t j,
+                            const uint8_t *ek, size_t length, uint64_t heard_era);
 
 /** Drops the peer EK held: the peer started a new run, so the secret half is gone with the old one. */
 void schedule_forget_peer_ek(schedule_t *s);

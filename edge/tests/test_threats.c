@@ -8,7 +8,7 @@
  *   GAP   a documented, expected weakness (printed so it stays visible)
  *   FAIL  unexpected
  *
- * The first 23 scenarios of each mode run offline: both ends of the link are
+ * The first 26 scenarios of each mode run offline: both ends of the link are
  * built in this process from the program's own sources (peer.c, sender.c and
  * receiver.c are #included below, so their static per-packet functions can be
  * called), with no sockets and no threads.  A simulator plays the network: it
@@ -25,9 +25,10 @@
  *
  * Where the C receiver differs from the Python's, the scenario tests what the
  * C does, and says so:
- *   - it has no clock in its data path, so an incomplete block is given up
- *     after LOSS_TIMEOUT_BLOCKS blocks' worth of later packets, not after a
- *     time ("Loss detection");
+ *   - it reads no clock in handling a packet (its receive loop reads one
+ *     only for the silence alarm), so an incomplete block is given up after
+ *     LOSS_TIMEOUT_BLOCKS blocks' worth of later packets, not after a time
+ *     ("Loss detection");
  *   - it has no delay alarm; a delayed stream is checked for intact delivery
  *     only ("Delaying the stream").
  *
@@ -94,7 +95,7 @@ enum {
 typedef struct {
     const char *name;
     const char *status;
-    char        evidence[768];
+    char        evidence[1536];
 } result_t;
 
 static result_t results[32];
@@ -144,7 +145,7 @@ static void rec(const char *name, bool ok, const char *fail_or_gap, const char *
 
 static void pass_fail(const char *name, bool ok, const char *fmt, ...)
 {
-    char text[768];
+    char text[sizeof results[0].evidence];
     va_list args;
     va_start(args, fmt);
     vsnprintf(text, sizeof text, fmt, args);
@@ -738,10 +739,7 @@ static void s_unknown_runs(link_mode_t mode)
 
 static node_t *sim_restart_external(sim_t *sim)
 {
-    node_t *old = sim->external;
-    sim->external = node_new(ROLE_EXTERNAL, sim->mode, sim->clock_ns, &sim->rng);
-    node_free(old);
-    return sim->external;
+    return sim_replace(sim, &sim->external);
 }
 
 static bool runs_two(sim_t *sim, void *ctx)
@@ -1053,7 +1051,7 @@ static void s_stolen_psk(link_mode_t mode)
     node_receive(enc, p, ch->packet_bytes);
     bool spoof_rejected = s->auth_failed == rej0 + 1 && s->runs == runs0 && s->packets == acc0 &&
                           memcmp(rx->keys.run_id, run_id, RUN_ID_BYTES) == 0;
-    sim_run(sim, 2 * m / FWD_PER_TICK, NONE, NONE);               /* the trial budget: one trial per m packets */
+    sim_run(sim, 2 * m / FWD_PER_TICK, NONE, NONE);               /* the trial budget: the next trial within 2m - 1 */
     uint8_t good_run[RUN_ID_BYTES];
     rng_bytes(&sim->rng, good_run, sizeof good_run);
     kdf_root(psk, good_run, enc->peer.id.static_ss, root);         /* the identity holder */
@@ -1299,7 +1297,7 @@ static void s_loss_detection(link_mode_t mode)
     char ev[400];
     if (ok) {
         snprintf(ev, sizeof ev, "half-delivered block kept until %u packets of later blocks had arrived "
-                 "(LOSS_TIMEOUT_BLOCKS blocks' worth: the C receiver has no clock in its data path), then given up; "
+                 "(LOSS_TIMEOUT_BLOCKS blocks' worth: the C receiver reads no clock in handling a packet), then given up; "
                  "the stream carrying on gives up nothing further: delivery does not wait indefinitely", wait);
     } else if (premature) {
         snprintf(ev, sizeof ev, "the half-delivered block was given up BEFORE %u later packets had arrived", wait);
@@ -1350,7 +1348,7 @@ static void s_delay(link_mode_t mode)
     bool ok = got_equals(enc, 0, msg, 15000) && rx_stats(enc)->lost_blocks == 0;
     pass_fail("Delaying the stream", ok,
               "every block held back and released three blocks late in a burst: data intact, %llu blocks lost (the C "
-              "receiver has no delay alarm: it has no clock in its data path; only silence for STALL_ERAS eras "
+              "receiver has no delay alarm: it reads no clock in handling a packet; only silence for STALL_ERAS eras "
               "raises an alarm)", (unsigned long long)rx_stats(enc)->lost_blocks);
     free(c);
     sim_free(sim);
@@ -1566,21 +1564,476 @@ static void s_replay_awaited(link_mode_t mode)
     bool keyed = s->era_packets == era0 + 1;                /* it opened under the era key */
 
     /* The block stays short of k and nothing later arrives, so the window waits on it: every replay
-     * passes the late check and opens under the era key, and the window then finds it a repeat. */
+     * passes the late check and opens under the era key, and the window then finds it a repeat, until
+     * the alarm by count fires and wipes the key (5.6); from then on the replays open under nothing.
+     * The simulated time stands still, so this is the alarm by count alone. */
     uint64_t threshold = (uint64_t)STALL_ERAS * era_packets(ch);
     uint64_t n         = threshold * 5 / 2;
-    uint64_t late0 = s->late, repeated0 = s->repeated, alarms0 = s->stall_alarms;
+    uint64_t era       = pos_of(ch, recorded).era;
+    uint64_t late0 = s->late, repeated0 = s->repeated, unready0 = s->not_ready, alarms0 = s->stall_alarms;
     for (uint64_t i = 0; i < n; i++) {
         node_receive(enc, recorded, ch->packet_bytes);
     }
-    bool     waits  = s->late == late0 && s->repeated == repeated0 + n;
-    uint64_t alarms = s->stall_alarms - alarms0;
-    pass_fail("Replaying a packet the window waits on", keyed && waits && alarms == 2,
+    uint64_t repeated = s->repeated - repeated0, unready = s->not_ready - unready0;
+    bool     waits    = s->late == late0 && repeated == threshold && unready == n - threshold;
+    bool     wiped    = era_key(rx, era) == NULL;
+    uint64_t alarms   = s->stall_alarms - alarms0;
+    pass_fail("Replaying a packet the window waits on", keyed && waits && wiped && alarms == 2,
               "everything dropped but one recorded data row of a block short of k, replayed %llu times (2.5 stall "
-              "thresholds of %llu datagrams): every replay opened under the era key and was counted a repeat, none "
-              "restarted the stall clock, stall alarm x%llu",
-              (unsigned long long)n, (unsigned long long)threshold, (unsigned long long)alarms);
+              "thresholds of %llu datagrams): the first %llu opened under the era key and were counted repeats, "
+              "none restarted the stall clock; the alarm by count then wiped the era key, so the other %llu opened "
+              "under nothing; stall alarm x%llu",
+              (unsigned long long)n, (unsigned long long)threshold, (unsigned long long)repeated,
+              (unsigned long long)unready, (unsigned long long)alarms);
     sim_free(sim);
+}
+
+/** @return how many era keys a receiver holds */
+static unsigned held_keys(const receiver_t *rx)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < KEEP_ERAS; i++) {
+        n += rx->era_keys[i].valid;
+    }
+    return n;
+}
+
+/** Whether the external's forward counter is within [lo, hi) packets of its era's start. */
+typedef struct {
+    uint64_t lo, hi;
+} era_pos_t;
+
+static bool fwd_at_era_pos(sim_t *sim, void *ctx)
+{
+    const era_pos_t *w   = ctx;
+    const channel_t *ch  = sim->external->peer.send_channel;
+    uint64_t         pos = atomic_load(&sim->external->peer.sender.tx_counter) % era_packets(ch);
+    return pos >= w->lo && pos < w->hi;
+}
+
+/**
+ * Sends forward packets until the last one was a data row, which in a keyed era opens under the era key:
+ * a flood that follows it is the first thing the receiver's count measures.
+ */
+static void end_on_data_row(sim_t *sim)
+{
+    const channel_t *ch = sim->external->peer.send_channel;
+    uint8_t          p[PACKET_BYTES_MAX_CHANNEL];
+    wire_header_t    h;
+    do {
+        sim_fwd(sim, 1, NONE, p);
+        wire_unpack_header(p, ch->packet_bytes, ch->packet_bytes, &h);
+    } while (h.counter % ch->m < sim->external->peer.send_key_rows);
+}
+
+/*
+ * Ahead of every genuine packet, `copies` copies of it under made-up run ids with the counter one higher:
+ * the flood of test_link's cost comparison, which keeps the receiver's alarm by count firing while the link
+ * keys up.
+ */
+typedef struct {
+    rng_t   *rng;
+    unsigned copies;
+} copies_ctx_t;
+
+static void hook_copies(void *ctx, node_t *to, const uint8_t *p, size_t size)
+{
+    copies_ctx_t *c = ctx;
+    wire_header_t h;
+    wire_unpack_header(p, size, size, &h);
+    for (unsigned i = 0; i < c->copies; i++) {
+        uint8_t copy[PACKET_BYTES_MAX_CHANNEL], run[RUN_ID_BYTES];
+        memcpy(copy, p, size);
+        rng_bytes(c->rng, run, sizeof run);
+        wire_pack_header(copy, run, h.counter + 1);
+        node_receive(to, copy, size);
+    }
+    node_receive(to, p, size);
+}
+
+/** Whether the external's forward counter has passed era `*ctx`. */
+static bool fwd_era_past(sim_t *sim, void *ctx)
+{
+    const channel_t *ch = sim->external->peer.send_channel;
+    return atomic_load(&sim->external->peer.sender.tx_counter) / era_packets(ch) > *(const uint64_t *)ctx;
+}
+
+/*
+ * The forward channel as the enclave's receive loop meets it: genuine packets let through or dropped, a
+ * datagram injected every `every_ns` of simulated time, and a poll timeout of the loop (node_idle)
+ * whenever nothing has arrived for RECEIVE_POLL_US, as recv() times out in receiver_run().
+ */
+typedef struct {
+    bool           pass;                  /* genuine packets get through                               */
+    uint64_t       every_ns;              /* 0: nothing injected                                       */
+    const uint8_t *inject[3];             /* injected in turn                                          */
+    size_t         inject_size[3];
+    unsigned       n_inject;
+    uint64_t       injected, timeouts;
+    uint64_t       next_ns, heard_ns;     /* the next injection; the last datagram or timeout          */
+    uint64_t       alarms0, alarm_ns;     /* silence alarms before; when the first one fired (0: none) */
+} quiet_ctx_t;
+
+static void hook_quiet(void *ctx, node_t *to, const uint8_t *p, size_t size)
+{
+    quiet_ctx_t *c   = ctx;
+    uint64_t     now = *to->clock;
+    if (c->pass) {
+        node_receive(to, p, size);
+        c->heard_ns = now;
+    }
+    if (c->every_ns != 0 && now >= c->next_ns) {
+        unsigned i = (unsigned)(c->injected++ % c->n_inject);
+        node_receive(to, c->inject[i], c->inject_size[i]);
+        c->heard_ns = now;
+        c->next_ns  = now + c->every_ns;
+    }
+    if (now - c->heard_ns >= (uint64_t)RECEIVE_POLL_US * 1000) {
+        node_idle(to);
+        c->timeouts++;
+        c->heard_ns = now;
+    }
+    if (c->alarm_ns == 0 && rx_stats(to)->silence_alarms > c->alarms0) {
+        c->alarm_ns = now;
+    }
+}
+
+/**
+ * Runs `seconds` of simulated time with the forward channel as `c` says, from the last packet the enclave
+ * received.  @return when the first silence alarm fired, in seconds after that packet (-1: none)
+ */
+static double run_quiet(sim_t *sim, quiet_ctx_t *c, double seconds)
+{
+    uint64_t t0 = sim->clock_ns;
+    c->heard_ns = t0;
+    c->next_ns  = t0 + c->every_ns;
+    c->alarms0  = rx_stats(sim->enclave)->silence_alarms;
+    double tick = FWD_PER_TICK * sim->external->peer.send_channel->interval_us * 1e-6;
+    sim_run(sim, (unsigned)(seconds / tick + 0.5), (adversary_t){hook_quiet, c}, NONE);
+    return c->alarm_ns != 0 ? (double)(c->alarm_ns - t0) / 1e9 : -1.0;
+}
+
+/** A datagram of the forward channel's size and the current run id whose body does not open. */
+static void junk_of_run(sim_t *sim, uint8_t *p, uint64_t counter)
+{
+    const channel_t *ch = sim->external->peer.send_channel;
+    wire_pack_header(p, sim->external->peer.keys.run_id, counter);
+    rng_bytes(&sim->rng, p + HEADER_BYTES, ch->packet_bytes - HEADER_BYTES);
+}
+
+/* 24. Junk and replays against the silence alarm (PROTOCOL-edge.md 4.2 step 6, 5.6). */
+static void s_silence(link_mode_t mode)
+{
+    const channel_t *ch     = channel_for(ROLE_EXTERNAL, true);
+    double           limit  = (double)receiver_silence_ns(ch, preset_pps(ch)) / 1e9;   /* 2.97 s forward */
+    double           poll   = RECEIVE_POLL_US / 1e6;
+    uint64_t         thresh = (uint64_t)STALL_ERAS * era_packets(ch);
+    char             part[7][256];
+    bool             ok = true;
+
+    /* A: true silence.  B: a replay every 2.9 s, alternately of a data row of a block the window still
+     * waits on, which opens under the era key and is a repeat, and of a packet of a delivered block,
+     * late; poll timeouts in between.  C: junk every 20 ms, so the poll never times out: a datagram of
+     * the wrong size, one of a made-up run (a key row above the mark: tried), one of the current run
+     * that does not open. */
+    for (unsigned which = 0; which < 3; which++) {
+        sim_t      *sim = sim_new(mode, 50 + which);
+        node_t     *enc = sim->enclave, *ext = sim->external;
+        receiver_t *rx  = &enc->peer.receiver;
+        sim_key_up(sim);
+        sim_run(sim, era_ticks(sim), NONE, NONE);
+        quiet_ctx_t c = {0};
+        uint8_t     a[PACKET_BYTES_MAX_CHANNEL], b[PACKET_BYTES_MAX_CHANNEL], d[PACKET_BYTES_MAX_CHANNEL];
+        if (which == 1) {
+            sim_fwd(sim, 1, NONE, b);                           /* a packet of a block that will be delivered */
+            while (atomic_load(&ext->peer.sender.tx_counter) % ch->m != 0) {
+                sim_fwd(sim, 1, NONE, NULL);
+            }
+            sim_fwd(sim, ext->peer.send_key_rows, NONE, NULL);  /* the next block's key rows... */
+            sim_fwd(sim, 1, NONE, a);                           /* ...and one data row: then nothing gets through */
+            c = (quiet_ctx_t){.every_ns = UINT64_C(2900000000), .inject = {a, b},
+                              .inject_size = {ch->packet_bytes, ch->packet_bytes}, .n_inject = 2};
+        } else if (which == 2) {
+            uint8_t run[RUN_ID_BYTES];
+            memset(a, 0xA5, 100);
+            rng_bytes(&sim->rng, run, sizeof run);
+            wire_pack_header(b, run, (atomic_load(&rx->high) / ch->m + 1000) * ch->m);
+            rng_bytes(&sim->rng, b + HEADER_BYTES, ch->packet_bytes - HEADER_BYTES);
+            junk_of_run(sim, d, atomic_load(&ext->peer.sender.tx_counter) + 1);
+            c = (quiet_ctx_t){.every_ns = UINT64_C(20000000), .inject = {a, b, d},
+                              .inject_size = {100, ch->packet_bytes, ch->packet_bytes}, .n_inject = 3};
+        }
+        unsigned         keys0  = held_keys(rx);
+        receiver_stats_t before = *rx_stats(enc);
+        double           at     = run_quiet(sim, &c, 6.5);
+        const receiver_stats_t *s = rx_stats(enc);
+        bool in_time = at > limit && at <= limit + poll + 0.001 && keys0 > 0 && held_keys(rx) == 0;
+        if (which == 0) {
+            ok = ok && in_time && c.timeouts > 0;
+            snprintf(part[0], sizeof part[0], "true silence: the alarm %.3f s after the last packet, era keys %u -> %u",
+                     at, keys0, held_keys(rx));
+        } else if (which == 1) {
+            ok = ok && in_time && c.injected == 2 && s->repeated == before.repeated + 1 && s->late == before.late + 1;
+            snprintf(part[1], sizeof part[1], "a replay every 2.9 s (one a repeat that opens under the era key, one "
+                     "late), poll timeouts between: %.3f s, keys %u -> %u", at, keys0, held_keys(rx));
+        } else {
+            ok = ok && in_time && c.timeouts == 0 && s->wrong_size > before.wrong_size &&
+                 s->auth_failed > before.auth_failed;
+            snprintf(part[2], sizeof part[2], "junk every 20 ms (wrong size, a made-up run, the run's id with a body "
+                     "that does not open), so no poll timeout at all: %.3f s, keys %u -> %u", at, keys0,
+                     held_keys(rx));
+        }
+        sim_free(sim);
+    }
+
+    /* D: a flood of junk with no time passing: the alarm by count wipes the keys of every era up to the
+     * peer's newest, keeping a key that came in ahead of its era; the silence alarm takes that one later. */
+    {
+        sim_t      *sim = sim_new(mode, 53);
+        node_t     *enc = sim->enclave;
+        receiver_t *rx  = &enc->peer.receiver;
+        sim_key_up(sim);
+        sim_run(sim, era_ticks(sim), NONE, NONE);
+        end_on_data_row(sim);
+        uint8_t  d[PACKET_BYTES_MAX_CHANNEL];
+        unsigned keys0    = held_keys(rx);
+        uint64_t stall0   = rx_stats(enc)->stall_alarms, silence0 = rx_stats(enc)->silence_alarms;
+        uint64_t high_era = atomic_load(&rx->high) / era_packets(ch);
+        junk_of_run(sim, d, atomic_load(&sim->external->peer.sender.tx_counter) + 1);
+        for (uint64_t i = 0; i <= thresh; i++) {
+            node_receive(enc, d, ch->packet_bytes);
+        }
+        bool up_to_high_gone = true;
+        for (unsigned i = 0; i < KEEP_ERAS; i++) {
+            up_to_high_gone = up_to_high_gone && !(rx->era_keys[i].valid && rx->era_keys[i].era <= high_era);
+        }
+        unsigned    kept     = held_keys(rx);
+        bool        by_count = rx_stats(enc)->stall_alarms == stall0 + 1 && rx_stats(enc)->silence_alarms == silence0;
+        quiet_ctx_t c        = {0};
+        double      at       = run_quiet(sim, &c, 3.5);
+        ok = ok && keys0 > 0 && up_to_high_gone && by_count && at > limit && held_keys(rx) == 0;
+        snprintf(part[3], sizeof part[3], "%llu junk datagrams at one instant: the alarm by count, keys %u -> %u "
+                 "(none for an era up to the peer's), then the silence alarm -> %u", (unsigned long long)(thresh + 1),
+                 keys0, kept, held_keys(rx));
+        sim_free(sim);
+    }
+
+    /* F: the same flood a few blocks into an era, the genuine traffic going on either side of it: the
+     * alarm wipes the key of the era under way, whose CT was reassembled before the era began.  The
+     * carousel's next copy of that CT brings the key back, since forget_era_keys forgets the finished CTs
+     * with the keys; kept as done, the copies would be ignored and the rest of the era would not open. */
+    {
+        sim_t      *sim = sim_new(mode, 55);
+        node_t     *enc = sim->enclave, *ext = sim->external;
+        receiver_t *rx  = &enc->peer.receiver;
+        sim_key_up(sim);
+        sim_run(sim, era_ticks(sim), NONE, NONE);
+        era_pos_t early = {3u * ch->m, 6u * ch->m};
+        sim_run_until(sim, fwd_at_era_pos, &early, era_ticks(sim) + 1, 1, NONE, NONE);
+        end_on_data_row(sim);
+        uint64_t g      = atomic_load(&rx->high) / era_packets(ch);
+        uint64_t stall0 = rx_stats(enc)->stall_alarms;
+        uint8_t  d[PACKET_BYTES_MAX_CHANNEL];
+        junk_of_run(sim, d, atomic_load(&ext->peer.sender.tx_counter) + 1);
+        for (uint64_t i = 0; i <= thresh; i++) {
+            node_receive(enc, d, ch->packet_bytes);
+        }
+        bool     wiped = era_key(rx, g) == NULL && rx_stats(enc)->stall_alarms == stall0 + 1;
+        uint64_t nr0   = rx_stats(enc)->not_ready;
+        sim_run_until(sim, fwd_era_past, &g, era_ticks(sim) + 1, 1, NONE, NONE);
+        uint64_t unopened = rx_stats(enc)->not_ready - nr0;
+        unsigned rows     = ext->peer.send_key_rows;
+        uint64_t pass     = (era_carousel_fragments(ch, mode) + rows - 1) / rows;   /* blocks per carousel pass */
+        bool     back     = era_key(rx, g) != NULL;
+        ok = ok && wiped && back && unopened <= 2 * pass * ch->m;
+        snprintf(part[5], sizeof part[5], "the same flood a few blocks into an era, traffic going on: the era's key "
+                 "%s, %llu of its data packets unopened (at most %llu, two carousel passes)",
+                 back ? "came back with the carousel's next copy of its CT" : "did not come back",
+                 (unsigned long long)unopened, (unsigned long long)(2 * pass * ch->m));
+        sim_free(sim);
+    }
+
+    /* G: twenty made-up runs ahead of every genuine packet from the start, as in test_link's cost comparison:
+     * the alarm by count fires again and again while the link keys up, but new packets of the run, its key
+     * rows, keep coming among the datagrams it counts, so it wipes nothing, and the key of the first keyed
+     * era, which came in ahead of it, opens that era's data.  (Wiping at every alarm by count once took that
+     * key just after the era's first key row, and its data was lost.) */
+    {
+        rng_t        mr  = {0x5eed56};
+        sim_t       *sim = sim_new(mode, 56);
+        node_t      *enc = sim->enclave;
+        size_t       n   = 100000, got0 = enc->got.len;
+        uint8_t     *msg = random_message(&mr, n);
+        copies_ctx_t c   = {&sim->rng, 20};
+        node_feed(sim->external, msg, n);
+        for (unsigned t = 0; t < 10 * era_ticks(sim) && enc->got.len - got0 < n; t += 10) {
+            sim_run(sim, 10, (adversary_t){hook_copies, &c}, NONE);
+        }
+        const receiver_stats_t *s = rx_stats(enc);
+        bool intact = got_equals(enc, got0, msg, n);
+        ok = ok && s->stall_alarms > 0 && s->era_keys_retired == 0 && s->not_ready == 0 && intact;
+        snprintf(part[6], sizeof part[6], "twenty made-up runs ahead of every packet from the start: %llu alarms by "
+                 "count while the link keyed up, %llu era keys wiped, %llu data packets unopened, data %s",
+                 (unsigned long long)s->stall_alarms, (unsigned long long)s->era_keys_retired,
+                 (unsigned long long)s->not_ready, intact ? "intact" : "lost");
+        free(msg);
+        sim_free(sim);
+    }
+
+    /* E: the control.  Genuine traffic with junk every 20 ms: no alarm, data intact. */
+    {
+        rng_t    mr  = {0x5eed50};
+        sim_t   *sim = sim_new(mode, 54);
+        node_t  *enc = sim->enclave;
+        sim_key_up(sim);
+        uint8_t  a[100], d[PACKET_BYTES_MAX_CHANNEL];
+        memset(a, 0xA5, sizeof a);
+        junk_of_run(sim, d, atomic_load(&sim->external->peer.sender.tx_counter) + 7);
+        size_t   n      = 2000000, got0 = enc->got.len;
+        uint8_t *msg    = random_message(&mr, n);
+        uint64_t stall0 = rx_stats(enc)->stall_alarms;
+        quiet_ctx_t c   = {.pass = true, .every_ns = UINT64_C(20000000), .inject = {a, d},
+                           .inject_size = {sizeof a, ch->packet_bytes}, .n_inject = 2};
+        node_feed(sim->external, msg, n);
+        run_quiet(sim, &c, 4.0);
+        sim_drain(sim, NONE, NONE);
+        bool control = rx_stats(enc)->stall_alarms == stall0 && got_equals(enc, got0, msg, n);
+        ok = ok && control;
+        snprintf(part[4], sizeof part[4], "genuine traffic with junk every 20 ms for 4 s: %s",
+                 control ? "no alarm, data intact" : "an alarm, or data lost");
+        free(msg);
+        sim_free(sim);
+    }
+    pass_fail("Junk and replays against the silence alarm", ok,
+              "forward channel cut, silence limit %.2f s (STALL_ERAS eras): %s; %s; %s; %s; %s; %s; %s", limit,
+              part[0], part[1], part[2], part[3], part[5], part[6], part[4]);
+}
+
+/* One tick, with the external's engine stepped or held up. */
+static void tick_holding(sim_t *sim, bool external_engine)
+{
+    uint8_t p[PACKET_BYTES_MAX_CHANNEL];
+    node_t *ext = sim->external, *enc = sim->enclave;
+    for (unsigned i = 0; i < FWD_PER_TICK; i++) {
+        node_send(ext, p);
+        sim->clock_ns += (uint64_t)ext->peer.send_channel->interval_us * 1000;
+        if (++sim->fwd_sent % ENGINE_EVERY == 0) {
+            node_step(enc);
+            if (external_engine) {
+                node_step(ext);
+            }
+        }
+        node_receive(enc, p, ext->peer.send_channel->packet_bytes);
+    }
+    node_send(enc, p);
+    node_receive(ext, p, enc->peer.send_channel->packet_bytes);
+    sim->ticks++;
+}
+
+/* 25. The sending engine held up (a slow disk write, or no CPU) with data queued (PROTOCOL-edge.md 4.1, 6.3). */
+static void s_engine_held(link_mode_t mode)
+{
+    static const double stalls[] = {1.8, 2.0, 2.5, 3.0, 4.0};
+    char                each[128] = "";
+    bool                ok        = true;
+    for (unsigned v = 0; v < sizeof stalls / sizeof stalls[0]; v++) {
+        rng_t       mr  = {0x5eed60 + v};
+        sim_t      *sim = sim_new(mode, 60 + v);
+        node_t     *enc = sim->enclave, *ext = sim->external;
+        receiver_t *rx  = &enc->peer.receiver;
+        sim_key_up(sim);
+        sim_run(sim, 200, NONE, NONE);
+        for (uint64_t g = node_era(ext); node_era(ext) == g;) {     /* from the start of an era */
+            sim_run(sim, 1, NONE, NONE);
+        }
+        size_t   n     = 6000000, got0 = enc->got.len;
+        uint8_t *msg   = random_message(&mr, n);
+        uint64_t nr0   = rx->stats.not_ready, lost0 = rx->stats.lost_blocks;
+        uint64_t late0 = ext->peer.sender.stats.snapshot_late;
+        node_feed(ext, msg, n);
+        for (unsigned t = 0; t < (unsigned)(stalls[v] * era_ticks(sim)); t++) {
+            tick_holding(sim, false);
+        }
+        sim_drain(sim, NONE, NONE);
+        uint64_t unopened = rx->stats.not_ready - nr0;
+        bool     intact   = got_equals(enc, got0, msg, n) && enc->got.len == got0 + n &&
+                            rx->stats.lost_blocks == lost0 && unopened == 0 &&
+                            ext->peer.sender.stats.snapshot_late > late0;
+        ok = ok && intact;
+        size_t used = strlen(each);
+        snprintf(each + used, sizeof each - used, "%s%.1f%s", v == 0 ? "" : ", ", stalls[v],
+                 intact ? "" : " (lost)");
+        free(msg);
+        sim_free(sim);
+    }
+    pass_fail("Holding up the sending engine", ok,
+              "the external's engine held up for %s eras with 6 MB queued (its snapshots late), then let go: the "
+              "data waited and was delivered intact, no block lost and no data packet sealed under a key the "
+              "enclave could not have (0 unopened)", each);
+}
+
+/*
+ * An injector that cannot drop: ahead of every genuine forward packet it puts a packet of a made-up run at
+ * a data-row position, then one at a key-row position, so a trial of either kind goes to one of its
+ * packets unless the trial's spacing lands exactly on the genuine one.
+ */
+typedef struct {
+    rng_t   *rng;
+    bool     on;
+    uint64_t injected;
+} starve_ctx_t;
+
+static void hook_starve(void *ctx, node_t *to, const uint8_t *p, size_t size)
+{
+    starve_ctx_t    *c  = ctx;
+    const channel_t *ch = to->peer.receiver.channel;
+    if (c->on) {
+        for (int kind = 1; kind >= 0; kind--) {
+            uint8_t j[PACKET_BYTES_MAX_CHANNEL], run[RUN_ID_BYTES];
+            rng_bytes(c->rng, run, sizeof run);
+            wire_pack_header(j, run, (UINT64_C(1) << 62) / ch->m * ch->m + (kind == 0 ? 0 : ch->m - 1));
+            rng_bytes(c->rng, j + HEADER_BYTES, size - HEADER_BYTES);
+            node_receive(to, j, size);
+            c->injected++;
+        }
+    }
+    node_receive(to, p, size);
+}
+
+static bool enclave_adopted(sim_t *sim, void *ctx)
+{
+    (void)ctx;
+    return rx_stats(sim->enclave)->runs >= 1;
+}
+
+/* 26. Starving the trials of a new run (PROTOCOL-edge.md 5.3). */
+static void s_trial_starve(link_mode_t mode)
+{
+    uint64_t packets[2], injected = 0, tried = 0;
+    for (unsigned attack = 0; attack < 2; attack++) {
+        sim_t *sim = sim_new(mode, 70);
+        sim_key_up(sim);
+        sim_run(sim, 300, NONE, NONE);
+        sim_replace(sim, &sim->enclave);                       /* the enclave restarts: no run of the peer yet */
+        starve_ctx_t c    = {&sim->rng, attack == 1, 0};
+        uint64_t     fwd0 = sim->fwd_sent;
+        sim_run_until(sim, enclave_adopted, NULL, 10 * era_ticks(sim), 1, (adversary_t){hook_starve, &c}, NONE);
+        packets[attack] = enclave_adopted(sim, NULL) ? sim->fwd_sent - fwd0 : UINT64_MAX;
+        if (attack) {
+            injected = c.injected;
+            tried    = rx_stats(sim->enclave)->auth_failed;
+        }
+        sim_free(sim);
+    }
+    const channel_t *ch = channel_for(ROLE_EXTERNAL, true);
+    bool ok = packets[0] <= ch->m && packets[1] <= 3 * era_packets(ch);    /* the trials once starved it for good */
+    pass_fail("Starving the trials of a new run", ok,
+              "the enclave restarted; ahead of every genuine forward packet an injector puts a packet of a made-up "
+              "run at a data-row and at a key-row position, to take every trial: the trials' random spacing still "
+              "lands on a genuine key row, and the external's run is adopted after %llu forward blocks (%llu packets "
+              "injected, %llu tried and failed; without the injector, after %llu packets)",
+              (unsigned long long)(packets[1] / ch->m), (unsigned long long)injected, (unsigned long long)tried,
+              (unsigned long long)packets[0]);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1751,7 +2204,7 @@ static void *feed_thread(void *arg)
     return NULL;
 }
 
-/* 24. The send rate does not depend on the data: a lone external peer, idle and then busy. */
+/* 27. The send rate does not depend on the data: a lone external peer, idle and then busy. */
 static void live_rate(link_mode_t mode)
 {
     const channel_t *ch = &CHANNEL_FORWARD;
@@ -1959,7 +2412,7 @@ static int relay_open(relay_t *r, const channel_t *ch, uint16_t to_port, double 
     return r->in_fd >= 0 && r->out_fd >= 0 ? 0 : -1;
 }
 
-/* 25. A live attack on both directions at once. */
+/* 28. A live attack on both directions at once. */
 static void live_attack(link_mode_t mode)
 {
     rng_t    mr    = {0x11fe};
@@ -2043,6 +2496,7 @@ static void (*const offline[])(link_mode_t) = {
     s_reading_and_volume, s_inject_random, s_forge_header, s_corrupt, s_drop, s_replay_within, s_reorder,
     s_far_future, s_unknown_runs, s_replay_old_run, s_forward_secrecy, s_break_in, s_stolen_psk, s_restart,
     s_stolen_identity, s_key_rows, s_loss_detection, s_delay, s_quantum_passive, s_quantum_active, s_replay_awaited,
+    s_silence, s_engine_held, s_trial_starve,
 };
 
 int main(int argc, char **argv)

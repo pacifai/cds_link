@@ -108,11 +108,24 @@ bool engine_prepare(engine_t *e, uint64_t era, const uint8_t keygen_seeds[][32],
     return n > 0;
 }
 
+void engine_set_clock(engine_t *e, uint64_t era)
+{
+    schedule_set_clock(&e->sch, era);
+}
+
 void engine_on_peer_ek(engine_t *e, const uint8_t run_id[RUN_ID_BYTES], uint64_t j, const uint8_t *ek, size_t length)
 {
     uint8_t run_tag[SCHEDULE_RUN_TAG_BYTES] = {0};       /* the 16-byte run id, zero-padded */
     memcpy(run_tag, run_id, RUN_ID_BYTES);
     schedule_on_peer_ek(&e->sch, run_tag, j, ek, length);
+}
+
+void engine_on_peer_ek_at(engine_t *e, const uint8_t run_id[RUN_ID_BYTES], uint64_t j, const uint8_t *ek,
+                          size_t length, uint64_t heard_era)
+{
+    uint8_t run_tag[SCHEDULE_RUN_TAG_BYTES] = {0};
+    memcpy(run_tag, run_id, RUN_ID_BYTES);
+    schedule_on_peer_ek_at(&e->sch, run_tag, j, ek, length, heard_era);
 }
 
 void engine_forget_peer_ek(engine_t *e)

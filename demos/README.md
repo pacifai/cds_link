@@ -117,7 +117,7 @@ Recording is deterministic: the same source code always gives the same files, ex
 - `index.html`, `edge/` and `guard/`: a static site to upload to any web host as it is;
 - `cds_link-edge-demo.html` and `cds_link-guard-demo.html`: each demo as one self-contained file.
 
-To publish the demos unlisted inside another site, as on demo.pacif.ai, use `python3 tools/demo_publish.py --into DIR`: it bundles them with the site's tabs (`--tabs`, default `demos/pacifai-tabs.json`), marks every page noindex, and replaces `DIR` with the result.  Its docstring has the details.
+To publish the demos unlisted inside another site, as on demo.pacif.ai, use `python3 tools/demo_publish.py --into DIR`: it bundles them with the site's tabs (`--tabs`, default `demos/pacifai-tabs.json`), marks every page noindex, and writes the result into `DIR`.  `DIR` must be new, empty or a folder this tool wrote before: it replaces only what it wrote itself, and refuses any other folder, the repository, the home folder and anything above them.  Its docstring has the details.
 
 The brand text and the links between pages come from [`shared/site.js`](shared/site.js).  To host the demos at separate addresses, pass `tools/demo_bundle.py` the options `--brand`, `--edge-url`, `--guard-url` and `--home-url`, for example `make demos DEMO_BUNDLE_ARGS="--brand 'My site'"`.
 
