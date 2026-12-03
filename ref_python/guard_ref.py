@@ -10,7 +10,7 @@ so there is no repair code, no carousel and no reorder window to model.  It
 shares no code with the C (core/, guard/): the two are compared byte for
 byte through the vectors this file writes,
 
-    python3 -I core/primitives/tests/gen_vectors_v10.py ref core/primitives/tests/vectors
+    python3 -I core/primitives/tests/gen_vectors_v10.py ref_python core/primitives/tests/vectors
 
 and the C tests read (core/primitives/tests/test_kdf.c, guard/tests/).
 
@@ -24,6 +24,7 @@ import hmac
 import sys
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from kyber_py.ml_kem import ML_KEM_1024 as KEM
@@ -44,8 +45,9 @@ KEM_EK, KEM_DK, KEM_CT = 1568, 3168, 1568
 EK_BYTES = 32 + KEM_EK + KEM_CT                            # 3168
 CT_BYTES = 32 + KEM_CT + KEM_CT                            # 3168
 SEAL_RECORD, SEAL_CLEAR, SEAL_INNER, SEAL_DATA_MAX = 4096, 40, 4040, 4028
+SEAL_EPOCH_SHIFT, SEAL_EPOCH_LABEL = 24, b"SEAL-1"
 POLICY_ALLOW_ENTRIES = 8
-TLP_MRD, TLP_MWR, TLP_IO, TLP_CFG, TLP_CPL, TLP_MSG, TLP_OTHER = 1, 2, 4, 8, 16, 32, 64
+TLP_MRD, TLP_MWR, TLP_IO, TLP_CFG, TLP_CPL, TLP_MSG, TLP_OTHER, TLP_ATOMIC = 1, 2, 4, 8, 16, 32, 64, 128
 
 
 # ----------------------------------------------------------------------------- key derivations (kdf.c, kdf10_*)
@@ -99,7 +101,16 @@ def era_secret(ee, es, se, kem_ee, kem_es, kem_se):
 
 
 def seal_key(storage_key, rid):
+    """A run's seal root and its records' nonce salt.  The root keys no record itself: see epoch_key."""
     return hkdf(rid, storage_key, b"cds-link/v10 seal key"), hkdf(rid, storage_key, b"cds-link/v10 seal salt", 4)
+
+
+def epoch_key(root, epoch):
+    """The key records of one epoch (sequence >> SEAL_EPOCH_SHIFT) are sealed under: AES-256 in counter mode,
+    key = AES(root, B(epoch, 0)) || AES(root, B(epoch, 1)), B(e, i) = "SEAL-1" || 0 || i || e (8, big-endian)."""
+    blocks = b"".join(SEAL_EPOCH_LABEL + bytes([0, i]) + epoch.to_bytes(8, "big") for i in (0, 1))
+    enc = Cipher(algorithms.AES(root), modes.ECB()).encryptor()
+    return enc.update(blocks) + enc.finalize()
 
 
 def nonce(salt, counter):
@@ -267,12 +278,14 @@ def unpack(cells):
 
 
 # ----------------------------------------------------------------------------- sealed records and policy (governor.c, policy.c)
-def seal_record(key, salt, rid, sequence, offset, data):
-    """One SEAL-0 record: run id (32) || sequence (8) || encrypted [offset (8) || length (4) || data || zeros] || tag."""
+def seal_record(root, salt, rid, sequence, offset, data):
+    """One SEAL-1 record: run id (32) || sequence (8) || encrypted [offset (8) || length (4) || data || zeros] || tag,
+    under the key of the record's epoch.  root, salt: seal_key of the run."""
     assert len(data) <= SEAL_DATA_MAX
     clear = rid + sequence.to_bytes(8, "big")
     inner = offset.to_bytes(8, "big") + len(data).to_bytes(4, "big") + data
     inner += bytes(SEAL_INNER - len(inner))
+    key = epoch_key(root, sequence >> SEAL_EPOCH_SHIFT)
     return clear + AESGCM(key).encrypt(nonce(salt, sequence), inner, clear)
 
 
@@ -280,9 +293,11 @@ def unseal_record(storage_key, record):
     """(offset, data) or None.  Any accelerator guard holding the storage key can open any run's record."""
     if len(record) != SEAL_RECORD:
         return None
-    key, salt = seal_key(storage_key, record[:32])
+    root, salt = seal_key(storage_key, record[:32])
+    sequence = int.from_bytes(record[32:40], "big")
     try:
-        inner = AESGCM(key).decrypt(nonce(salt, int.from_bytes(record[32:40], "big")), record[40:], record[:40])
+        inner = AESGCM(epoch_key(root, sequence >> SEAL_EPOCH_SHIFT)).decrypt(nonce(salt, sequence), record[40:],
+                                                                           record[:40])
     except Exception:
         return None
     length = int.from_bytes(inner[8:12], "big")
@@ -396,13 +411,20 @@ def write_vectors(out_dir, write, c_array, pattern):
     sealed = b"".join(cell_seal(key, salt, 0, i, CELL_DATA, c[0], c[1], 0, c[2]) for i, c in enumerate(cells, 1))
     parts.append(c_array("CV_PACK_SHA256", sha(sealed)))
 
-    # A sealed record and a policy.
+    # Sealed records (SEAL-1): one in epoch 0, and one at the start of epoch 1, under that epoch's key.
     rid = run_id(pattern(16, 35), pattern(16, 36))
     sk_, sk_salt = seal_key(pattern(32, 38), rid)
     record = seal_record(sk_, sk_salt, rid, 5, 0x3000, pattern(100, 88))
     assert unseal_record(pattern(32, 38), record) == (0x3000, pattern(100, 88))
+    later_seq = (1 << SEAL_EPOCH_SHIFT) + 3
+    later = seal_record(sk_, sk_salt, rid, later_seq, 0x40, pattern(64, 89))
+    assert unseal_record(pattern(32, 38), later) == (0x40, pattern(64, 89))
     parts += ["enum { CV_RECORD_SEQUENCE = 5, CV_RECORD_OFFSET = 0x3000, CV_RECORD_BYTES = 100 };\n",
-              c_array("CV_RECORD_SHA256", sha(record))]
+              c_array("CV_RECORD_SHA256", sha(record)),
+              f"enum {{ CV_SEAL_EPOCH_SHIFT = {SEAL_EPOCH_SHIFT}, CV_RECORD_LATER_OFFSET = 0x40, CV_RECORD_LATER_BYTES = 64,"
+              " CV_SEED_RECORD_LATER = 89 };\n",
+              f"#define CV_RECORD_LATER_SEQUENCE UINT64_C(0x{later_seq:x})\n",
+              c_array("CV_RECORD_LATER_SHA256", sha(later))]
     encoded = policy_encode(1, sealed=(0x8000_0000, 16 * 4096), sealed_requester=0x0200,
                             unseal=(0x9000_0000, 4 * 4096), restore_base=0xA000_0000, cap=60000, burst=8238,
                             intervals=64, allow=((TLP_MRD | TLP_MWR, 0xF000_0000, 0x10000), (TLP_CPL, 0, 0)))
@@ -445,12 +467,17 @@ def _selftest():
     tlps = [tlp_mrd(1, i, 0x1000 * i, 1 + i) if i % 3 == 0 else tlp_mwr(1, i, 0x1000 * i, rnd(4 * (1 + (i * 97) % 1024)))
             for i in range(1, 40)]
     assert unpack(pack(tlps)) == tlps
-    # Sealed records: fixed size, opened by the storage key alone.
+    # Sealed records: fixed size, opened by the storage key alone, each epoch under its own key.
     storage = rnd(32)
     sk_, ssalt = seal_key(storage, rid)
     record = seal_record(sk_, ssalt, rid, 0, 64, b"data" * 10)
     assert len(record) == SEAL_RECORD and unseal_record(storage, record) == (64, b"data" * 10)
     assert unseal_record(rnd(32), record) is None
+    later = seal_record(sk_, ssalt, rid, 3 << SEAL_EPOCH_SHIFT, 64, b"data" * 10)
+    assert unseal_record(storage, later) == (64, b"data" * 10)
+    assert len({epoch_key(sk_, e) for e in range(4)} | {sk_}) == 5
+    moved = later[:32] + (2 << SEAL_EPOCH_SHIFT).to_bytes(8, "big") + later[40:]
+    assert unseal_record(storage, moved) is None
     print("guard_ref selftest: ok")
 
 

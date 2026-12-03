@@ -12,8 +12,9 @@
  *   - firmware exchanges HELLOs and control messages with the peer's
  *     firmware and nothing else: it cannot send, see or count the content
  *     of a DATA cell;
- *   - the datapath holds cell keys and the per-run seal key only: no
- *     long-term secret, no one-time key, no ML-KEM state.
+ *   - the datapath holds cell keys and the per-run seal roots (with the
+ *     record keys it derives from them) only: no long-term secret, no
+ *     one-time key, no ML-KEM state.
  */
 
 #ifndef CSR_H
@@ -49,13 +50,19 @@ typedef struct {
     bool     link_up;          /* a policy loaded, data enabled and both lanes on era keys: TLPs are flowing     */
 } csr_status_t;
 
-/* Counters: numbers only, so firmware may read them all. */
+/*
+ * Counters: numbers only, so firmware may read them all.  At an accelerator guard, inbound_dropped
+ * says how far the accelerator fell behind in taking TLPs, which is the accelerator's to know: firmware
+ * must never send it, or anything that follows from it, towards the host (SPEC/PROTOCOL-guard.md 5.3).
+ */
 typedef struct {
     uint64_t tx_cells, tx_hello, tx_data, tx_ctrl, tx_fill, tx_data_bytes, tx_key_switches;
     uint64_t rx_cells, rx_hello, rx_data, rx_ctrl, rx_fill, rx_data_bytes, rx_key_switches, rx_rejected;
     uint64_t tlps_in, tlps_out, tlps_refused_in, flushed_bytes;
     uint64_t sealed_records, sealed_bytes, readable_tlps, readable_bytes, cap_waits;
     uint64_t filter_refused, unsealed_records, unseal_failures;
+    uint64_t inbound_dropped;       /* inbound TLPs lost: the queue towards the accelerator was full (gov_active) */
+    uint64_t refusals_dropped;      /* refusals not sent: the queue towards the tunnel was full (gov_active)     */
 } csr_counters_t;
 
 /** Reads STATUS, CELL_TIMES and RX_OPENED. */
@@ -118,16 +125,20 @@ bool csr_ctrl_send(datapath_t *dp, const ctrl_msg_t *msg);
 bool csr_ctrl_recv(datapath_t *dp, ctrl_msg_t *msg);
 
 /**
- * POLICY: loads the policy for this run.
+ * POLICY: loads the policy for this run.  One per run: how inbound TLPs are judged and credited
+ * depends on it, so it cannot change while TLPs are on their way.  RESTART unloads it.
  *
- * @return false, loading nothing, if policy_check() refuses it
+ * @return false, loading nothing, if policy_check() refuses it or this run has one already
  */
 bool csr_policy_load(datapath_t *dp, const policy_t *policy);
 
 /** DATA_ENABLE: lets TLPs flow once both lanes are on era keys.  Without a policy loaded for this run it has no effect. */
 void csr_data_enable(datapath_t *dp, bool on);
 
-/** SEAL_KEY: the key this run's sealed records are written under (accelerator guard). */
+/**
+ * SEAL_KEY: this run's seal root (accelerator guard): the datapath derives from it the key of each
+ * epoch of 2^SEAL_EPOCH_SHIFT records, and seals each record under its epoch's key.
+ */
 void csr_seal_key_write(datapath_t *dp, const uint8_t run_id[32], const uint8_t key[32], const uint8_t salt[4]);
 
 /**
@@ -141,7 +152,7 @@ bool csr_unseal_wanted(datapath_t *dp, uint8_t run_id[32]);
 /**
  * UNSEAL_KEY: answers UNSEAL_WANTED.
  *
- * @param key  the run's seal key, or NULL if this guard cannot derive it: the record is then refused
+ * @param key  the run's seal root, or NULL if this guard cannot derive it: the record is then refused
  */
 void csr_unseal_key_write(datapath_t *dp, const uint8_t run_id[32], const uint8_t *key, const uint8_t *salt);
 

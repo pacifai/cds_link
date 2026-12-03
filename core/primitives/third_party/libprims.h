@@ -3,11 +3,12 @@
  * vendored third-party libraries, behind `lib_`-prefixed names that mirror
  * the library's own API (the headers in include/) argument for argument.
  *
- * Three well-known, permissively licensed C libraries stand in for the
+ * Four well-known, permissively licensed C libraries stand in for the
  * modules in src/ (see README.md in this directory):
  *
  *   Monocypher 4.0.3          ChaCha20 (IETF), Poly1305, ChaCha20-Poly1305, X25519
- *   RFC 6234 reference code   SHA-256, HMAC-SHA256, HKDF-SHA256
+ *   RFC 6234 reference code   SHA-256, HMAC-SHA256 (HKDF-SHA256 is RFC 5869's
+ *                             two steps over that HMAC; see libprims.c)
  *   pq-crystals ML-KEM ref    SHA3-256/512, SHAKE128/256, ML-KEM-768
  *   XKCP compact FIPS 202     the Keccak-f[1600] permutation itself
  *
@@ -18,9 +19,12 @@
  *
  * Two uses:
  *   - shims.c implements the library's public API over these functions,
- *     so `make BACKEND=lib` runs the whole test suite against independent
- *     implementations;
+ *     which is how the default build (BACKEND=lib) provides it;
  *   - tests/test_crosscheck.c links both and compares them on many inputs.
+ *
+ * Lengths are size_t, as in the library's API, and any length is taken
+ * whole: where a library's own length argument is narrower (the RFC 6234
+ * code's int), libprims.c feeds it in pieces.
  *
  * Streaming functions take the state in the caller's fields (the hash
  * words, the Keccak lanes and so on) rather than in a library context, so
@@ -52,8 +56,12 @@ void lib_sha256_final(uint32_t state[8], uint8_t block[64], size_t *block_used, 
 
 void lib_hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data, size_t length, uint8_t mac[32]);
 
-/** HKDF-SHA256 extract-and-expand; any okm_len the RFC allows (up to 255 * 32). */
-void lib_hkdf_sha256(const uint8_t *salt, size_t salt_len, const uint8_t *ikm, size_t ikm_len,
+/**
+ * HKDF-SHA256 extract-and-expand; any okm_len the RFC allows (1 to 255 * 32).
+ * @return true; false for an okm_len out of that range or an error reported
+ *         by the RFC 6234 code, in which case okm may be partly written
+ */
+bool lib_hkdf_sha256(const uint8_t *salt, size_t salt_len, const uint8_t *ikm, size_t ikm_len,
                      const uint8_t *info, size_t info_len, uint8_t *okm, size_t okm_len);
 
 
@@ -65,15 +73,23 @@ void lib_chacha20_xor(const uint8_t key[32], uint32_t counter, const uint8_t non
 
 void lib_poly1305(const uint8_t key[32], const uint8_t *data, size_t length, uint8_t tag[16]);
 
-/* Streaming Poly1305: `ctx` is caller storage of at least LIB_POLY1305_CTX_BYTES, 8-byte aligned. */
-enum { LIB_POLY1305_CTX_BYTES = 80 };
+/*
+ * Streaming Poly1305: `ctx` is caller storage of at least
+ * LIB_POLY1305_CTX_BYTES, with no alignment required (libprims.c copies it).
+ * That is the size of this library's poly1305_t, which holds it in the
+ * shims: fourteen 32-bit words, a 16-byte block and a size_t, so 76 bytes
+ * where size_t is 32 bits and 80 where it is 64.  Monocypher's context (a
+ * 16-byte block, a size_t and thirteen 32-bit words) takes 72 and 80 bytes
+ * there; libprims.c checks that it fits.
+ */
+enum { LIB_POLY1305_CTX_BYTES = 72 + sizeof (size_t) };
 void lib_poly1305_init(void *ctx, const uint8_t key[32]);
 void lib_poly1305_update(void *ctx, const uint8_t *data, size_t length);
 void lib_poly1305_final(void *ctx, uint8_t tag[16]);
 
 void lib_chacha20poly1305_seal(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad, size_t aad_len,
                                const uint8_t *plaintext, size_t length, uint8_t *ciphertext, uint8_t tag[16]);
-/** @return true if the tag verifies; on failure the plaintext buffer is zeroed */
+/** @return true if the tag verifies; on failure the plaintext buffer, if distinct from the ciphertext, is zeroed */
 bool lib_chacha20poly1305_open(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad, size_t aad_len,
                                const uint8_t *ciphertext, size_t length, const uint8_t tag[16], uint8_t *plaintext);
 

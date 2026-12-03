@@ -55,7 +55,10 @@ def main(argv):
     if a.key_file is not None:
         if a.psk_share_file is None:
             ap.error("--key-file needs --psk-share-file")
-        psk, own_sk, peer_pk = L.load_keys(a.role, a.key_file, a.psk_share_file, a.mode)
+        try:
+            psk, own_sk, peer_pk = L.load_keys(a.role, a.key_file, a.psk_share_file, a.mode)
+        except (OSError, ValueError) as e:
+            ap.error(str(e))
     else:
         peer_role = "external" if a.role == "enclave" else "enclave"
         psk = L.derive_psk(a.secret)

@@ -41,8 +41,13 @@ enum {
     AES256_ROUND_KEY_WORDS = 60    /* Nb (Nr + 1) = 4 x 15 */
 };
 
-/* Longest plaintext one nonce may protect (SP 800-38D 5.2.1.1: 2^39 - 256 bits). */
+/*
+ * Longest plaintext one nonce may protect (SP 800-38D 5.2.1.1: 2^39 - 256 bits), and longest
+ * associated data (2^64 - 1 bits, so that its length in bits fits the 64-bit field GHASH ends with).
+ * seal refuses longer input (all-zero ciphertext and tag), open returns false.
+ */
 #define AES256GCM_MESSAGE_BYTES_MAX UINT64_C(68719476704)
+#define AES256GCM_AAD_BYTES_MAX     UINT64_C(2305843009213693951)   /* 2^61 - 1 */
 
 /* An expanded key: what a key slot holds.  Wipe it with secure_zero when the key is retired. */
 typedef struct {
@@ -69,12 +74,14 @@ void aes256_encrypt_block(const aes256gcm_key_t *k, const uint8_t in[AES256_BLOC
                           uint8_t out[AES256_BLOCK_BYTES]);
 
 /**
- * Authenticated encryption (SP 800-38D Algorithm 4).
+ * Authenticated encryption (SP 800-38D Algorithm 4).  A message or
+ * associated data longer than the standard allows is refused: the
+ * ciphertext and the tag are all zeros, which no receiver accepts.
  *
  * @param k           an expanded key
  * @param nonce       12 bytes, never repeated under this key
  * @param aad         data authenticated but not encrypted; may be NULL if aad_len is 0
- * @param aad_len     its length
+ * @param aad_len     its length, at most AES256GCM_AAD_BYTES_MAX
  * @param plaintext   the message
  * @param length      its length, at most AES256GCM_MESSAGE_BYTES_MAX
  * @param ciphertext  receives `length` bytes; may be `plaintext`
@@ -87,8 +94,8 @@ void aes256gcm_seal(const aes256gcm_key_t *k, const uint8_t nonce[AES256GCM_NONC
 
 /**
  * Authenticated decryption (SP 800-38D Algorithm 5).  The tag is compared in
- * constant time before anything is decrypted; on failure `plaintext` is
- * filled with zeros.
+ * constant time before anything is decrypted; on failure, which includes a
+ * length beyond the limits above, `plaintext` is filled with zeros.
  *
  * @param k           an expanded key
  * @param nonce       the 12 bytes used to seal

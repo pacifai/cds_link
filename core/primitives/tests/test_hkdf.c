@@ -7,6 +7,7 @@
  *  - RFC 5869 Appendix A, test cases 1-3 (SHA-256): https://www.rfc-editor.org/rfc/rfc5869#appendix-A
  *  - Wycheproof (C2SP) hkdf_sha256_test.json, tcId 4, 7, 10, 13:
  *    https://github.com/C2SP/wycheproof/blob/master/testvectors_v1/hkdf_sha256_test.json
+ *  - Python's hashlib and hmac, for the inputs over 2 GiB under `make longtest`
  */
 
 #include "test_main.h"
@@ -137,11 +138,11 @@ static void check_hkdf(const uint8_t *salt, size_t salt_len, const uint8_t *ikm,
 {
     uint8_t expected[64], okm[32];
     CHECK(hex_to_bytes(okm_hex, expected) >= 32);
-    hkdf_sha256(salt, salt_len, ikm, ikm_len, info, info_len, okm, 32);
+    CHECK(hkdf_sha256(salt, salt_len, ikm, ikm_len, info, info_len, okm, 32));
     CHECK_BYTES(okm, expected, 32);
     /* A shorter request is a prefix of the longer one. */
     uint8_t four[4];
-    hkdf_sha256(salt, salt_len, ikm, ikm_len, info, info_len, four, 4);
+    CHECK(hkdf_sha256(salt, salt_len, ikm, ikm_len, info, info_len, four, 4));
     CHECK_BYTES(four, expected, 4);
 }
 
@@ -213,10 +214,49 @@ static void test_hkdf_wycheproof(void)
         size_t  salt_len = hex_to_bytes(cases[i].salt, salt);
         size_t  info_len = hex_to_bytes(cases[i].info, info);
         CHECK_EQ(hex_to_bytes(cases[i].okm, expected), 20);
-        hkdf_sha256(salt_len ? salt : NULL, salt_len, ikm, ikm_len, info_len ? info : NULL, info_len, okm, 20);
+        CHECK(hkdf_sha256(salt_len ? salt : NULL, salt_len, ikm, ikm_len, info_len ? info : NULL, info_len, okm, 20));
         CHECK_BYTES(okm, expected, 20);
     }
 }
+
+#if LONG_TEST
+/**
+ * Inputs longer than the int and unsigned lengths of RFC 6234's code, which the default
+ * backend hands them to in pieces: HMAC over 2^32 + 3 zero bytes in one call (the key of
+ * RFC 4231 case 1, 0x0b x 20), and HKDF with a salt and an info of 2^31 zero bytes each (the
+ * ikm of RFC 5869 case 1, 0x0b x 22).  The inputs are zeros from calloc, which most systems
+ * map lazily; a part is skipped where its input cannot be allocated, or for 2^32 + 3 bytes
+ * where size_t has 32 bits.  About 15 seconds in all.
+ */
+static void test_inputs_over_2_gib(void)
+{
+    uint8_t key[22], expected[32], out[32];
+    memset(key, 0x0b, sizeof key);
+#if SIZE_MAX > UINT32_MAX
+    const size_t length = ((size_t)1 << 32) + 3;
+    uint8_t     *zeros  = calloc(length, 1);
+    if (zeros == NULL) {
+        printf("    (HMAC skipped: %zu bytes could not be allocated)\n", length);
+    } else {
+        hmac_sha256(key, 20, zeros, length, out);
+        CHECK_EQ(hex_to_bytes("f8f5590f9c366b8d1ca7aade83cd78c2d0656b4437ebe702cd627f11d82d0ed0", expected), 32);
+        CHECK_BYTES(out, expected, 32);
+        free(zeros);
+    }
+#endif
+    const size_t half      = (size_t)1 << 31;
+    uint8_t     *salt_info = calloc(half, 1);         /* the salt and the info: the same zeros */
+    if (salt_info == NULL) {
+        printf("    (HKDF skipped: %zu bytes could not be allocated)\n", half);
+        return;
+    }
+    memset(out, 0xEE, sizeof out);
+    CHECK(hkdf_sha256(salt_info, half, key, 22, salt_info, half, out, 32));
+    CHECK_EQ(hex_to_bytes("5878928d3555a36889381ebfead79d1a2816dee97263132714a6bfd67f626ac8", expected), 32);
+    CHECK_BYTES(out, expected, 32);
+    free(salt_info);
+}
+#endif
 
 /** Requests beyond one block are refused: false, and the requested bytes zeroed rather than left as they were. */
 static void test_hkdf_refuses_long_output(void)
@@ -248,6 +288,9 @@ static const test_case_t tests[] = {
     TEST(test_hkdf_case_3),
     TEST(test_hkdf_wycheproof),
     TEST(test_hkdf_refuses_long_output),
+#if LONG_TEST
+    TEST(test_inputs_over_2_gib),
+#endif
 };
 
 TEST_MAIN(tests)

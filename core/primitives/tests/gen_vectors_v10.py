@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """gen_vectors_v10.py -- expected values for the primitives added for protocol version 10.
 
-    python3 -I gen_vectors_v10.py PATH/TO/ref vectors/ [PATH/TO/acvp-json-dir]
+    python3 -I gen_vectors_v10.py PATH/TO/ref_python vectors/ [PATH/TO/acvp-json-dir]
 
 Writes into vectors/:
 
@@ -9,7 +9,9 @@ Writes into vectors/:
     mlkem1024_vectors.h    ML-KEM-1024 from kyber-py's seeded internal forms
     kdf10_vectors.h        the version-10 key derivations, from ref_python/guard_ref.py
     exchange10_vectors.h   the version-10 era exchange (X25519 + ML-KEM-1024), from ref_python/guard_ref.py
-    cell_vectors.h         sealed cells, from ref_python/guard_ref.py
+    cell_vectors.h         sealed cells, packing, sealed records (SEAL-1) and a policy, from ref_python/guard_ref.py
+
+Exits with an error, writing none of the last three, if ref_python/guard_ref.py cannot be imported.
     mlkem1024_acvp.h       NIST ACVP vectors, only if the third argument names a directory holding
                            ML-KEM-keyGen-FIPS203.json and ML-KEM-encapDecap-FIPS203.json
                            (internalProjection.json of each, from github.com/usnistgov/ACVP-Server)
@@ -184,7 +186,7 @@ if ACVP:
     acvp_vectors()
 try:
     import guard_ref                                                   # ref_python/guard_ref.py: the version-10 reference
-except ImportError:
-    print("note: ref_python/guard_ref.py not found; kdf10, exchange10 and cell vectors not written", file=sys.stderr)
-else:
-    guard_ref.write_vectors(OUT, write, c_array, pattern)
+except ImportError as e:
+    # Not a note: a run that skipped these would leave the guard's vectors stale and still succeed.
+    sys.exit(f"gen_vectors_v10.py: cannot import guard_ref from {REF} ({e}); kdf10, exchange10 and cell vectors not written")
+guard_ref.write_vectors(OUT, write, c_array, pattern)

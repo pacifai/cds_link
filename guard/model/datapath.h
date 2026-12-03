@@ -8,7 +8,15 @@
  *                   (accelerator guard,                    ^
  *                    guarded profile)            CTRL and FILL cells
  *
- *   dp_pop_tlp <-- [filter, unseal] <-- from_tunnel <-- unpack <-- open <-- dp_rx_cell
+ *   dp_pop_tlp <-- [unseal] <-- from_tunnel <-- [filter] <-- unpack <-- open <-- dp_rx_cell
+ *
+ * At an accelerator guard under a guarded policy the allow-list judges each
+ * inbound TLP as it arrives, and the credit for inbound bytes goes back as
+ * they arrive, not when the accelerator takes them: so nothing the host sees
+ * depends on when the accelerator takes its TLPs (SPEC/PROTOCOL-guard.md 5.3,
+ * 6.4).  The price: what the accelerator does not take in time is lost.
+ * Elsewhere the filter, if any, judges a TLP when the local side takes it,
+ * and credit goes back then, so no TLP is ever lost.
  *
  * Four calls are the datapath's whole outside: a cell out and a cell in on
  * the tunnel hop, a TLP in and a TLP out on the local side.  Everything
@@ -53,24 +61,34 @@ typedef struct {
                                 /* before a key change fails the next cell's tag (formal/CdsLink/Guard/Tunnel) */
 } lane_t;
 
+/* Which root the cached restore key was derived from (governor_t.restore_root). */
+enum { RESTORE_KEY_NONE = 0, RESTORE_KEY_SEAL = 1, RESTORE_KEY_UNSEAL = 2 };
+
 /* The accelerator guard's governor, and the seal keys (governor.c). */
 typedef struct {
-    policy_t   policy;
-    bool       loaded;
-    uint32_t   interval_cells;          /* cell times per release interval                                    */
-    uint32_t   into_interval;           /* cell times into the current one                                    */
-    uint32_t   refill;                  /* bytes the bucket gains per interval, the pattern charge taken off  */
-    uint32_t   tokens;                  /* the bucket: readable bytes that may leave                          */
-    key_slot_t seal;                    /* this run's seal key                                                */
-    uint8_t    seal_run_id[32];
-    uint64_t   seal_sequence;           /* records sealed in this run                                         */
-    uint64_t   seal_position;           /* records written to the window since power-on: where the next goes  */
-    key_slot_t unseal;                  /* the seal key of the run whose records are being restored           */
-    uint8_t    unseal_run_id[32];
-    bool       unseal_refused;          /* firmware could not derive that run's key                           */
-    bool       unseal_wanted;           /* a record waits for another run's key                               */
-    uint8_t    unseal_wanted_run_id[32];
-    byteq_t    held;                    /* outbound TLPs waiting for release: class (1) || 0 (1) || length (2) || TLP */
+    policy_t        policy;
+    bool            loaded;
+    uint32_t        interval_cells;     /* cell times per release interval: the era over the intervals, rounded up */
+    uint32_t        into_interval;      /* cell times into the current one                                    */
+    uint32_t        refill;             /* bytes the bucket gains per interval, the pattern charge taken off  */
+    uint32_t        tokens;             /* the bucket: readable bytes that may leave                          */
+    key_slot_t      seal;               /* this run's seal root, and the records' nonce salt                  */
+    uint8_t         seal_run_id[32];
+    uint64_t        seal_sequence;      /* records sealed in this run                                         */
+    aes256gcm_key_t seal_epoch_key;     /* the key of the epoch records are being sealed in                   */
+    uint64_t        seal_epoch;         /* which epoch that is, if seal_epoch_valid                           */
+    bool            seal_epoch_valid;
+    uint64_t        seal_position;      /* records released to the window since power-on: where the next goes */
+    key_slot_t      unseal;             /* the seal root of the run whose records are being restored          */
+    uint8_t         unseal_run_id[32];
+    bool            unseal_refused;     /* firmware could not derive that run's root                          */
+    bool            unseal_wanted;      /* a record waits for another run's root                              */
+    uint8_t         unseal_wanted_run_id[32];
+    aes256gcm_key_t restore_key;        /* the epoch key the last restored record needed, kept for the next   */
+    uint64_t        restore_epoch;
+    uint8_t         restore_root;       /* RESTORE_KEY_*: the root it came from; NONE if nothing is cached    */
+    byteq_t         held;               /* outbound TLPs waiting for release: class (1) || 0 (1) || length (2) ||
+                                           the TLP; for a sealed record, the record, made a TLP on release    */
 } governor_t;
 
 struct datapath {
@@ -89,7 +107,8 @@ struct datapath {
     /* Flow control across the tunnel. */
     size_t         tx_credit;           /* bytes this guard may still send before the far guard returns credit */
     size_t         rx_outstanding;      /* bytes received and not yet returned as credit                       */
-    size_t         credit_owed;         /* bytes handed to the local side since the last credit return         */
+    size_t         credit_owed;         /* bytes freed since the last credit return: taken by the local side,  */
+                                        /* or, where gov_active(), received                                    */
 
     byteq_t        to_tunnel;           /* inner TLPs waiting for DATA cells                                   */
     size_t         pack_remaining;      /* bytes of the TLP now being sent that are still queued               */
@@ -163,7 +182,14 @@ bool dp_link_up(const datapath_t *dp);
 /** A new run: what the governor forgets (held TLPs, seal keys) and what it keeps (bucket, clock, window position). */
 void gov_restart(datapath_t *dp);
 
-/** Whether outbound TLPs go through the governor: an accelerator guard under a guarded policy. */
+/** Wipes the cached restore key: a seal root it may come from was written (SEAL_KEY, UNSEAL_KEY). */
+void gov_forget_restore_key(governor_t *g);
+
+/**
+ * Whether the governor stands between the tunnel and the local side: an accelerator guard under a
+ * guarded policy.  Outbound TLPs then go through the governor, and inbound TLPs are judged, and
+ * their credit returned, as they arrive.
+ */
 bool gov_active(const datapath_t *dp);
 
 /**
@@ -185,8 +211,22 @@ typedef enum {
 } gov_verdict_t;
 
 /**
- * Judges one inbound TLP before the local side sees it: the allow-list, and the restore of sealed
- * records.  A refused request that needs an answer gets one, sent back through the tunnel.
+ * Judges one inbound TLP as it arrives from the tunnel, where gov_active(): kept for the accelerator
+ * (allowed, or a record offered for restore) or refused.  A refused request that needs an answer gets
+ * it at once, into to_tunnel; if there is no room there it gets none, and the refusal is counted as
+ * dropped.  What this decides, and when, depends on the TLP and on to_tunnel only, never on how fast
+ * the accelerator takes what is kept.
+ *
+ * @param tlp     the TLP
+ * @param length  its length, which unpack has checked
+ * @return true to keep it
+ */
+bool gov_arrival(datapath_t *dp, const uint8_t *tlp, size_t length);
+
+/**
+ * Judges one inbound TLP as the local side takes it: the restore of sealed records; and at a host
+ * guard with allow-list rows, the allow-list, a refused request that needs an answer getting one
+ * back through the tunnel.  Where gov_active() the allow-list has already judged it (gov_arrival).
  *
  * @param tlp      the TLP
  * @param info     tlp_parse of it

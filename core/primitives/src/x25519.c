@@ -56,6 +56,9 @@ static const fe A24 = { 0xDB41, 1 };   /* 121665 = 0x1DB41 */
  * are made non-negative first by adding 2^16, which the carry removes).
  * The carry out of limb 15 is folded back into limb 0 times 38.
  *
+ * The carry c can be negative, so it is scaled by multiplying: shifting a
+ * negative value left is undefined in C.
+ *
  * @param o  the element, normalized in place
  */
 static void carry(fe o)
@@ -64,7 +67,7 @@ static void carry(fe o)
         o[i] += (int64_t)1 << 16;
         int64_t c = o[i] >> 16;
         o[(i + 1) * (i < 15)] += c - 1 + 37 * (c - 1) * (i == 15);   /* next limb, or limb 0 times 38 */
-        o[i] -= c << 16;
+        o[i] -= c * 65536;                                             /* c * 2^16 */
     }
 }
 

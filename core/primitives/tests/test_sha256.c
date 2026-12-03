@@ -10,6 +10,8 @@
  *  - NIST, SHA-2 Additional Algorithm Examples (SHA2_Additional.pdf), SHA-256
  *    test data #1 - #10, and #11 - #13 under `make longtest`:
  *    https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/SHA2_Additional.pdf
+ *  - Python's hashlib, for the one-call digest of 2^32 + 3 zero bytes
+ *    under `make longtest`
  */
 
 #include "test_main.h"
@@ -153,6 +155,29 @@ static void test_nist_long_messages(void)
         CHECK_BYTES(digest, expected, SHA256_DIGEST_BYTES);
     }
 }
+
+/**
+ * One call over 2^32 + 3 bytes, a length 32 bits cannot hold: sha256() takes any size_t (the
+ * default backend hands RFC 6234's code, whose lengths are 32-bit, the message in pieces).
+ * The message is zeros from calloc, which most systems map lazily.  Hashing it whole takes
+ * about ten seconds; it is skipped where size_t has 32 bits or the memory is not there.
+ */
+static void test_one_call_over_4_gib(void)
+{
+#if SIZE_MAX > UINT32_MAX
+    const size_t length = ((size_t)1 << 32) + 3;
+    uint8_t     *zeros  = calloc(length, 1);
+    if (zeros == NULL) {
+        printf("    (skipped: %zu bytes could not be allocated)\n", length);
+        return;
+    }
+    uint8_t expected[SHA256_DIGEST_BYTES], digest[SHA256_DIGEST_BYTES];
+    sha256(zeros, length, digest);
+    CHECK_EQ(hex_to_bytes("930fa067940ff8d9f427e3a116b7598503c70ce7380d66ff65f8de33d558f7f3", expected), 32);
+    CHECK_BYTES(digest, expected, SHA256_DIGEST_BYTES);
+    free(zeros);
+#endif
+}
 #endif
 
 /** Splitting the input at any point gives the same digest as one call. */
@@ -200,6 +225,7 @@ static const test_case_t tests[] = {
     TEST(test_nist_additional_examples),
 #if LONG_TEST
     TEST(test_nist_long_messages),
+    TEST(test_one_call_over_4_gib),
 #endif
     TEST(test_streaming_matches_one_shot),
     TEST(test_padding_boundaries),

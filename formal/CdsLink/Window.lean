@@ -25,6 +25,11 @@ symbols each block holds.  The flag `waited` stands for the loss timeout of `rx_
   delivers the head block.
 * `old_insert_can_drop_complete`: the previous loop pushed out a block holding `k`
   symbols, and from the same state the new loop asks for a drain instead.
+
+Not modelled: the two other ways the window moves.  A rejoin (a packet more than
+`REJOIN_BLOCKS` blocks past `high_block`) and the adoption of a run both restart the window with
+`rx_window_reset`, which clears it without draining it, so a complete block still waiting there
+is lost.  The theorems above are about the insert and the drain only.
 -/
 
 namespace CdsLink.Window

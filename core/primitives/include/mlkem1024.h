@@ -7,15 +7,17 @@
 
 /*
  * mlkem1024.h -- ML-KEM-1024 key encapsulation (FIPS 203): the quantum-safe
- * half of the protocol's key exchange.
+ * half of the guard's key exchange.
  *
  * A key encapsulation mechanism is public-key encryption of a random key:
  * the holder of an encapsulation key ek lets anyone produce a ciphertext
  * and a 32-byte shared secret, and only the matching decapsulation key dk
- * recovers the secret from the ciphertext.  The protocol's quantum-safe
- * mode (secure_link.py, `_KEM` and `Exchange`) uses it once per era in each
- * direction: the receiver of a channel publishes an ML-KEM key beside its
- * X25519 one, and the sender encapsulates to both (PROTOCOL-edge.md section 2).
+ * recovers the secret from the ciphertext.  The guard's protocol
+ * (version 10, guard_ref.py) uses it once per era in each direction, where
+ * the edge link uses the smaller parameter set: the receiver publishes an
+ * ML-KEM key beside its X25519 one, and the sender encapsulates to both
+ * (PROTOCOL-guard.md section 3).  Each guard's identity includes an ML-KEM
+ * key pair as well (section 2.1).
  * These are FIPS 203's "internal" forms, deterministic from their seeds, so
  * that randomness is the caller's and the tests are reproducible.  Key generation takes the
  * two 32-byte seeds d and z, and encapsulation takes the 32-byte message m.

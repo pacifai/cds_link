@@ -20,4 +20,4 @@ core/
 
 `schedule` deals in era secrets, not keys: turning a secret into a key takes a root and a label, which differ between the links.  It was `era.c`'s once-per-era half before the guard needed it; `era.c` is now a wrapper around it and behaves as before.
 
-Tests: the edge link's modes in [../edge/tests](../edge/tests) (`test_exchange`, `test_session`, `test_era`), the guard's in [../guard/tests/test_keys.c](../guard/tests/test_keys.c); both against vectors from the Python references in [../ref](../ref).
+Tests: the edge link's modes in [../edge/tests](../edge/tests) (`test_exchange`, `test_session`, `test_era`), the guard's in [../guard/tests/test_keys.c](../guard/tests/test_keys.c); both against vectors from the Python references in [../ref_python](../ref_python).

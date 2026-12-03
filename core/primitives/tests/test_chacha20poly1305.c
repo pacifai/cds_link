@@ -361,10 +361,14 @@ static void test_aead_seal_vector(void)
     CHECK_BYTES(pt, SUNSCREEN, 114);
 }
 
-/** Any change to ciphertext, tag or associated data is rejected and the output zeroed. */
+/**
+ * Any change to ciphertext, tag, associated data, nonce or key is rejected.  Every rejection
+ * zeroes a separate output buffer; a message opened in place is left as it arrived.
+ */
 static void test_aead_rejects_tampering(void)
 {
-    uint8_t key[32], nonce[12], aad[33], pt[100], ct[100], tag[16], out[100];
+    static const uint8_t zeros[100] = {0};
+    uint8_t key[32], nonce[12], aad[33], pt[100], ct[100], tag[16], out[100], buf[100];
     fill_pattern(key, sizeof key, 1);
     fill_pattern(nonce, sizeof nonce, 2);
     fill_pattern(aad, sizeof aad, 3);
@@ -377,12 +381,7 @@ static void test_aead_rejects_tampering(void)
             ct[i] ^= (uint8_t)(1u << bit);
             memset(out, 0xEE, sizeof out);
             CHECK(!chacha20poly1305_open(key, nonce, aad, sizeof aad, ct, sizeof ct, tag, out));
-            for (size_t z = 0; z < sizeof out; z++) {      /* no byte of a rejected message is released */
-                if (out[z] != 0) {
-                    CHECK_MSG(false, "out[%zu] = 0x%02x after a rejected open (want 0)", z, out[z]);
-                    break;
-                }
-            }
+            CHECK_BYTES(out, zeros, sizeof out);         /* no byte of a rejected message is released */
             ct[i] ^= (uint8_t)(1u << bit);
         }
     }
@@ -390,19 +389,33 @@ static void test_aead_rejects_tampering(void)
     for (size_t i = 0; i < sizeof tag; i++) {
         for (unsigned bit = 0; bit < SHORT_OR_LONG(1, 8); bit++) {
             tag[i] ^= (uint8_t)(0x80u >> bit);
+            memset(out, 0xEE, sizeof out);
             CHECK(!chacha20poly1305_open(key, nonce, aad, sizeof aad, ct, sizeof ct, tag, out));
+            CHECK_BYTES(out, zeros, sizeof out);
             tag[i] ^= (uint8_t)(0x80u >> bit);
         }
     }
-    aad[7] ^= 0x10;                                     /* associated data altered */
-    CHECK(!chacha20poly1305_open(key, nonce, aad, sizeof aad, ct, sizeof ct, tag, out));
-    aad[7] ^= 0x10;
-    nonce[0] ^= 0x01;                                   /* wrong nonce */
-    CHECK(!chacha20poly1305_open(key, nonce, aad, sizeof aad, ct, sizeof ct, tag, out));
-    nonce[0] ^= 0x01;
-    key[31] ^= 0x01;                                    /* wrong key */
-    CHECK(!chacha20poly1305_open(key, nonce, aad, sizeof aad, ct, sizeof ct, tag, out));
-    key[31] ^= 0x01;
+    /* Associated data altered, the wrong nonce, the wrong key. */
+    uint8_t *const altered[] = { &aad[7], &nonce[0], &key[31] };
+    for (size_t i = 0; i < sizeof altered / sizeof altered[0]; i++) {
+        *altered[i] ^= 0x10;
+        memset(out, 0xEE, sizeof out);
+        CHECK(!chacha20poly1305_open(key, nonce, aad, sizeof aad, ct, sizeof ct, tag, out));
+        CHECK_BYTES(out, zeros, sizeof out);
+        *altered[i] ^= 0x10;
+    }
+
+    /* Opened in place, a rejected message is not decrypted: the buffer keeps the ciphertext. */
+    memcpy(buf, ct, sizeof ct);
+    buf[50] ^= 0x01;
+    CHECK(!chacha20poly1305_open(key, nonce, aad, sizeof aad, buf, sizeof buf, tag, buf));
+    buf[50] ^= 0x01;
+    CHECK_BYTES(buf, ct, sizeof ct);
+#if SIZE_MAX > UINT32_MAX
+    /* Longer than P_MAX: refused before anything is read, so the buffer need not be that long. */
+    CHECK(!chacha20poly1305_open(key, nonce, aad, sizeof aad, buf, (size_t)AEAD_MESSAGE_BYTES_MAX + 1, tag, buf));
+    CHECK_BYTES(buf, ct, sizeof ct);
+#endif
 
     CHECK(chacha20poly1305_open(key, nonce, aad, sizeof aad, ct, sizeof ct, tag, out));   /* untouched: opens */
     CHECK_BYTES(out, pt, sizeof pt);

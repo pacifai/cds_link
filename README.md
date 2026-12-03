@@ -1,10 +1,10 @@
 # Cross-Domain Links for SL5 data centers
 
-> **Research prototype.  Not audited; do not deploy.**  This repository explores designs and is not a product.  Its cryptography is implemented here rather than taken from an audited library, much of the code is Claude generated, and the guard has not yet been reviewed by its author (see the note at the end).  The bounds it states hold only under the assumptions written beside them.  It comes with no warranty of any kind.  To report a weakness, see [`SECURITY.md`](SECURITY.md).
+> **Research prototype.  Not audited; do not deploy.**  This repository explores designs and is not a product.  Part of its cryptography is implemented here rather than taken from an audited library (the guard's AES-256-GCM and ML-KEM-1024, the erasure code, the key derivations, and the adapters to the vendored libraries that supply the rest by default), much of the code is Claude generated, and the guard has not yet been reviewed by its author (see the note at the end).  The bounds it states hold only under the assumptions written beside them.  It comes with no warranty of any kind.  To report a weakness, see [`SECURITY.md`](SECURITY.md).
 
-Projects related to the SL5 CDS work at Pacifai: a secure link between an [SL5](https://sl5.org/) weight enclave and the agents that use it, an instrument for measuring the covert channels such a link must bound, and a guard for the PCIe link between a host and an accelerator.
+This corpus contains projects related to the SL5 CDS work at Pacifai: a secure link between an [SL5](https://sl5.org/) weight enclave and the agents that use it, an instrument for measuring the covert channels such a link must bound, and a guard for the PCIe link between a host and an accelerator.
 
-**The edge link** (protocol version 9) is the cross-domain link.  Its main use joins a weight enclave, which holds the model weights, to an agents subnet, whose agents send the enclave requests and read its answers.  The two are usually on one local network, sometimes a wide-area one.  The same link also joins data centers to one another, or a data center to the Internet, over the Internet or another network such as a private line.  It is designed for the open Internet.
+**The edge link** (protocol version 9) is the cross-domain link.  Its main use joins a weight enclave, which holds the model weights, to an agents subnet, whose agents send the enclave requests and read its answers.  The two are usually on one local network, sometimes a wide-area one.  The same link also joins data centers to one another, or a data center to the Internet, over the Internet or another network such as a private line.  It may also function over the open Internet.
 
 It is two one-way data diodes.  Each sends fixed-size packets at a constant rate, authenticated and encrypted under keys that change about once a second, and repairs losses by erasure coding, never by acknowledgements.  The key exchange is quantum-safe (X25519 with ML-KEM-768); the older classical mode is deprecated and switched off.  The link carries one byte stream each way; the gateways that would let many agents share it belong to the application and are not built.
 
@@ -30,7 +30,7 @@ cds_link/
 │   ├── PROTOCOL-guard.md     the guard's protocol (version 10)
 │   └── REGISTERS.md          the guard's register map: all that its firmware may do to its datapath
 ├── core/                     shared by both links: C11, no allocation
-│   ├── primitives/           cryptography, erasure code and key derivations, with vendored libraries to check against
+│   ├── primitives/           cryptography (by default mostly from vendored libraries), erasure code, key derivations
 │   └── include/, src/        the era exchange, long-term identities, the once-per-era key schedule
 ├── edge/                     the edge link's C peer, `cdslink`, and its tests
 ├── guard/                    the guard

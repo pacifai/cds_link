@@ -15,7 +15,7 @@ Access: **R** firmware reads, **W** firmware writes, **RC** read clears, **WO** 
 | 0x010 | `CELL_TIMES` | R | `csr_status` | Cell times since power-on, 64 bits: the datapath's clock, and the era clock's source |
 | 0x018 | `RX_OPENED` | R | `csr_status` | Cells opened since the last RESTART, 64 bits |
 | 0x020 | `ALARMS` | RC | `csr_alarms` | bit 0 tag.  bit 1 protocol.  bit 2 key limit.  bit 3 control overflow.  bit 4 cap.  bit 5 filter.  bit 6 unseal.  Bits 0 to 3 mean the run has ended: the receive lane has wiped its keys (bits 0, 1, 3) or the lane concerned has (bit 2) |
-| 0x028 | `RESTART` | W | `csr_restart` | Any write ends the run: both lanes, the seal and unseal keys, the HELLO received, both control queues, every queued TLP and the flow-control state are wiped; the policy is unloaded; data is disabled.  The governor's bucket, its clock and the sealed window's position are kept |
+| 0x028 | `RESTART` | W | `csr_restart` | Any write ends the run: both lanes, the seal and unseal roots and the record keys derived from them, the HELLO received, both control queues, every queued TLP (records the governor still held among them) and the flow-control state are wiped; the policy is unloaded; data is disabled.  The governor's bucket, its clock and the sealed window's position (the records released since power-on) are kept |
 
 ## Configuration (strapped or written once before the first run)
 
@@ -54,21 +54,23 @@ Control messages and HELLOs are the only cell contents firmware ever sees or sup
 
 | Offset | Register | Access | C call | Contents |
 |---|---|---|---|---|
-| 0x300 | `POLICY` | W | `csr_policy_load` | The policy's 224 canonical bytes ([policy.c](../guard/model/policy.c)).  Refused, with a status bit, if `policy_check` refuses it.  One per run: RESTART unloads it |
+| 0x300 | `POLICY` | W | `csr_policy_load` | The policy's 224 canonical bytes ([policy.c](../guard/model/policy.c)); an allow-list row's kinds are bits: 1 read, 2 write, 4 I/O, 8 configuration, 16 completion, 32 message, 64 other, 128 atomic (AtomicOps and deferrable memory writes).  Refused, with a status bit, if `policy_check` refuses it (numbers the cap's accounting cannot cover; a window, or the restore base, not on 4 KiB pages) or if this run has a policy already.  One per run: RESTART unloads it.  Written before any era key: a DATA cell that arrives with no policy loaded ends the run |
 | 0x3F0 | `DATA_ENABLE` | W | `csr_data_enable` | bit 0: TLPs may flow once both lanes are on era keys.  No effect while no policy is loaded |
-| 0x400 | `SEAL_KEY` | WO | `csr_seal_key_write` | Run id (32), key (32), salt (4): what this run's sealed records are written under.  Restarts the record sequence number |
+| 0x400 | `SEAL_KEY` | WO | `csr_seal_key_write` | Run id (32), seal root (32), salt (4): what this run's sealed records are written under.  The datapath derives from the root the key of each epoch of 2^24 records as it needs it ([PROTOCOL-guard.md, section 6.2](PROTOCOL-guard.md#62-sealed-records)).  Restarts the record sequence number |
 | 0x450 | `UNSEAL_WANTED` | R | `csr_unseal_wanted` | A valid bit and the run id (32) of a record that is waiting to be restored |
-| 0x480 | `UNSEAL_KEY` | WO | `csr_unseal_key_write` | Run id (32), key (32), salt (4), and a bit "no key": the answer to `UNSEAL_WANTED`.  With "no key" the waiting record is refused |
+| 0x480 | `UNSEAL_KEY` | WO | `csr_unseal_key_write` | Run id (32), that run's seal root (32), salt (4), and a bit "no key": the answer to `UNSEAL_WANTED`.  With "no key" the waiting record is refused |
 
 ## Counters
 
-Read-only, 64 bits each, from power-on, at 0x800 onward in the order of `csr_counters_t` in [csr.h](../guard/fw/csr.h): cells sent in all and by kind (hello, data, control, fill), data bytes sent, transmit key changes; the same for the receive side, and cells refused; TLPs taken, delivered and refused from the local side, bytes lost with runs that ended; sealed records and bytes, readable TLPs and bytes, waits for the cap; inbound TLPs refused by the allow-list; records restored and records refused for restore.
+Read-only, 64 bits each, from power-on, at 0x800 onward in the order of `csr_counters_t` in [csr.h](../guard/fw/csr.h): cells sent in all and by kind (hello, data, control, fill), data bytes sent, transmit key changes; the same for the receive side, and cells refused; TLPs taken, delivered and refused from the local side, bytes lost with runs that ended; sealed records and bytes, readable TLPs and bytes, waits for the cap; inbound TLPs refused by the allow-list; records restored and records refused for restore; then, at an accelerator guard under a guarded policy ([PROTOCOL-guard.md, sections 5.3 and 6.4](PROTOCOL-guard.md#53-flow-control)), `inbound_dropped`, inbound TLPs lost because the queue towards the accelerator was full, and `refusals_dropped`, refusals not sent because the queue towards the tunnel was full.
 
 Counters are numbers only.  None of them counts anything about the contents of a DATA cell beyond its length.
+
+`inbound_dropped` says how far the accelerator fell behind in taking TLPs, which the accelerator decides.  Firmware must never send it, or anything that follows from it, towards the host: that would reopen the channel that returning credit as TLPs arrive closes.
 
 ## What is not here
 
 - No way to read or write an inner TLP, a DATA cell, or either TLP queue.
-- No way to read a key slot, the seal keys, or a lane's counter.
+- No way to read a key slot, a seal root, a record key, or a lane's counter.
 - No way to send a cell of firmware's making other than a HELLO or a control message.
 - No way to change `KEY_CELLS_MAX`, the governor's bucket or its clock.

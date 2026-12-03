@@ -93,20 +93,20 @@ static void test_hmac_agrees(void)
     }
 }
 
-/** HKDF-SHA256 for every output length this library allows, with and without salt and info. */
+/** HKDF-SHA256 for every output length this library allows, with and without salt and info (a salt past the block size included). */
 static void test_hkdf_agrees(void)
 {
-    uint8_t salt[40], ikm[80], info[50], ours[32], theirs[32];
+    uint8_t salt[99], ikm[80], info[50], ours[32], theirs[32];
     fill_pattern(salt, sizeof salt, 4);
     fill_pattern(ikm, sizeof ikm, 5);
     fill_pattern(info, sizeof info, 6);
-    for (size_t salt_len = 0; salt_len <= sizeof salt; salt_len += 20) {
+    for (size_t salt_len = 0; salt_len <= sizeof salt; salt_len += 33) {
         for (size_t info_len = 0; info_len <= sizeof info; info_len += 25) {
             for (size_t okm_len = 1; okm_len <= 32; okm_len++) {
                 memset(ours, 0xAA, sizeof ours);
                 memset(theirs, 0x55, sizeof theirs);
-                hkdf_sha256(salt, salt_len, ikm, sizeof ikm, info, info_len, ours, okm_len);
-                lib_hkdf_sha256(salt, salt_len, ikm, sizeof ikm, info, info_len, theirs, okm_len);
+                CHECK(hkdf_sha256(salt, salt_len, ikm, sizeof ikm, info, info_len, ours, okm_len));
+                CHECK(lib_hkdf_sha256(salt, salt_len, ikm, sizeof ikm, info, info_len, theirs, okm_len));
                 CHECK_BYTES(ours, theirs, okm_len);
             }
         }
@@ -161,7 +161,7 @@ static void test_poly1305_agrees(void)
             poly1305_final(&ctx, ours);
             CHECK_BYTES(ours, theirs, 16);
 
-            uint64_t lib_ctx[LIB_POLY1305_CTX_BYTES / 8];   /* 8-byte aligned storage for the library's context */
+            uint64_t lib_ctx[(LIB_POLY1305_CTX_BYTES + 7) / 8];   /* room for the library's context, rounded up to whole words */
             lib_poly1305_init(lib_ctx, key);
             lib_poly1305_update(lib_ctx, data, len % 5);
             lib_poly1305_update(lib_ctx, data + len % 5, len - len % 5);

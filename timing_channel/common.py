@@ -4,16 +4,29 @@ common.py - shared utilities for side-channel capacity measurement.
 Pure stdlib. Core pieces:
   * mixed-radix block coder  -> arbitrary alphabets (any M, any field widths),
     one carrier per block so symbol errors stay local (graceful BER curve).
-  * capacity math            -> M-ary symmetric channel + per-bit BSC.
+  * capacity math            -> the measured channel's capacity (Blahut-Arimoto
+    on the confusion matrix), the M-ary symmetric channel, per-bit BSCs.
   * dimension spec           -> the single source of truth for which covert
     dimensions a run uses and in what order (client and server both build it
     from the same config, so encode/decode orderings always match).
 """
 from __future__ import annotations
+import collections
 import math
 import random
 import secrets
 import time
+
+# The carrier index: 2 bytes in a UDP datagram, the TCP source port in tcp mode, where 0 is the
+# start marker.  A run of more carriers than this would reuse indices, so none is started.
+MAX_CARRIERS = 0xFFFF
+
+
+def check_carrier_count(n_carriers: int) -> None:
+    """Refuse a run the carrier index cannot number, before anything is sent."""
+    if n_carriers > MAX_CARRIERS:
+        raise ValueError(f"this run needs {n_carriers:,} carriers, more than the {MAX_CARRIERS:,} the "
+                         f"2-byte carrier index can number: use a smaller --payload-bytes, or more bits per carrier")
 
 
 # --------------------------------------------------------------------------- #
@@ -144,7 +157,10 @@ def capacity_mary(M: int, p_symbol_error: float) -> float:
     Errors assumed uniform over the other M-1 symbols:
         C = log2(M) - H2(p) - p*log2(M-1)
     Reduces to the BSC 1-H2(p) at M=2; equals log2(M) at p=0 and 0 at the
-    fully-random error rate p=(M-1)/M.
+    fully-random error rate p=(M-1)/M.  Of all channels with that symbol-error
+    rate under a uniform input it is the worst (Fano's inequality): a channel
+    whose errors have structure (sizes rounded, gaps off by one) carries more,
+    which is what capacity_measured() finds.
     """
     if M < 2:
         return 0.0
@@ -157,6 +173,106 @@ def capacity_mary(M: int, p_symbol_error: float) -> float:
 def capacity_bits(width: int, p_bit_error: float) -> float:
     """Capacity (bits/symbol) of a `width`-bit field as width parallel BSCs."""
     return width * (1.0 - binary_entropy(p_bit_error))
+
+
+def blahut_arimoto(rows: dict, tol: float = 1e-3, max_iter: int = 2000) -> float:
+    """Capacity in bits of the discrete memoryless channel whose input x has the output
+    distribution rows[x] ({output: probability}), by the Blahut-Arimoto iteration.  Every step
+    brackets the capacity: it lies between log2(sum_x p(x) 2^D(x)) and max_x D(x), D(x) the
+    divergence of row x from the output distribution p induces.  The least upper end seen is
+    returned, once the bracket is narrower than tol or after max_iter steps, so the figure is never
+    below the capacity of `rows`."""
+    xs = list(rows)
+    if len(xs) < 2:
+        return 0.0
+    index: dict = {}
+    w_rows = [[(index.setdefault(y, len(index)), w) for y, w in rows[x].items() if w > 0] for x in xs]
+    neg_h = [sum(w * math.log2(w) for _, w in r) for r in w_rows]      # -H(Y | X = x)
+    p = [1.0 / len(xs)] * len(xs)
+    upper = math.log2(len(xs))
+    for _ in range(max_iter):
+        q = [0.0] * len(index)
+        for px, r in zip(p, w_rows):
+            for j, w in r:
+                q[j] += px * w
+        log_q = [math.log2(v) if v > 0 else -1074.0 for v in q]
+        d = [nh - sum(w * log_q[j] for j, w in r) for nh, r in zip(neg_h, w_rows)]
+        upper = min(upper, max(d))
+        z = [px * 2.0 ** min(dx, 1000.0) for px, dx in zip(p, d)]
+        total = sum(z)
+        if upper - math.log2(total) < tol:
+            break
+        p = [v / total for v in z]
+    return max(upper, 0.0)
+
+
+def channel_rows(sent_col: list, recv_col: list) -> dict:
+    """The measured channel: for each symbol sent, the frequencies of what was received for it.
+    An erased carrier (-1, None) is an output of its own: an erasure carries information only if
+    some symbols are erased more often than others."""
+    counts: dict = collections.defaultdict(collections.Counter)
+    for x, y in zip(sent_col, recv_col):
+        counts[x][-1 if y is None or y < 0 else y] += 1
+    return {x: {y: c / sum(ys.values()) for y, c in ys.items()} for x, ys in counts.items()}
+
+
+def capacity_measured(sent_col: list, recv_col: list, seed: int = 0) -> tuple:
+    """(capacity, chance) in bits per carrier of the channel a run measured: the Blahut-Arimoto
+    capacity of its confusion matrix, the frequencies of what was received for each symbol sent.
+
+    The capacity of frequencies from a finite run errs upward: a few carriers per symbol read
+    chance agreement as structure, so a channel that carries nothing measures as carrying some.
+    `chance` is the size of that error: the same figure for the received column shuffled against
+    the sent one (fixed seed), which keeps the alphabet and the number of carriers and destroys
+    whatever the channel carried.  The capacity is not reduced by it: as a leak figure it errs on
+    the high side."""
+    n = min(len(sent_col), len(recv_col))
+    sent, recv = list(sent_col[:n]), list(recv_col[:n])
+    cap = blahut_arimoto(channel_rows(sent, recv))
+    shuffled = list(recv)
+    random.Random(seed).shuffle(shuffled)
+    chance = blahut_arimoto(channel_rows(sent, shuffled))
+    return cap, chance
+
+
+# A run too short for its alphabet cannot show a channel's structure: the confusion matrix of n
+# carriers has at most n distinct values in it, so its capacity cannot exceed log2 of those, and a
+# padded size or a jittered gap looks no different from noise.  Such a run measures nothing about
+# the channel above that, and the figure for the dimension is log2(M), the most it could carry.
+CARRIERS_PER_VALUE = 10           # fewer carriers than this per distinct value: the run is short
+SHORT_MARGIN = 0.25               # bits: an estimate this close to log2(values) is at the ceiling
+
+
+def run_too_short(sent_col: list, recv_col: list, measured: float, M: int) -> bool:
+    """True when the measured capacity sits at the ceiling the run's own size puts on it: within
+    SHORT_MARGIN of log2(k), k the fewer of the distinct values sent and received (k < M), with
+    fewer than CARRIERS_PER_VALUE carriers per value."""
+    n = min(len(sent_col), len(recv_col))
+    if n == 0:
+        return True
+    k = min(len(set(sent_col[:n])), len({-1 if y is None or y < 0 else y for y in recv_col[:n]}))
+    return k < M and n < CARRIERS_PER_VALUE * k and measured >= math.log2(k) - SHORT_MARGIN
+
+
+def capacity_bitwise(width: int, sent_col: list, recv_col: list) -> float:
+    """Capacity (bits/carrier) of a `width`-bit field as `width` binary symmetric channels, each
+    bit position with its own measured error rate, over the carriers received and scaled by the
+    fraction received (an erased carrier is an erasure, not `width` bit flips).  Bits that a path
+    rewrites cost only themselves: a field whose top half survives scores half its width, where one
+    error rate for the whole field would score it near zero.  The finite-run error is upward, as
+    for capacity_measured (1 - H2 of a measured rate exceeds it on average)."""
+    n = min(len(sent_col), len(recv_col))
+    flips, received = [0] * width, 0
+    for x, y in zip(sent_col[:n], recv_col[:n]):
+        if y is None or y < 0:
+            continue
+        diff = (int(x) ^ int(y)) & ((1 << width) - 1)
+        received += 1
+        for b in range(width):
+            flips[b] += (diff >> b) & 1
+    if not received:
+        return 0.0
+    return (received / n) * sum(1.0 - binary_entropy(f / received) for f in flips)
 
 
 # --------------------------------------------------------------------------- #
@@ -203,40 +319,47 @@ def build_dimensions(mode: str, M: int, length_radix: int,
 # --------------------------------------------------------------------------- #
 # Scoring a run from sent vs received carrier digit-columns
 # --------------------------------------------------------------------------- #
-def score_dimension(dim: dict, sent_col: list, recv_col: list) -> dict:
-    """Per-dimension error + capacity (bits/carrier) from aligned digit columns."""
+def score_dimension(dim: dict, sent_col: list, recv_col: list, seed: int = 0) -> dict:
+    """Per-dimension error and capacity (bits/carrier) from aligned digit columns.
+
+    cap_bits is an estimate of the capacity of the channel the run measured, made to err upward
+    since it bounds a leak:
+      mary  the capacity of the measured confusion matrix (capacity_measured), and never less than
+            the M-ary symmetric channel at the measured symbol-error rate (capacity_mary, the least
+            any channel with that error rate carries); log2(M) when the run is too short for the
+            alphabet to show the channel (run_too_short).
+      bits  each bit position a binary symmetric channel of its own (capacity_bitwise).
+    chance_bits is the same estimate for the received column shuffled against the sent one: what
+    the run would report for a channel that carries nothing, the size of the upward error.
+    `short` marks a dimension scored as log2(M) because the run was too short."""
     kind, param = dim["model"]
     n = min(len(sent_col), len(recv_col))
+    sent, recv = list(sent_col[:n]), list(recv_col[:n])
     if kind == "mary":
-        errs = sum(1 for i in range(n) if sent_col[i] != recv_col[i])
+        errs = sum(1 for x, y in zip(sent, recv) if x != y)
         ser = errs / n if n else 1.0
-        cap = capacity_mary(param, ser)
         raw = math.log2(param)
-        return {"name": dim["name"], "raw_bits": raw, "err": ser,
-                "err_label": "SER", "cap_bits": cap}
+        measured, chance = capacity_measured(sent, recv, seed) if n else (0.0, 0.0)
+        cap = min(raw, max(measured, capacity_mary(param, ser)))
+        short = cap < raw - 1e-9 and run_too_short(sent, recv, measured, param)
+        if short:
+            cap = raw
+        return {"name": dim["name"], "raw_bits": raw, "err": ser, "err_label": "SER",
+                "cap_bits": cap, "chance_bits": min(chance, raw), "short": short}
     else:  # 'bits'
         width = param
         bit_errs = 0              # every bit not delivered correctly, an erased carrier's included
-        received, received_errs = 0, 0
-        for i in range(n):
-            if recv_col[i] >= 0:
-                x = (int(sent_col[i]) ^ int(recv_col[i])) & ((1 << width) - 1)
-                received += 1
-                received_errs += bin(x).count("1")
-                bit_errs += bin(x).count("1")
-            else:
+        for x, y in zip(sent, recv):
+            if y is None or y < 0:
                 bit_errs += width
+            else:
+                bit_errs += bin((int(x) ^ int(y)) & ((1 << width) - 1)).count("1")
         ber = bit_errs / (n * width) if n else 1.0
-        # An erased carrier is an erasure, not a bit flip: it carries nothing.  Scoring it as
-        # all bits wrong and applying the symmetric 1 - H2(p) would credit a channel that loses
-        # everything with full capacity.  So: binary symmetric channel over the received carriers,
-        # scaled by the fraction received.
-        if received:
-            cap = (received / n) * capacity_bits(width, received_errs / (received * width))
-        else:
-            cap = 0.0
-        return {"name": dim["name"], "raw_bits": float(width), "err": ber,
-                "err_label": "BER", "cap_bits": cap}
+        shuffled = list(recv)
+        random.Random(seed).shuffle(shuffled)
+        return {"name": dim["name"], "raw_bits": float(width), "err": ber, "err_label": "BER",
+                "cap_bits": capacity_bitwise(width, sent, recv),
+                "chance_bits": capacity_bitwise(width, sent, shuffled), "short": False}
 
 
 # --------------------------------------------------------------------------- #

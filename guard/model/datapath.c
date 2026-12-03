@@ -88,7 +88,10 @@ void dp_init(datapath_t *dp, const dp_config_t *cfg)
 /* Transmit                                                                 */
 /* ------------------------------------------------------------------------ */
 
-/* The credit this cell returns: what the local side has taken since the last cell, in whole units. */
+/*
+ * The credit this cell returns, in whole units: what the local side has taken since the last cell or,
+ * where gov_active(), what arrived (dp_pop_tlp says why).
+ */
 static uint8_t take_credit(datapath_t *dp)
 {
     size_t units = dp->credit_owed / CREDIT_UNIT_BYTES;
@@ -189,6 +192,27 @@ bool dp_tx_cell(datapath_t *dp, uint8_t out[CELL_WIRE_BYTES])
 /* ------------------------------------------------------------------------ */
 
 /*
+ * One inbound TLP is complete.  Where the governor is active it is judged now, as it arrives: whether
+ * it is refused, and when its refusal goes back, then depend on the host's traffic alone, never on when
+ * the accelerator takes its TLPs.  What is kept and finds no room is lost, unanswered: credit went back
+ * as it arrived, so room is not certain here.
+ */
+static void arrived(datapath_t *dp, const uint8_t *tlp, size_t length)
+{
+    if (gov_active(dp)) {
+        if (!gov_arrival(dp, tlp, length)) {
+            return;
+        }
+        if (byteq_room(&dp->from_tunnel) < length) {
+            dp->n.inbound_dropped++;
+            return;
+        }
+    }
+    /* Elsewhere room is certain: what from_tunnel holds is part of rx_outstanding, which the window bounds. */
+    byteq_put(&dp->from_tunnel, tlp, length);
+}
+
+/*
  * Takes the inner TLP bytes of one DATA cell.  False if the cell breaks the framing or flow-control
  * rules, which an honest far guard never does.
  */
@@ -203,6 +227,9 @@ static bool unpack(datapath_t *dp, const cell_plain_t *cell)
     }
     dp->rx_outstanding += n;
     dp->n.rx_data_bytes += n;
+    if (gov_active(dp)) {
+        dp->credit_owed += n;                            /* returned on arrival, every byte: see dp_pop_tlp */
+    }
 
     size_t at = 0;
     while (at < n) {
@@ -221,8 +248,7 @@ static bool unpack(datapath_t *dp, const cell_plain_t *cell)
         dp->assembly_have += take;
         at += take;
         if (dp->assembly_have == dp->assembly_need) {
-            /* Room is certain: what from_tunnel holds is part of rx_outstanding, which the window bounds. */
-            byteq_put(&dp->from_tunnel, dp->assembly, dp->assembly_need);
+            arrived(dp, dp->assembly, dp->assembly_need);
             dp->assembly_have = dp->assembly_need = 0;
         }
     }
@@ -302,8 +328,13 @@ void dp_rx_cell(datapath_t *dp, const uint8_t in[CELL_WIRE_BYTES])
     bool ok = dp->tx_credit <= RX_WINDOW_BYTES;          /* more credit than was ever granted */
 
     if (ok && cell.type == CELL_DATA) {
+        /*
+         * No application data under K0, nor before this run's policy is loaded: how inbound TLPs are
+         * judged and credited depends on it.  A pair of honest guards never meets the second rule: a
+         * DATA cell needs an era key, and firmware loads the run's policy before it writes any.
+         */
         dp->n.rx_data++;
-        ok = lane->cur.era_key && unpack(dp, &cell);     /* no application data under K0 */
+        ok = lane->cur.era_key && dp->gov.loaded && unpack(dp, &cell);
     } else if (ok && cell.type == CELL_CTRL) {
         dp->n.rx_ctrl++;
         if (dp->ctrl_rx_count == CTRL_QUEUE_SLOTS) {
@@ -349,6 +380,17 @@ bool dp_push_tlp(datapath_t *dp, const uint8_t *tlp, size_t length)
     return true;
 }
 
+/*
+ * Flow control towards the local side comes in two kinds (SPEC/PROTOCOL-guard.md 5.3):
+ *
+ *   lossless   credit goes back to the far guard when the local side takes a TLP, so a local side that
+ *              stops taking stops the far guard, and through it the far side.  At a host guard, and at
+ *              any guard without a guarded policy.
+ *   on arrival where gov_active(): credit for every byte goes back as it arrives (unpack), and what the
+ *              accelerator has not taken when the queue is full is lost (arrived).  Lossless flow
+ *              control there would let the accelerator signal the host by when it takes TLPs: by
+ *              holding back the host's writes, which the host sees as its own writes stalling.
+ */
 size_t dp_pop_tlp(datapath_t *dp, uint8_t out[TLP_BYTES_MAX])
 {
     uint8_t tlp[TLP_BYTES_MAX];
@@ -368,7 +410,9 @@ size_t dp_pop_tlp(datapath_t *dp, uint8_t out[TLP_BYTES_MAX])
             return 0;
         }
         byteq_drop(&dp->from_tunnel, length);
-        dp->credit_owed += length;
+        if (!gov_active(dp)) {
+            dp->credit_owed += length;
+        }
         if (verdict == GOV_DROP) {
             continue;
         }

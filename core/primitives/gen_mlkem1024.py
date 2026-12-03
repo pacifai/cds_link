@@ -8,9 +8,10 @@ ML-KEM-768 and ML-KEM-1024 (FIPS 203, Table 2) are the same algorithm with three
 parameters changed: the module rank k (3 -> 4) and the ciphertext compression
 widths du (10 -> 11) and dv (4 -> 5).  src/mlkem768.c is written in terms of
 those three constants and nothing else size-specific, so the 1024 source is
-that file with the constants, the names and the sizes quoted in comments
-replaced.  Keeping it generated means the reviewed 768 source stays the single
-place the algorithm is written, and is itself never touched.
+that file with the constants, the names, the sizes quoted in comments and the
+few sentences about the 768 parameter set or the edge link replaced.  Keeping
+it generated means the reviewed 768 source stays the single place the
+algorithm is written, and is itself never touched.
 
 `make test` runs the --check form, so the two cannot drift apart unnoticed.
 """
@@ -52,8 +53,28 @@ C_RULES = [
     (" * @param d  1, 4 or 10\n * @return a coefficient, below q", " * @param d  1, 5 or 11\n * @return a coefficient, below q"),
     (" * @param d    bits per value: 1, 4, 10 or 12", " * @param d    bits per value: 1, 5, 11 or 12"),
     ("c1 (u, 960 bytes) || c2 (v, 128 bytes)", "c1 (u, 1408 bytes) || c2 (v, 160 bytes)"),
+    (" * problem is Module-LWE: given a public 3 x 3 matrix A of polynomials and",
+     " * problem is Module-LWE: given a public 4 x 4 matrix A of polynomials and"),
+    (" *   - u and v are \"compressed\" (Compress_d, §4.2.1) to 10 and 4 bits per",
+     " *   - u and v are \"compressed\" (Compress_d, §4.2.1) to 11 and 5 bits per"),
+    (" * held whole: each of its nine polynomials is sampled when it is needed and\n"
+     " * discarded, so no function here uses more than about 4 KB of stack.",
+     " * held whole: each of its sixteen polynomials is sampled when it is needed and\n"
+     " * discarded, so no function here uses more than about 4.4 KB of stack."),
 ]
+# The replacement text must not name the 768 module: NAMES below would rewrite it.
 H_RULES = [
+    (" * half of the protocol's key exchange.", " * half of the guard's key exchange."),
+    ("The protocol's quantum-safe\n"
+     " * mode (secure_link.py, `_KEM` and `Exchange`) uses it once per era in each\n"
+     " * direction: the receiver of a channel publishes an ML-KEM key beside its\n"
+     " * X25519 one, and the sender encapsulates to both (PROTOCOL-edge.md section 2).",
+     "The guard's protocol\n"
+     " * (version 10, guard_ref.py) uses it once per era in each direction, where\n"
+     " * the edge link uses the smaller parameter set: the receiver publishes an\n"
+     " * ML-KEM key beside its X25519 one, and the sender encapsulates to both\n"
+     " * (PROTOCOL-guard.md section 3).  Each guard's identity includes an ML-KEM\n"
+     " * key pair as well (section 2.1)."),
     ("MLKEM768_EK_BYTES   = 1184,", "MLKEM1024_EK_BYTES  = 1568,"),
     ("MLKEM768_DK_BYTES   = 2400,", "MLKEM1024_DK_BYTES  = 3168,"),
     ("MLKEM768_CT_BYTES   = 1088,", "MLKEM1024_CT_BYTES  = 1568,"),

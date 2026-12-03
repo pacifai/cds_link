@@ -12,7 +12,8 @@ No root required. Each datagram is one carrier. Two independent dimensions:
 
 A 2-byte sequence prefix carries the carrier index so loss/reorder is handled;
 it is constant overhead, so the length symbol is still (size - SEQ_BYTES). A
-leading marker datagram (index 0) is the timing reference for carrier 1.
+leading marker datagram (index 0) is the timing reference for carrier 1, so a
+run has at most 65,535 carriers (common.MAX_CARRIERS).
 
 To add IP-level fields (IP id, DSCP, TTL) to UDP you need raw sockets -- then it
 becomes the TCP transport's field machinery over UDP. Kept out here so this mode
@@ -23,7 +24,7 @@ import socket
 import struct
 import time
 
-from common import sleep_until, classify_ipd
+from common import sleep_until, classify_ipd, check_carrier_count
 
 SEQ_BYTES = 2
 MARKER_SEQ = 0
@@ -37,6 +38,7 @@ def udp_send(dst_host: str, dst_port: int, dims: list, carriers: list,
              M: int, unit: float) -> tuple:
     """Transmit carriers over UDP. dims is the ordered dimension-name list that
     aligns with each carrier's digit tuple. Returns (duration_s, n_carriers)."""
+    check_carrier_count(len(carriers))
     names = [d["name"] for d in dims]
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     addr = (dst_host, dst_port)
@@ -56,7 +58,7 @@ def udp_send(dst_host: str, dst_port: int, dims: list, carriers: list,
         size = SEQ_BYTES + (_digit(d, "length") if "length" in d else 0)
         scheduled += gap
         sleep_until(scheduled)
-        send(i + 1, size)
+        send(i + 1, size)                 # 1..65535: check_carrier_count keeps the index from wrapping
     duration = time.perf_counter() - t0
     sock.close()
     return duration, len(carriers)

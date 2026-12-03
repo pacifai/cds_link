@@ -28,17 +28,27 @@ most 1 bit each and are throughput-marginal -- included because they were asked
 for and because measuring their *survival* is the point.
 
 Alignment: the TCP source port carries the carrier index (marker = port 0,
-carriers = 1..N), so capture can re-order and dedupe robustly. That spends the
-16-bit source port on sequencing rather than data; on a lossless link you could
-reclaim it as another field, at the cost of fragility.
+carriers = 1..N, so a run has at most 65,535 carriers), so capture can re-order
+and dedupe robustly. That spends the 16-bit source port on sequencing rather
+than data; on a lossless link you could reclaim it as another field, at the cost
+of fragility.
+
+frag: a fragmented carrier carries FRAG_PAD bytes of TCP payload, so that its
+IP payload (28 bytes) splits into a first fragment of FRAG_SIZE bytes, which
+holds the whole TCP header and has more-fragments set, and a second of 4. The
+capture filter's port test sees only first fragments, so the receiver reads the
+bit from that flag and every other field from the full header beside it. A path
+that reassembles or drops fragments erases the bit, which is what is measured.
 """
 from __future__ import annotations
 import time
 
-from common import sleep_until, classify_ipd
+from common import sleep_until, classify_ipd, check_carrier_count
 
 DPORT_DEFAULT = 9001
 MARKER_SPORT = 0
+FRAG_SIZE = 24                # bytes of IP payload per fragment (a multiple of 8, above the TCP header's 20)
+FRAG_PAD = b"\x00" * 8        # TCP payload of a fragmented carrier: 20 + 8 bytes is two fragments
 
 
 def _imports():
@@ -50,6 +60,7 @@ def _imports():
 def tcp_send(dst: str, dport: int, dims: list, carriers: list,
              M: int, unit: float) -> tuple:
     """Craft and send one packet per carrier. Returns (duration_s, n_carriers)."""
+    check_carrier_count(len(carriers))
     S = _imports()
     names = [d["name"] for d in dims]
     IP, TCP, fragment, send = S["IP"], S["TCP"], S["fragment"], S["send"]
@@ -74,8 +85,10 @@ def tcp_send(dst: str, dport: int, dims: list, carriers: list,
                   window=d.get("window", 8192),
                   urgptr=d.get("urg", 0),
                   flags="R" if d.get("rst", 0) else "A")
-        pkt = ip / tcp
-        pkts = fragment(pkt, fragsize=24) if d.get("frag", 0) else [pkt]
+        if d.get("frag", 0):
+            pkts = fragment(ip / tcp / FRAG_PAD, fragsize=FRAG_SIZE)
+        else:
+            pkts = [ip / tcp]
         reps = 2 if d.get("retx", 0) else 1
         for _ in range(reps):
             for p in pkts:

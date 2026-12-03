@@ -25,10 +25,14 @@ void policy_guarded_default(policy_t *p)
     p->release_intervals_per_era = RELEASE_INTERVALS_PER_ERA_DEFAULT;
 }
 
-/* Whether [base, base + bytes) is a range of whole words that does not wrap. */
-static bool range_ok(uint64_t base, uint64_t bytes)
+/* The boundary no TLP may cross; a sealed record is one page. */
+enum { PAGE_BYTES = 4096 };
+_Static_assert(SEAL_RECORD_BYTES == PAGE_BYTES, "a sealed record fills one page");
+
+/* Whether [base, base + bytes) is a range of whole pages that does not wrap. */
+static bool pages_ok(uint64_t base, uint64_t bytes)
 {
-    return (base & 3) == 0 && (bytes & 3) == 0 && base + bytes >= base;
+    return base % PAGE_BYTES == 0 && bytes % PAGE_BYTES == 0 && base + bytes >= base;
 }
 
 const char *policy_check(const policy_t *p, uint32_t era_cells)
@@ -51,11 +55,20 @@ const char *policy_check(const policy_t *p, uint32_t era_cells)
     if (p->burst_bytes > READABLE_PER_INTERVAL_MAX * 12u) {
         return "the burst could release more TLPs in one interval than the pattern charge covers";
     }
-    if (!range_ok(p->sealed_base, p->sealed_bytes) || p->sealed_bytes % SEAL_RECORD_BYTES != 0) {
-        return "the sealed window must be whole records at a word address";
+    /*
+     * No TLP may cross a 4 KiB boundary, and the guard writes three kinds of address.  A record is a
+     * 4,096-byte write at a place of the sealed window, so the window must be whole pages.  The host
+     * writes records back one to a write inside the unseal window, which can be done within the rules
+     * only on page boundaries, so that window must be whole pages too.  A restored write goes to
+     * restore_base plus the offset in the sealed window at which the accelerator wrote it, so it
+     * crosses no boundary that the accelerator's own write did not if restore_base is aligned as the
+     * sealed window is: on a page.
+     */
+    if (!pages_ok(p->sealed_base, p->sealed_bytes)) {
+        return "the sealed window must be whole 4 KiB pages: its records are 4 KiB writes";
     }
-    if (!range_ok(p->unseal_base, p->unseal_bytes) || (p->restore_base & 3) != 0) {
-        return "the unseal window and restore base must be word addresses";
+    if (!pages_ok(p->unseal_base, p->unseal_bytes) || p->restore_base % PAGE_BYTES != 0) {
+        return "the unseal window must be whole 4 KiB pages and the restore base 4 KiB aligned";
     }
     if (p->allow_count > POLICY_ALLOW_ENTRIES) {
         return "too many allow-list rows";

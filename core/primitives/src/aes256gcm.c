@@ -199,11 +199,22 @@ void aes256gcm_init(aes256gcm_key_t *k, const uint8_t key[AES256GCM_KEY_BYTES])
     aes256_encrypt_block(k, zero, k->h);
 }
 
+/** The limits of SP 800-38D 5.2.1.1: beyond them the 32-bit counter would wrap, or a length in bits would not fit 64 bits. */
+static bool lengths_allowed(size_t aad_len, size_t length)
+{
+    return (uint64_t)length <= AES256GCM_MESSAGE_BYTES_MAX && (uint64_t)aad_len <= AES256GCM_AAD_BYTES_MAX;
+}
+
 void aes256gcm_seal(const aes256gcm_key_t *k, const uint8_t nonce[AES256GCM_NONCE_BYTES],
                     const uint8_t *aad, size_t aad_len,
                     const uint8_t *plaintext, size_t length,
                     uint8_t *ciphertext, uint8_t tag[AES256GCM_TAG_BYTES])
 {
+    if (!lengths_allowed(aad_len, length)) {
+        memset(ciphertext, 0, length);                    /* refused: zeros, which no receiver accepts */
+        memset(tag, 0, AES256GCM_TAG_BYTES);
+        return;
+    }
     uint8_t j0[16];
     initial_counter(nonce, j0);
     gctr(k, j0, plaintext, length, ciphertext);
@@ -215,6 +226,10 @@ bool aes256gcm_open(const aes256gcm_key_t *k, const uint8_t nonce[AES256GCM_NONC
                     const uint8_t *ciphertext, size_t length,
                     const uint8_t tag[AES256GCM_TAG_BYTES], uint8_t *plaintext)
 {
+    if (!lengths_allowed(aad_len, length)) {
+        memset(plaintext, 0, length);
+        return false;
+    }
     uint8_t j0[16], expected[AES256GCM_TAG_BYTES];
     initial_counter(nonce, j0);
     compute_tag(k, j0, aad, aad_len, ciphertext, length, expected);

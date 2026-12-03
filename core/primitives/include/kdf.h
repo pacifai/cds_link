@@ -130,7 +130,13 @@ void nonce_from_counter(uint64_t counter, uint8_t nonce[KDF_NONCE_BYTES]);
  * both identities from one passphrase so that nothing but the phrase has to be
  * copied between machines.  As its comment says, this is a testing convenience
  * and not a substitute for real keys.
+ *
+ * A role label is at most KDF_ROLE_BYTES_MAX bytes (the roles are "enclave",
+ * "external", "host" and "accelerator").  A longer one is refused: the
+ * function returns false and zeroes the keys it would have written.
  */
+
+enum { KDF_ROLE_BYTES_MAX = 32 };
 
 /**
  * derive_psk.
@@ -147,11 +153,12 @@ void kdf_demo_psk(const uint8_t *secret, size_t length, uint8_t psk[KDF_KEY_BYTE
  * @param secret      the passphrase
  * @param length      its length in bytes
  * @param label       "enclave" or "external" (the role)
- * @param label_len   its length
+ * @param label_len   its length, at most KDF_ROLE_BYTES_MAX
  * @param secret_key  receives the 32-byte X25519 secret key
  * @param public_key  receives the matching public key
+ * @return true, or false (both keys zeroed) for a label longer than KDF_ROLE_BYTES_MAX
  */
-void kdf_demo_x25519_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
+bool kdf_demo_x25519_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
                               uint8_t secret_key[KDF_KEY_BYTES], uint8_t public_key[KDF_KEY_BYTES]);
 
 /**
@@ -172,10 +179,11 @@ void kdf_demo_pair_secret(const uint8_t *secret, size_t length, uint8_t pair[KDF
  * @param secret     the passphrase
  * @param length     its length in bytes
  * @param label      "enclave" or "external" (the role)
- * @param label_len  its length
+ * @param label_len  its length, at most KDF_ROLE_BYTES_MAX
  * @param ek         receives the 1184-byte encapsulation (public) key
  * @param dk         receives the 2400-byte decapsulation (secret) key
- * @return true, or false if key generation hit ML-KEM's sampling cap (about 2^-261)
+ * @return true, or false (both keys zeroed) for a label longer than KDF_ROLE_BYTES_MAX
+ *         or if key generation hit ML-KEM's sampling cap (about 2^-261)
  */
 bool kdf_demo_mlkem_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
                              uint8_t *ek, uint8_t *dk);
@@ -251,9 +259,10 @@ void kdf10_era_secret(const uint8_t ee[KDF_KEY_BYTES], const uint8_t es[KDF_KEY_
                       const uint8_t kem[][KDF_KEY_BYTES], uint8_t S[KDF_KEY_BYTES]);
 
 /**
- * The key an accelerator guard seals outbound data under for one run (PROTOCOL-guard.md 6):
- * key = HKDF(salt = run_id, ikm = storage_key, "cds-link/v10 seal key"), and its 4-byte nonce
- * salt likewise under "cds-link/v10 seal salt".
+ * The seal root of one run at an accelerator guard (PROTOCOL-guard.md 6.2):
+ * root = HKDF(salt = run_id, ikm = storage_key, "cds-link/v10 seal key"), and the 4-byte nonce
+ * salt of the run's records likewise under "cds-link/v10 seal salt".  The datapath derives from
+ * the root the AES-256-GCM key of each epoch of 2^24 records (SEAL-1, guard/model/governor.c).
  * Only accelerator guards hold the storage key.
  */
 void kdf10_seal_key(const uint8_t storage_key[KDF_KEY_BYTES], const uint8_t run_id[KDF10_RUN_ID_BYTES],
@@ -271,12 +280,14 @@ void kdf10_nonce(const uint8_t salt[KDF10_CELL_SALT_BYTES], uint64_t counter, ui
  *   X25519 identity: _kdf(secret, "v10/id/x25519/" || role)
  *   ML-KEM-1024 identity: KeyGen_internal(d, z), d = _kdf(secret, "v10/id/mlkem-d/" || role),
  *                                                z = _kdf(secret, "v10/id/mlkem-z/" || role)
- * with role "host" or "accelerator".
+ * with role "host" or "accelerator".  The two identity functions return
+ * false, as their version-9 counterparts do, for a role longer than
+ * KDF_ROLE_BYTES_MAX (keys zeroed) or, for ML-KEM, a failed key generation.
  */
 void kdf10_demo_psk(const uint8_t *secret, size_t length, uint8_t psk[KDF_KEY_BYTES]);
 void kdf10_demo_pair_secret(const uint8_t *secret, size_t length, uint8_t pair[KDF_KEY_BYTES]);
 void kdf10_demo_storage_key(const uint8_t *secret, size_t length, uint8_t key[KDF_KEY_BYTES]);
-void kdf10_demo_x25519_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
+bool kdf10_demo_x25519_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
                                 uint8_t secret_key[KDF_KEY_BYTES], uint8_t public_key[KDF_KEY_BYTES]);
 bool kdf10_demo_mlkem_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
                                uint8_t *ek, uint8_t *dk);

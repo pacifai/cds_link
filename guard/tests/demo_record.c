@@ -2111,8 +2111,9 @@ static void scenario_host_reads(void)
         uint64_t     addr[REQS];
         int          kind[REQS];
         unsigned     len[REQS];
+        bool         inside[REQS];
         static uint8_t reqs[REQS][TLP_BYTES_MAX];
-        unsigned     next = 0;
+        unsigned     next_refused = 0, next_reached = 0;    /* the requests the next refusal, the next arrival, are */
         tlp_info_t   info;
         lane_begin(lane, lane ? "attacked" : "reference", lane ? "attacked" : "reference",
                    lane ? "Host reaching outside" : "Well-behaved host",
@@ -2122,6 +2123,7 @@ static void scenario_host_reads(void)
         for (unsigned i = 0; i < REQS; i++) {
             uint64_t a = i == 12 ? BAR + 0x40 : lane ? outside[i / 2] : BAR + 0x100 * (i / 2);
             addr[i]    = a;
+            inside[i]  = i == 12 || !lane;
             kind[i]    = i == 12 || i % 2 == 0 ? K_READ : K_WRITE;
             len[i]     = kind[i] == K_READ ? tlp_build_mrd(reqs[i], 0x0100, (uint8_t)i, a, i == 12 ? 4 : 64)
                                            : test_mwr(reqs[i], a, 16, i);
@@ -2150,36 +2152,44 @@ static void scenario_host_reads(void)
                     r->v[F_REQ]   = i;
                 }
             }
+            /* The accelerator guard judges each request as it arrives: what it refused this cell time ... */
+            uint64_t before = P.g[ACC]->dp.n.filter_refused;
             rec_tick();
-            for (;;) {                                  /* the accelerator side: what reaches it, what is refused */
-                uint64_t before = P.g[ACC]->dp.n.filter_refused;
-                size_t   n      = dp_pop_tlp(&P.g[ACC]->dp, got);
-                uint64_t k      = P.g[ACC]->dp.n.filter_refused - before;
-                for (uint64_t j = 0; j < k && next < REQS; j++, next++) {
-                    row_t *r      = new_row(t, EV_TLP);
-                    r->v[F_WHAT]  = WH_REFUSED;
-                    r->v[F_DIR]   = D_H2A;
-                    r->v[F_GUARD] = ACC;
-                    r->v[F_KIND]  = kind[next];
-                    r->v[F_N]     = 1;
-                    r->v[F_ADDR]  = (int64_t)addr[next];
-                    r->v[F_REQ]   = next;
-                    refused[lane]++;
+            for (uint64_t k = P.g[ACC]->dp.n.filter_refused - before; k > 0; k--) {
+                while (next_refused < REQS && inside[next_refused]) {
+                    next_refused++;
                 }
+                unsigned q    = next_refused < REQS ? next_refused++ : REQS;
+                row_t   *r    = new_row(t, EV_TLP);
+                wrong[lane]  += q == REQS;
+                r->v[F_WHAT]  = WH_REFUSED;
+                r->v[F_DIR]   = D_H2A;
+                r->v[F_GUARD] = ACC;
+                r->v[F_KIND]  = q < REQS ? kind[q] : NUL;
+                r->v[F_N]     = 1;
+                r->v[F_ADDR]  = q < REQS ? (int64_t)addr[q] : NUL;
+                r->v[F_REQ]   = q;
+                refused[lane]++;
+            }
+            for (;;) {                                  /* ... and what reaches the accelerator */
+                size_t n = dp_pop_tlp(&P.g[ACC]->dp, got);
                 if (n == 0) {
                     break;
                 }
-                wrong[lane] += next >= REQS || n != len[next] || memcmp(got, reqs[next], n) != 0;
+                while (next_reached < REQS && !inside[next_reached]) {
+                    next_reached++;
+                }
+                unsigned q    = next_reached < REQS ? next_reached++ : REQS;
+                wrong[lane]  += q == REQS || n != len[q] || memcmp(got, reqs[q], n) != 0;
                 row_t *r      = new_row(t, EV_TLP);
                 r->v[F_WHAT]  = WH_REACHED;
                 r->v[F_DIR]   = D_H2A;
                 r->v[F_GUARD] = ACC;
-                r->v[F_KIND]  = next < REQS ? kind[next] : NUL;
+                r->v[F_KIND]  = q < REQS ? kind[q] : NUL;
                 r->v[F_N]     = 1;
-                r->v[F_ADDR]  = next < REQS ? (int64_t)addr[next] : NUL;
-                r->v[F_REQ]   = next;
+                r->v[F_ADDR]  = q < REQS ? (int64_t)addr[q] : NUL;
+                r->v[F_REQ]   = q;
                 reached[lane]++;
-                next++;
             }
             size_t n;
             while ((n = dp_pop_tlp(&P.g[HOST]->dp, got)) != 0) {      /* what comes back to the host */

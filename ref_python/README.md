@@ -71,7 +71,7 @@ Only `pq` is in use. **Classical mode is deprecated and switched off** (`secure_
 |---|---|
 | [`secure_link.py`](secure_link.py) | The protocol, as a Python module. Run directly: a smoke test, or one end of a two-machine demo. |
 | [`network_tests.py`](network_tests.py) | End-to-end tests of a running link, across two hosts or two local processes. |
-| [`unit_tests.py`](unit_tests.py) | 117 seeded unit tests of the components, of the switch for classical mode, and of the link budget calculator in [`../tools`](../tools/link_budget.py). |
+| [`unit_tests.py`](unit_tests.py) | 138 seeded unit tests of the components, of the switch for classical mode, of the key files, of the verdicts of `network_tests.py`, and of the link budget calculator and the demo tools in [`../tools`](../tools/link_budget.py). |
 | [`link_tests.py`](link_tests.py) | The threat suite and benchmarks, run in one process, in quantum-safe mode unless `classical` is named. |
 | [`pipe_tool.py`](pipe_tool.py) | One end of the link as a raw byte pipe (stdin in, stdout out), for the C interop test. |
 | [`guard_ref.py`](guard_ref.py) | The reference for the *guard* (protocol version 10, [`../SPEC/PROTOCOL-guard.md`](../SPEC/PROTOCOL-guard.md)): its key derivations, the exchange with ML-KEM-1024, the cell codec, packing of TLPs into cells, sealed records, a policy's canonical bytes.  Not part of the link this README describes; it writes the vectors the C guard is checked against, and `python3 guard_ref.py selftest` checks it against itself. |
@@ -153,7 +153,7 @@ The origin is the external by default: records go out on the forward channel to 
 | Test | What it does |
 |---|---|
 | `echo` | Constant load for `--duration` seconds. Any lost or corrupted record is a failure. |
-| `scale` | Steps up the packet rate of the origin's channel and reports the highest rate sustained. |
+| `scale` | Steps up the packet rate of the origin's channel and reports the highest rate sustained. A step where a host could not hold the rate is reported as not sustained; loss above `--max-loss` at a step both hosts held is a failure, since the link or the network lost it. |
 | `attack` | `echo` under injected attacks (`--attacks`, `--attack-rate`). A corrupted record delivered is a failure; loss is a warning unless `--max-loss` is set. |
 
 Every test requires `--duration` and `--seed`. The seed determines the record contents and every attack decision, so a run is reproducible.
@@ -275,6 +275,8 @@ Install `enclave.key` on the enclave and `external.key` on the external (mode 06
 psk, sk, peer_pk = L.load_keys("enclave", "keys/enclave.key", "/secure/psk-share-b.key", "pq")
 ```
 
+`load_keys` checks the keys as the C does, and refuses a bad one with an error naming its file, at which the command-line tools stop: the peer's X25519 key must not be a low-order point, this end's ML-KEM key must pass FIPS 203's checks and decapsulate what is encapsulated to it, and the peer's must pass the modulus check. `Peer` applies FIPS 203's checks to identity keys given in code, so no ML-KEM call on them can fail in a running thread.
+
 Deriving everything from one passphrase (`--secret`, `derive_psk`, `derive_identity`) remains for tests: one phrase then gives the PSK and both identity keys, and can be guessed offline from a single recorded packet.
 
 **Era keys** are ephemeral: each era the receiver of a channel publishes a fresh public key, the sender encapsulates to it, and both delete the old secrets. That is the source of forward secrecy and post-compromise security.
@@ -285,7 +287,7 @@ Each channel is a `ProtocolConfig`. `forward_config()` and `backward_config()` r
 
 | Setting | Meaning | Default (forward / backward) |
 |---|---|---|
-| `packet_size` | Packet size on the wire, in bytes. | 1024 / 256 |
+| `packet_size` | Packet size on the wire, in bytes. The two channels' sizes must differ: an end drops unread any packet not of the size of the channel it receives, so a packet it sent cannot come back to it as one of the peer's (PROTOCOL-edge.md 4.2); `Peer` refuses equal sizes. | 1024 / 256 |
 | `interval` | Seconds between packets. | 0.0005 / 0.002 |
 | `k`, `r` | Source and repair packets per FEC block; any `r` may be lost. | 16, 6 / 8, 4 |
 | `era_blocks` | Era length, in blocks: keys change this often. | 90 / 40 (about 1 s) |
@@ -294,7 +296,7 @@ Each channel is a `ProtocolConfig`. `forward_config()` and `backward_config()` r
 | `keep_dk` | Own eras whose decapsulation keys are kept, so a ciphertext made for a recent key can still be opened. At least 2. | 3 |
 | `keep_eras` | Peer eras whose keys are retained, for late packets. At least 2. | 4 |
 | `stall_eras` | Eras without a new era key before a stall alarm. | 3 |
-| `trial_interval_packets` | A packet of an unknown run id is tried at most once per this many received packets, per kind of row. 0 means `m`. | 0 |
+| `trial_interval_packets` | A packet of an unknown run id is tried at most once per this many received packets and a random number fewer than as many again, drawn for each trial from a generator seeded from `os.urandom`, per kind of row, so junk cannot be timed to take every trial. 0 means `m`. | 0 |
 | `rejoin_blocks` | A counter jump beyond this many blocks restarts the reorder window instead of counting the gap as lost blocks. | 1000 |
 | `reorder_window` | Blocks the stream may run ahead of an incomplete block before it is declared lost. | 8 |
 | `loss_timeout_blocks` | Block-durations after which an incomplete block is declared lost, once a later block is arriving or the channel is silent. | 2 |
@@ -311,6 +313,8 @@ An era must have room for two full carousel passes, `era_blocks × key_rows ≥ 
 
 Bounds add over an enclave's links, so its limit is a budget for their sum, and each link counts for what its leaving channel puts on the wire: 128 kB a second at the backward preset, against 51 kB a second of application data, which is what it counts for only behind a trusted hardware sender (PROTOCOL-edge.md, "An enclave's budget"; both proved under stated assumptions, [`../formal/`](../formal) `Exfil.lean`). [`../tools/link_budget.py`](../tools/link_budget.py) adds an enclave's links up and checks their rates. Nothing in this prototype enforces a rate for now: you are assumed to set the right ones (PROTOCOL-edge.md section 8). The floors keep the two ends' eras within a factor of two of each other, and below 400 forward or 250 backward packets a second they are measured, not proved (PROTOCOL-edge.md 3.1, "Setting the rates").
 
+Those two rates hold on a local network. The timing condition behind them (PROTOCOL-edge.md 4.1: `(keep_dk − 1) × era > era + the two carousel cycles + the round trip`, for both ends) includes the round trip, and at 250 backward beside 2,000 forward it leaves 0.027 s, at 400 forward beside 500 backward 0.033 s. Across a path with a 0.1 s round trip it holds from 274 backward packets a second beside 2,000 forward, or 463 forward beside 500 backward. `link_budget.py --rtt SECONDS` checks a link's rates for a given round trip and says from which rate of either channel they would hold.
+
 Every channel setting here is per direction, not only the rate, so the forward channel can also be given the backward preset outright (`send_cfg` and `recv_cfg` both from `backward_config()`), which the C peer cannot. No test here runs that.
 
 ### Monitoring and alarms
@@ -320,8 +324,10 @@ Set `peer.on_alarm = callback`; it is called as `callback(kind, detail)`:
 | Kind | Meaning |
 |---|---|
 | `"loss"` | A block exceeded its FEC budget. Its bytes are missing from the delivered stream. |
-| `"stall"` | No packet has opened under an era key for `stall_eras` of the peer's eras, whatever arrived meanwhile (nothing, data under `K0`, junk, a replayed or locked-out run). Keys are not being renewed: the key rows are being dropped, the peer holds no key of ours, a rolled-back counter file has locked the peer out, or the peer has gone silent. |
+| `"stall"` | No new packet has opened under an era key for `stall_eras` of the peer's eras, whatever arrived meanwhile (nothing, data under `K0`, junk, a replayed or locked-out run). Keys are not being renewed: the key rows are being dropped, the peer holds no key of ours, a rolled-back counter file has locked the peer out, or the peer has gone silent. The alarm also wipes the era keys held; the carousel's repeats bring the current ones back when traffic resumes. |
 | `"delay"` | A packet arrived more than `delay_alarm_s` behind the fastest path seen. Disabled by default. |
+
+The era keys are also wiped when nothing new from the current peer run has authenticated, under any key, for `stall_eras` of its eras (PROTOCOL-edge.md 4.2 step 6). That silence is measured on the monotonic clock from the last such packet, and checked on every received datagram as well as when idle: a replayed repeat of a packet already held does not restart it, and junk arriving faster than the receive timeout cannot put it off.
 
 `peer.health()` returns `max_used_gen` (the newest peer era opened under an era key), `gen_stalled`, `worst_delay_s`, `lost_blocks`, `lost_by_timeout`, `gen_stall_alarms` and `delay_alarms`. `peer.rx` and `peer.tx` hold running counters: among them `old_run` (packets of another run at or below the high-water mark), `untried` (unknown run ids over the trial budget), `runs` (peer runs adopted), `rejoin`, `not_ready` (data of an era whose key is not yet held), `bootstrap_pkts` (rows opened under `K0`), `k0_data_dropped` (application symbols refused because they arrived under `K0` or in a key row), `eras_keyed` and `key_objects`; `tx["stale_peer_eks"]` counts peer keys dropped as not heard for `keep_dk − 1` eras, and `rx["errors"]` / `tx["errors"]` a thread that stopped on an exception (also reported as an `"error"` alarm); blocks sent before a receiver joined are counted in `rx["prejoin_blocks"]`, not as loss.
 
@@ -480,7 +486,7 @@ python3 link_tests.py [WHAT] [MODE ...]
 - **Packets and the counter** (PROTOCOL-edge.md 1, 5.1): a 32-byte header with version 9, the run's `run_id` and an 8-byte counter, then one sealed symbol. The counter never repeats across restarts (`counter_file`), and orders everything: `block = counter // m`, `era = block // era_blocks`, key rows first in every block. Replay protection is a comparison with the receiver's high-water mark (`high_water_file`).
 - **Keys** (PROTOCOL-edge.md 2): `K0` per sender run seals the key rows; the era key `K_g`, from one exchange per era and direction (`Exchange`, X25519 plus ML-KEM-768 in quantum-safe mode), seals the data rows and repairs. A packet that fails authentication is an erasure. No application data travels under `K0`: such eras carry decoys, and a receiver refuses data from any block with a data row or repair under `K0` (`k0_data_dropped`). The derivations are `psk_from_shares`, `pq_static_secret`, `derive_root`, `packet_key` and `era_secret`.
 - **Key rows and the carousel** (PROTOCOL-edge.md 3, 4.1): fixed rows of every block cycle through `EK(g)`, `CT(g)` and `CT(g+1)`. Decapsulation keys are kept for `keep_dk` own eras; a peer key not heard for `keep_dk − 1` eras is dropped (`stale_peer_eks`). At a rate other than the preset, `forward_config` and `backward_config` size the eras with `era_blocks_at_rate`, so they keep the preset's length in seconds (PROTOCOL-edge.md 3.1).
-- **A new run of the peer** (PROTOCOL-edge.md 5.3): dropped without key work at or below the high-water mark, otherwise tried at most once per `m` packets per kind of row (`untried`, `old_run`, `runs`); an end's own run id, reflected back, is dropped first (`own_run`).
+- **A new run of the peer** (PROTOCOL-edge.md 5.3): dropped without key work at or below the high-water mark, otherwise tried at most once per `m` to `2m − 1` packets per kind of row, the gap drawn at random for each trial (`untried`, `old_run`, `runs`); an end's own run id, reflected back, is dropped first (`own_run`), and a packet of an earlier run of its own by its size, since the two channels' sizes differ.
 
 ### Threat model
 
@@ -511,7 +517,7 @@ The PSK never encrypts data and only needs to stay secret while the link runs.
 | Data before the first era key | None is sent: the data rows carry decoys until the first era key is in place, and a receiver never delivers data from a block with a row that opened under `K0`, even if the era key arrives before the block is delivered. |
 | Targeting key packets | The key rows are at public positions but always present and encrypted, so they reveal nothing; while the receiver holds the era key, FEC repairs them like any row. If it does not, the carousel's repeats recover the key, and a stall alarm reports a receiver kept without one. |
 | Silencing or delaying a channel | A truncated block is declared lost after a timeout; late packets are still delivered, with an optional delay alarm. |
-| Hiding a stall by replay | Only a new packet under an era key restarts the stall clock. A replay of a packet the window already holds restarts nothing, so replaying a packet of a block the window still waits on cannot keep the stall alarm quiet. |
+| Hiding a stall by replay | Only a new packet under an era key restarts the stall clock, and only a new authenticated packet of the run the silence clock. A replay of a packet the window already holds restarts neither, so replaying a packet of a block the window still waits on cannot keep the stall alarm quiet or the era keys alive. |
 | Quantum computer (quantum-safe mode) | Every era secret includes an ML-KEM-768 encapsulation to an ephemeral key and one to each end's static ML-KEM key, and `K0` and every era key include the pair secret. An active quantum attacker who also holds the whole PSK still needs one end's key file: without it, it can neither forge key rows nor substitute an `EK`. |
 
 `link_tests.py threats` exercises every row. One gap remains, in classical mode, which `link_tests.py threats classical` shows: the first entry under [Limitations](#limitations).

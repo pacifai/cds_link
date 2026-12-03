@@ -17,7 +17,7 @@
  * How it works.  Everything lives in the ring R_q = Z_q[X] / (X^256 + 1)
  * with q = 3329: a "polynomial" is 256 coefficients modulo q, and the
  * product of two polynomials is reduced so that X^256 = -1.  The hard
- * problem is Module-LWE: given a public 3 x 3 matrix A of polynomials and
+ * problem is Module-LWE: given a public 4 x 4 matrix A of polynomials and
  * t = A s + e, where s and e have small coefficients (-2 ... 2), find s.
  *
  *   - Key generation (Algorithm 13): a seed d is hashed into rho, which
@@ -29,7 +29,7 @@
  *   - Decryption (Algorithm 15): v - s^T u = e^T y + e2 - s^T e1 + mu, and
  *     since the error terms are small, rounding each coefficient to 0 or
  *     round(q / 2) recovers the message bit.
- *   - u and v are "compressed" (Compress_d, §4.2.1) to 10 and 4 bits per
+ *   - u and v are "compressed" (Compress_d, §4.2.1) to 11 and 5 bits per
  *     coefficient before transmission; the rounding error this adds is
  *     small enough for decryption to absorb.
  *   - The KEM (§6) wraps this in the Fujisaki-Okamoto transform: the shared
@@ -53,8 +53,8 @@
  * 32-bit value back below q with a Barrett multiply by floor(2^32 / q) and
  * a masked final subtraction, never a division or a branch on the value.
  * Compress_d is the same trick with a rounding term.  The matrix A is never
- * held whole: each of its nine polynomials is sampled when it is needed and
- * discarded, so no function here uses more than about 4 KB of stack.
+ * held whole: each of its sixteen polynomials is sampled when it is needed and
+ * discarded, so no function here uses more than about 4.4 KB of stack.
  */
 
 #include <string.h>

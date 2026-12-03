@@ -8,50 +8,56 @@ Every constant, label, byte order and construction here is taken from those refe
 ## Building and testing
 
 ```
-make                   # libcdscrypto.a from src/
-make test              # build and run every test: 13 programs, 145 tests; checks the generated ML-KEM-1024 files first
+make                   # libcdscrypto.a, by default from the vendored third-party libraries (BACKEND=lib)
+make test              # build and run every test: 14 programs, 152 tests; then the 7 programs whose code differs
+                       # between the backends again, against src/ (72 tests); checks the generated ML-KEM-1024 files first
 make crosscheck        # src/ against the third-party libraries on many inputs (also part of make test)
-make longtest          # all tests above, over more inputs/seeds/messages (about a minute)
-make asan              # the Reed-Solomon, AEAD and ML-KEM tests under AddressSanitizer and UBSan
+make longtest          # all tests above, over more inputs/seeds/messages, and single calls over 2 and 4 GiB (about three minutes)
+make asan              # make test with everything, the vendored libraries included, under AddressSanitizer and UBSan
 make bench             # microseconds per operation (see "Benchmark" below)
 make vectors           # regenerate tests/vectors/*.h from the edge link's Python reference
 make vectors-v10       # the guard's vectors (tests/gen_vectors_v10.py); ACVP=DIR adds NIST's ML-KEM-1024 ones
 make generated         # rewrite src/mlkem1024.c and include/mlkem1024.h from the 768 files
 ```
 
-**Choosing the implementation: `BACKEND=lib`.**  Any target that builds or runs the library (`make`, `make test`, `make longtest`, `make crosscheck`, `make bench`) takes `BACKEND=lib`, which builds `libcdscrypto.a` from the vendored [third-party libraries](#third-party-implementations) behind the same API instead of from [`src/`](src):
+**Choosing the implementation: `BACKEND`.**  By default (`BACKEND=lib`) `libcdscrypto.a` is built from the vendored [third-party libraries](#third-party-implementations) behind this library's API: SHA-256, HMAC and HKDF over the RFC 6234 reference code, ChaCha20, Poly1305, the AEAD and X25519 from Monocypher, SHA-3, SHAKE and ML-KEM-768 from the pq-crystals reference, and the Keccak permutation from XKCP.  `gf256`, `rs`, `kdf`, `aes256gcm` and `mlkem1024`, for which no vendored library stands in, come from [`src/`](src) under either backend.  Any target that builds or runs the library (`make`, `make test`, `make longtest`, `make crosscheck`, `make asan`, `make bench`) takes `BACKEND=src`, which builds everything from the in-house code in [`src/`](src) instead:
 
 ```
-make test BACKEND=lib       # every test against the third-party libraries
-make longtest BACKEND=lib   # the long tests against them
-make bench BACKEND=lib      # benchmark them, to compare with `make bench`
+make test BACKEND=src       # every test against the in-house code
+make longtest BACKEND=src   # the long tests against it
+make bench BACKEND=src      # benchmark it, to compare with `make bench`
 ```
 
-The default is `BACKEND=src`.  Each backend builds in its own directory (`build/` or `build/lib/`; long tests in `build/long/` or `build/lib/long/`), so switching never mixes objects.  Every test program and the benchmark start by printing which code they are linked with:
+Under the default backend, `make test` then runs the programs whose code differs between the two (`test_sha256`, `test_hkdf`, `test_chacha20poly1305`, `test_keccak`, `test_x25519`, `test_mlkem768_api`, `test_kdf`) a second time, against `src/`, so that every in-house module meets its vectors on every run; the other programs run the same code under either backend.  Each backend builds in its own directory (`build/lib/` for the default, `build/` for `BACKEND=src`; long tests in `build/lib/long/` or `build/long/`, sanitizer builds in `build/asan/lib/` or `build/asan/`), so switching never mixes objects.  Every test program and the benchmark start by printing which code they are linked with:
 
 | Line printed | Meaning |
 |---|---|
-| `Backend: in-house code (src/)` | this library's own code (`BACKEND=src`, the default) |
-| `Backend: third-party libraries (third_party/, BACKEND=lib; gf256, rs and kdf from src/)` | the vendored libraries; the three protocol-specific modules, which no library provides, still come from [`src/`](src) |
-| `Backend: in-house code (src/); this test always builds from src/` | `test_mlkem768`, which tests the module's internal functions and so cannot use another implementation |
+| `Backend: third-party libraries (third_party/; gf256, rs, kdf, aes256gcm and mlkem1024 from src/)` | the vendored libraries (`BACKEND=lib`, the default); the modules no library provides behind this API still come from [`src/`](src) |
+| `Backend: in-house code (src/, BACKEND=src)` | this library's own code throughout |
+| `Backend: in-house code (src/); this test always builds from src/` | `test_mlkem768`, which tests the module's internal functions and so cannot use another implementation; `test_mlkem1024` likewise, adding `, and compares with third_party/kyber` |
 | `Backend: in-house code (src/) compared with third-party libraries (third_party/)` | `test_crosscheck`, which links both whatever `BACKEND` is |
 
-`make longtest` adds `  [long test]` to the line.  `make asan` always builds from [`src/`](src) and says so.
+`make longtest` adds `  [long test]` to the line, and `make asan` adds `; AddressSanitizer and UBSan`.
 
-**The long test.**  `make longtest` builds the same test programs with `LONG_TEST=1` (see `SHORT_OR_LONG` in [`tests/test_main.h`](tests/test_main.h)) and runs them; it takes about 50 seconds per backend.  It is meant to be run before a release or after a change to a primitive, not on every build.  It adds the following to `make test`:
+**The sanitizers.**  `make asan` reruns `make test` with every object and program, the vendored libraries' included, built with AddressSanitizer and UndefinedBehaviorSanitizer in `build/asan/`.  `-fno-sanitize-recover=undefined` makes the first report of undefined behaviour fail its program, as an AddressSanitizer report does.  Under the default backend it therefore covers the adapters and the vendored code, then the in-house code in the second pass; it takes about 15 seconds, building included.
+
+**The long test.**  `make longtest` builds the same test programs with `LONG_TEST=1` (see `SHORT_OR_LONG` in [`tests/test_main.h`](tests/test_main.h)) and runs them; it takes about three minutes per backend.  It is meant to be run before a release or after a change to a primitive, not on every build.  It adds the following to `make test`:
 
 | Program | `make test` | `make longtest` |
 |---|---|---|
-| `test_sha256` | NIST SHA-2 Additional Examples #1–#10 | also #11–#13: 512 MiB, 1 GiB and 1.5 GiB messages, streamed (`test_nist_long_messages`) |
+| `test_sha256` | NIST SHA-2 Additional Examples #1–#10 | also #11–#13: 512 MiB, 1 GiB and 1.5 GiB messages, streamed (`test_nist_long_messages`); and one call over 2^32 + 3 bytes (`test_one_call_over_4_gib`) |
+| `test_hkdf` | RFC 4231, RFC 5869 and Wycheproof vectors | also HMAC over 2^32 + 3 bytes in one call, and HKDF with a 2 GiB salt and info (`test_inputs_over_2_gib`) |
 | `test_chacha20poly1305` | tampering: every 13th ciphertext byte, the top bit of each tag byte | every bit of the ciphertext and of the tag |
+| `test_aes256gcm` | tampering: every 13th ciphertext byte, the top bit of each tag byte | every bit of the ciphertext and of the tag |
 | `test_mlkem768` | Barrett reduction on [0, 2^20); 16 sampler seeds; 8 round-trip seeds | every 32-bit input; 2,000 sampler seeds; 20,000 round-trip seeds |
+| `test_mlkem1024` | 40 seeds against the vendored reference; 8 round-trip seeds | 20,000 of each |
 | `test_crosscheck` | lengths up to 300 bytes; 4 Poly1305 keys; 16 X25519, 12 ML-KEM seeds; 4 permutations | lengths up to 4,096 bytes; 16 keys; 30,000 X25519, 20,000 ML-KEM seeds; 10,000 permutations |
 
-The other programs are already exhaustive (`test_gf256`, the k-subsets of `test_rs`) or check fixed published vectors, so they run unchanged.  The RFC 7748 one-million-iteration X25519 vector is still left out: at about 300 µs per scalar multiplication it would take five minutes on its own.
+The inputs over 2 GiB are zeros from `calloc`, which most systems map lazily; a part whose memory cannot be had is skipped with a note, and the two calls over 2^32 + 3 bytes are left out where size_t has 32 bits.  The other programs are already exhaustive (`test_gf256`, the k-subsets of `test_rs`) or check fixed published vectors, so they run unchanged.  The RFC 7748 one-million-iteration X25519 vector is still left out: at about 300 µs per scalar multiplication it would take five minutes on its own.
 
 * `make vectors` needs a Python with `numpy`, `cryptography` and `kyber-py` (the pure-Python ML-KEM the vector generator calls for seeded key generation and encapsulation; the vectors were made with kyber-py 1.2.0).  Without `kyber-py` the ML-KEM vectors are skipped with a warning.  The other targets need only a C11 compiler.
 * The edge link's tests and the guard's reuse this directory's `CHECK` macros ([`tests/check.h`](tests/check.h)), its harness ([`tests/test_main.h`](tests/test_main.h)) and its vectors.
-* `test_mlkem768` includes [`src/mlkem768.c`](src/mlkem768.c) so that it can test the module's internal arithmetic directly; it is the one test with its own Makefile rules.
+* `test_mlkem768` includes [`src/mlkem768.c`](src/mlkem768.c) so that it can test the module's internal arithmetic directly, and `test_mlkem1024` includes the generated `src/mlkem1024.c` in the same way; these two and `test_crosscheck` have their own Makefile rules.  `test_mlkem768_api` tests ML-KEM-768 through the archive instead, so under the default backend it covers the vendored reference and the FIPS 203 input checks the adapter adds to it.
 * `make test` at the repository root runs this suite, then the edge link's and the guard's.
 
 ## What is here
@@ -63,7 +69,7 @@ primitives/
 ├── include/             one header per module (table below), plus bytes.h, the shared helpers
 ├── src/                 one source per module
 ├── tests/
-│   ├── test_*.c         one test program per module, plus test_bytes.c and test_crosscheck.c
+│   ├── test_*.c         one test program per module, plus test_bytes.c, test_mlkem768_api.c and test_crosscheck.c
 │   ├── test_main.h, check.h   the test harness and its CHECK macros, shared with ../../edge and ../../guard
 │   ├── bench.c          microseconds per operation (`make bench`)
 │   ├── gen_vectors.py   writes vectors/ from the edge link's Python reference (`make vectors`)
@@ -75,7 +81,7 @@ primitives/
                          see third_party/README.md
 ```
 
-`make` writes `libcdscrypto.a` here and its objects and test programs to `build/` (or `build/lib/` with `BACKEND=lib`); git ignores both.
+`make` writes `libcdscrypto.a` here and its objects and test programs to `build/lib/` (or `build/` with `BACKEND=src`, and `build/asan/` for `make asan`); git ignores both.
 
 | Module | Implements | Specification | Role in the protocol |
 |---|---|---|---|
@@ -105,21 +111,22 @@ Hashes are based on SHA-256.  This keeps 128 bits of preimage security against a
 The code follows the repository's guidelines for code headed to hardware ([docs/BUILDING.md](../../docs/BUILDING.md)) plus rules specific to cryptography:
 
 - **Read against the spec.**  Every function's comment names the section it implements (`RFC 8439 §2.3`, `FIPS 180-4 §6.2.2`, `RSCode.decode`), and the code is laid out in the spec's order with the spec's names.
-- **Fixed bounds, no allocation, no recursion, no function pointers.**  Every loop runs over a compile-time maximum (`RS_K_MAX`, 64 SHA-256 rounds, 24 Keccak rounds, 255 ladder steps, 256 lattice coefficients) or over the bytes of one buffer.  The one loop FIPS 203 leaves open-ended, the rejection sampling of ML-KEM's public matrix, is capped at 5 SHAKE128 blocks per polynomial (failing with probability about 2^-261, reported as an error).  The Reed-Solomon decoder's scratch matrix is 2 KB on the stack; ML-KEM's decapsulation uses about 6 KB.
+- **Fixed bounds, no allocation, no recursion, no function pointers.**  Every loop runs over a compile-time maximum (`RS_K_MAX`, 64 SHA-256 rounds, 24 Keccak rounds, 255 ladder steps, 256 lattice coefficients) or over the bytes of one buffer.  The one loop FIPS 203 leaves open-ended, the rejection sampling of ML-KEM's public matrix, is capped at 5 SHAKE128 blocks per polynomial (failing with probability about 2^-261, reported as an error).  The Reed-Solomon decoder's scratch matrix is 2 KB on the stack; ML-KEM-768's decapsulation, its deepest call chain (the re-encryption inside it), uses about 8 KB at `-O2`, ML-KEM-1024's about 9 KB.
 - **No secret-dependent branches or memory indices** in ChaCha20, Poly1305, X25519, ML-KEM (Barrett reduction and compression by multiply-and-shift, implicit rejection by a mask computed arithmetically, `ct_equal_mask`), the tag comparison (`ct_equal`), or the Reed-Solomon code's work on plaintext symbols (`gf_mul_add_row`: eight masked XORs per byte, no table indexed by the data).  The table-based `gf_mul` is used only on public values (the code's coefficients and the decoder's matrix).  Swaps and selections are done by mask.  A comment marks each place where a careless version would branch.
 - **Tables are ROMs.**  SHA-256's `K`, Keccak's round constants and rotation offsets, and ML-KEM's 128 roots of unity (`17^BitRev7(i) mod 3329`) are `static const` with their generating rule in a comment.  The GF(2^8) log/exp tables are built once by `gf256_init()` with the same eight-line loop as the Python, and a test checks them against Python's version.  `gf_mul_bitwise` is the table-free form a hardware multiplier would take.
 - **Randomness is the caller's.**  No function here draws random bytes; key generation takes a seed.  That is what makes every test deterministic.
-- **Secrets are zeroed** (`secure_zero`) before a buffer that held them goes out of scope, including the field-arithmetic temporaries of X25519 and the per-round temporaries of Keccak.  `hkdf_sha256` zeroes its output and returns false for a length it cannot serve, so a caller never uses whatever was in the buffer as a key; `chacha20poly1305_seal` refuses a message longer than RFC 8439 allows (2^38 − 64 bytes) with an all-zero tag.
+- **Secrets are zeroed** (`secure_zero`) in [`src/`](src) before a buffer that held them goes out of scope, including the field-arithmetic temporaries of X25519 and the per-round temporaries of Keccak.  Under the default backend the vendored code keeps its authors' practice: Monocypher wipes its own temporaries, while the RFC 6234, pq-crystals and XKCP code leave theirs on the stack; the adapters ([libprims.c](third_party/libprims.c), [shims.c](third_party/shims.c)) wipe every copy of secret state they make.
+- **Refusals leave nothing usable.**  `hkdf_sha256` zeroes its output and returns false for a length it cannot serve, so a caller never uses whatever was in the buffer as a key.  The AEADs refuse lengths beyond their standards' limits, far above any protocol message: `chacha20poly1305_seal` a message longer than RFC 8439 allows (2^38 − 64 bytes), `aes256gcm_seal` one longer than SP 800-38D allows (2^36 − 32 bytes) or associated data of 2^61 bytes or more, each with an all-zero ciphertext and tag; `open` then fails as for a wrong tag.  The passphrase identities refuse a role label longer than `KDF_ROLE_BYTES_MAX` (32 bytes), with the keys zeroed, rather than cut it short.
 
 ## Tests and benchmark
 
 ### Third-party implementations
 
-[third_party](third_party) holds well-known, permissively licensed C implementations of the same primitives, vendored unmodified: Monocypher (ChaCha20, Poly1305, the AEAD, X25519), the RFC 6234 reference code (SHA-256, HMAC, HKDF), the pq-crystals ML-KEM reference (SHA-3, SHAKE, ML-KEM-768) and the Keccak team's compact FIPS 202 (the permutation).  `make BACKEND=lib` builds `libcdscrypto.a` with them behind this library's API, through [shims.c](third_party/shims.c), and every test, long test and benchmark then runs against them (see [Building and testing](#building-and-testing)); only `gf256`, `rs` and `kdf`, which are this protocol's own, stay from [`src/`](src).  `test_crosscheck` links both and compares them on every message length across several blocks, with streaming in odd pieces, and on many keys and seeds.  [third_party/README.md](third_party/README.md) gives versions, commits, licences and the few places the adapters add behaviour (the FIPS 203 input checks the Kyber reference omits, for one).
+[third_party](third_party) holds well-known, permissively licensed C implementations of the same primitives, vendored unmodified: Monocypher (ChaCha20, Poly1305, the AEAD, X25519), the RFC 6234 reference code (SHA-256 and HMAC; HKDF is RFC 5869's two steps over that HMAC, in [libprims.c](third_party/libprims.c)), the pq-crystals ML-KEM reference (SHA-3, SHAKE, ML-KEM-768) and the Keccak team's compact FIPS 202 (the permutation).  By default `make` builds `libcdscrypto.a` with them behind this library's API, through [shims.c](third_party/shims.c) and [libprims.c](third_party/libprims.c), and every test, long test and benchmark runs against them (see [Building and testing](#building-and-testing)); `gf256`, `rs`, `kdf`, `aes256gcm` and `mlkem1024`, for which no vendored library stands in, stay from [`src/`](src).  `BACKEND=src` builds the archive from [`src/`](src) alone.  `test_crosscheck` links both and compares them on every message length across several blocks, with streaming in odd pieces, and on many keys and seeds.  [third_party/README.md](third_party/README.md) gives versions, commits, licences and the few places the adapters add behaviour (the FIPS 203 input checks the Kyber reference omits, for one).
 
 ### What the tests check
 
-`make test` runs 13 programs containing 145 tests. Each test is tagged with what its expected values come from:
+`make test` runs 14 programs containing 152 tests, and under the default backend 7 of them (72 tests) again against `src/`. Each test is tagged with what its expected values come from:
 
 - **[Py]**: vectors produced by the Python references (`secure_link.py`, and `guard_ref.py` for version 10) or by Python libraries (OpenSSL through `cryptography`, kyber-py), via [`tests/gen_vectors.py`](tests/gen_vectors.py) and [`tests/gen_vectors_v10.py`](tests/gen_vectors_v10.py), stored in `tests/vectors/*.h`.
 - **[Ext]**: values published by a source independent of both implementations (RFCs, NIST, Wycheproof, Backblaze, XKCP, OpenSSL); see [External test vectors](#external-test-vectors).
@@ -178,6 +185,7 @@ The erasure code is a Reed-Solomon code over GF(256): the length-256 extended RS
 - `test_million_a_streamed`: one million 'a', fed in odd-sized pieces. [Ext]
 - `test_nist_additional_examples`: NIST SHA-2 Additional Examples #1–#10. [Ext]
 - `test_nist_long_messages` (`make longtest` only): NIST SHA-2 Additional Examples #11–#13, 512 MiB to 1.5 GiB. [Ext]
+- `test_one_call_over_4_gib` (`make longtest` only): one `sha256` call over 2^32 + 3 zero bytes, a length 32 bits cannot hold, against Python's `hashlib`. [Ext]
 - `test_streaming_matches_one_shot`: splitting the input at any point gives the same digest. [Prop]
 - `test_padding_boundaries`: lengths 55, 56, 63, 64, and 65 agree between one-shot and streamed. [Prop]
 
@@ -186,6 +194,7 @@ The erasure code is a Reed-Solomon code over GF(256): the length-256 extended RS
 - `test_hkdf_case_1` … `test_hkdf_case_3`: RFC 5869 cases 1–3 (3 tests). Case 3 has empty salt and info. [Ext]
 - `test_hkdf_wycheproof`: Wycheproof cases covering every combination of empty and non-empty salt and info. [Ext]
 - `test_hkdf_refuses_long_output`: requests longer than one block (or empty) return false and zero the requested bytes. [Prop]
+- `test_inputs_over_2_gib` (`make longtest` only): HMAC over 2^32 + 3 zero bytes in one call, and HKDF with a salt and an info of 2^31 zero bytes, against Python's `hashlib` and `hmac`. [Ext]
 
 #### `test_chacha20poly1305`: ChaCha20, Poly1305, and the AEAD (14 tests)
 - `test_chacha20_block_vector`: RFC 8439 §2.3.2 block function. [Ext]
@@ -199,7 +208,7 @@ The erasure code is a Reed-Solomon code over GF(256): the length-256 extended RS
 - `test_poly1305_keygen_appendix_a4`: RFC 8439 A.4 vectors 1–3. [Ext]
 - `test_aead_seal_vector`: RFC 8439 §2.8.2 seal. [Ext]
 - `test_aead_decrypt_appendix_a5`: RFC 8439 A.5 opens, and re-sealing gives the same ciphertext and tag. [Ext]
-- `test_aead_rejects_tampering`: any change to the ciphertext, tag, AAD, nonce, or key is rejected and the output zeroed. [Prop]
+- `test_aead_rejects_tampering`: any change to the ciphertext, tag, AAD, nonce, or key is rejected, and every rejection zeroes a separate output buffer; opened in place, a rejected message keeps its ciphertext; a length over P_MAX is refused before anything is read. [Prop]
 - `test_aead_edge_cases`: empty plaintext, empty AAD, and in-place operation. [Prop]
 - `test_python_sealed_packet`: a packet sealed by the Python reference opens here and re-seals identically. [Py]
 
@@ -245,7 +254,14 @@ The erasure code is a Reed-Solomon code over GF(256): the length-256 extended RS
 - `test_decaps_rejects_bad_hash`: a damaged ek or hash inside dk is refused; a damaged z is accepted but changes only the rejection secret. [Prop]
 - `test_dk_layout`: `dk = dk_PKE || ek || H(ek) || z` and `ek` ends with `rho = G(d || 3)[0..32)`. [Prop]
 
-#### `test_kdf`: the protocols' key derivations (15 tests)
+#### `test_mlkem768_api`: ML-KEM-768 through the archive, under either backend (5 tests)
+- `test_acvp`: NIST's key generation, encapsulation and decapsulation cases, the modified ciphertext included. [Ext]
+- `test_key_checks_acvp`: NIST's out-of-range ek and modified-hash dk are refused, with the outputs zeroed. [Ext]
+- `test_matches_python`: kyber-py's key pair, encapsulation, and decapsulation of a good and a damaged ciphertext. [Py]
+- `test_encaps_rejects_unreduced_ek`: a first or last ek coefficient of 3329 or 4095 is refused with the outputs zeroed; 3328 is accepted (FIPS 203 §7.2). [Prop]
+- `test_decaps_rejects_bad_hash`: the first or last byte of the ek or the hash inside dk damaged is refused with the secret zeroed; a damaged z is accepted (§7.3). [Prop]
+
+#### `test_kdf`: the protocols' key derivations (16 tests)
 - `test_psk_from_shares`: `psk_from_shares` (HKDF over the two shares); each share and their order matter. [Py]
 - `test_pq_static_secret`: `pq_static_secret` (HKDF over the X25519 static secret and the pair secret) equals the Python's and `openssl`'s; each input matters. [Py] [Ext]
 - `test_root`: `derive_root` (HKDF with the run id as salt over `psk || static_ss`). [Py]
@@ -256,18 +272,20 @@ The erasure code is a Reed-Solomon code over GF(256): the length-256 extended RS
 - `test_hkdf_derivations_openssl`: the HKDF-based derivations on fixed inputs, checked against `openssl`. [Ext]
 - `test_era_secret_openssl`: the era secret in both modes on fixed inputs, checked against `openssl`. [Ext]
 - `test_distinct_inputs_distinct_keys`: different inputs give different keys. [Prop]
+- `test_identity_label_length`: in both versions a 32-byte role label is used whole (the X25519 keys checked against `openssl`), and a 33-byte one is refused with every key zeroed. [Ext] [Prop]
 - `test_v10_run_keys`: the guard's PSK from its shares, static secret, both directions' roots, `K0` and an era key with their nonce salts; the same shares give the edge link another PSK. [Py]
 - `test_v10_era_secret_seal_key_nonce`: the version-10 era secret (another label, another secret), the seal key of a run, the nonce: salt, then the counter. [Py]
 - `test_v10_passphrase_derivations`: every long-term secret of both guards from a phrase, the ML-KEM-1024 identities by their SHA-256; the edge link gets other keys from the same phrase. [Py]
 - `test_v10_derivations_openssl`: every keyed version-10 derivation on fixed inputs (PSK, static secret, both roots, a cell key and `K0` with their salts, the era secret, the seal key and salt), checked against OpenSSL 3.6. [Ext]
 - `test_v10_passphrase_openssl`: both guards' long-term secrets from the phrase "test", checked against OpenSSL 3.6. This covers the HKDFs, the X25519 public keys and shared secret, the static secret built on it, and the ML-KEM-1024 keys from OpenSSL's own key generation on the same seed (`z` and the SHA-256 of `ek`). [Ext]
 
-#### `test_aes256gcm`: AES-256-GCM (5 tests)
+#### `test_aes256gcm`: AES-256-GCM (6 tests)
 - `test_block_fips197`: the FIPS 197 Appendix C.3 block, which is also OpenSSL's; in place. [Ext]
 - `test_gcm_specification_cases`: the GCM specification's test cases 13 and 14 (a 256-bit zero key; empty and one-block messages). [Ext]
 - `test_gcm_matches_openssl`: seal and open against OpenSSL's AES-GCM (through `cryptography`) for ten cases: empty, partial-block, whole-block and cell-sized (4,080-byte) messages, with and without associated data; also in place. [Py]
-- `test_gcm_rejects_tampering`: single-bit changes to the ciphertext, the tag and the associated data are refused. [Prop]
+- `test_gcm_rejects_tampering`: single-bit changes to the ciphertext, the tag, the associated data and the nonce, a shorter AAD and a truncated message are refused, and the output is zeroed. [Prop]
 - `test_gcm_key_and_nonce_separate`: other keys and other nonces give unrelated output; the same inputs, the same. [Prop]
+- `test_gcm_refuses_overlong_aad`: associated data longer than 2^61 − 1 bytes is refused before it is read: seal gives an all-zero ciphertext and tag, open fails with the output zeroed. [Prop]
 
 #### `test_mlkem1024`: ML-KEM-1024 key encapsulation (12 tests)
 - `test_parameters`, `test_compress_decompress`, `test_byte_encode_decode`: what the three changed parameters touch: k = 4, d_u = 11, d_v = 5 and the sizes that follow; compression value by value for d = 1, 5 and 11 (the 768 source argued its multiply-and-shift for d ≤ 10); byte encoding for d = 5, 11 and 12. [Prop]
@@ -279,7 +297,7 @@ The erasure code is a Reed-Solomon code over GF(256): the length-256 extended RS
 #### `test_crosscheck`: this library against the third-party implementations (9 tests)
 - `test_sha256_agrees`: one-shot and streamed SHA-256 for every length up to 300 bytes. [Lib]
 - `test_hmac_agrees`: HMAC-SHA256 for key lengths across the block size and data lengths across blocks, one-shot and streamed. [Lib]
-- `test_hkdf_agrees`: HKDF-SHA256 for every output length up to 32, with and without salt and info. [Lib]
+- `test_hkdf_agrees`: HKDF-SHA256 for every output length up to 32, with and without salt and info, and with a salt longer than the block. [Lib]
 - `test_chacha20_agrees`: keystream blocks and XOR for several counters and lengths. [Lib]
 - `test_poly1305_agrees`: one-shot and streamed tags for every length up to 300 bytes and several keys, including an unclamped one. [Lib]
 - `test_aead_agrees`: equal ciphertext and tag, each side opens the other's output, both reject the same tampering. [Lib]
@@ -295,20 +313,20 @@ Hard-coded values that come from neither this library nor the Python reference:
 |---|---|
 | `test_gf256`, `test_rs` | GF(256) log/exp tables and products from Backblaze JavaReedSolomon, [`Galois.java`](https://github.com/Backblaze/JavaReedSolomon/blob/master/src/main/java/com/backblaze/erasure/Galois.java) and [`GaloisTest.java`](https://github.com/Backblaze/JavaReedSolomon/blob/master/src/test/java/com/backblaze/erasure/GaloisTest.java); the same field as [Thonky's QR table](https://www.thonky.com/qr-code-tutorial/log-antilog-table) (agrees entry for entry) and Lin & Costello, *Error Control Coding*, Appendix A |
 | `test_gf256` | worked products from [Wikiversity, Reed-Solomon codes for coders](https://en.wikiversity.org/wiki/Reed%E2%80%93Solomon_codes_for_coders) |
-| `test_sha256` | [NIST example values](https://csrc.nist.gov/projects/cryptographic-standards-and-guidelines/example-values) and [SHA-2 Additional Algorithm Examples](https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/SHA2_Additional.pdf) |
-| `test_hkdf` | [RFC 4231 §4](https://www.rfc-editor.org/rfc/rfc4231#section-4); [RFC 5869 Appendix A](https://www.rfc-editor.org/rfc/rfc5869#appendix-A); [Wycheproof `hkdf_sha256_test.json`](https://github.com/C2SP/wycheproof/blob/master/testvectors_v1/hkdf_sha256_test.json) |
+| `test_sha256` | [NIST example values](https://csrc.nist.gov/projects/cryptographic-standards-and-guidelines/example-values) and [SHA-2 Additional Algorithm Examples](https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/SHA2_Additional.pdf); under `make longtest`, Python's `hashlib` for the call over 4 GiB |
+| `test_hkdf` | [RFC 4231 §4](https://www.rfc-editor.org/rfc/rfc4231#section-4); [RFC 5869 Appendix A](https://www.rfc-editor.org/rfc/rfc5869#appendix-A); [Wycheproof `hkdf_sha256_test.json`](https://github.com/C2SP/wycheproof/blob/master/testvectors_v1/hkdf_sha256_test.json); under `make longtest`, Python's `hashlib` and `hmac` for the inputs over 2 GiB |
 | `test_chacha20poly1305` | [RFC 8439 §2 and Appendix A](https://www.rfc-editor.org/rfc/rfc8439#appendix-A) |
 | `test_keccak` | [NIST SHA-3 example files](https://csrc.nist.gov/projects/cryptographic-standards-and-guidelines/example-values); [XKCP `KeccakF-1600-IntermediateValues.txt`](https://github.com/XKCP/XKCP/blob/master/tests/TestVectors/KeccakF-1600-IntermediateValues.txt) |
 | `test_x25519` | [RFC 7748 §5.2 and §6.1](https://www.rfc-editor.org/rfc/rfc7748#section-5.2); [Wycheproof `x25519_test.json`](https://github.com/C2SP/wycheproof/blob/master/testvectors_v1/x25519_test.json) |
-| `test_mlkem768` | [NIST ACVP-Server](https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files), `ML-KEM-keyGen-FIPS203` and `ML-KEM-encapDecap-FIPS203` `internalProjection.json`, ML-KEM-768 groups, at commit `975de31eb83d`; the cases used are in [`tests/vectors/mlkem768_acvp.h`](tests/vectors/mlkem768_acvp.h) with their test-case ids |
+| `test_mlkem768`, `test_mlkem768_api` | [NIST ACVP-Server](https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files), `ML-KEM-keyGen-FIPS203` and `ML-KEM-encapDecap-FIPS203` `internalProjection.json`, ML-KEM-768 groups, at commit `975de31eb83d`; the cases used are in [`tests/vectors/mlkem768_acvp.h`](tests/vectors/mlkem768_acvp.h) with their test-case ids |
 | `test_mlkem1024` | the same two NIST ACVP files at the same commit, ML-KEM-1024 groups; the cases used are in [`tests/vectors/mlkem1024_acvp.h`](tests/vectors/mlkem1024_acvp.h) |
 | `test_aes256gcm` | [FIPS 197 Appendix C.3](https://csrc.nist.gov/pubs/fips/197/final); McGrew and Viega, *The Galois/Counter Mode of Operation*, Appendix B, test cases 13 and 14 |
 | `test_kdf` | the system OpenSSL command line (`openssl dgst -sha256`, with `-mac HMAC` for HKDF's two steps).  No published vector exists for the protocol's own labels; the exact commands are recorded beside each value |
 
 ### Benchmark
 
-`make bench` prints the cost of each operation on a forward-channel packet (976-byte symbols, (m, k) = (22, 16)) in the units of the micro-benchmark tables of [`Overview.pptx`](../../docs/Overview.pptx) (processor time per 1,024-byte packet), so the C primitives can be set against the Python reference's per-packet figures there.  Nothing here is optimized beyond plain C; the figures are a baseline.  `make bench BACKEND=lib` gives the same figures for the third-party libraries; the first line of output names which was measured.  The erasure code's objects (`gf256.o`, `rs.o`) are built at `-O3`: their constant-time byte loop is fast only when the compiler vectorizes it, which gcc does at `-O3` but not `-O2` (about 25 times slower there; Apple clang vectorizes it at either).
+`make bench` prints the cost of each operation on a forward-channel packet (976-byte symbols, (m, k) = (22, 16)) in the units of the micro-benchmark tables of [`Overview.pptx`](../../docs/Overview.pptx) (processor time per 1,024-byte packet), so the C primitives can be set against the Python reference's per-packet figures there.  Nothing here is optimized beyond plain C; the figures are a baseline.  `make bench` measures the default backend, the third-party libraries (with `gf256`, `rs` and `kdf` from `src/`), and `make bench BACKEND=src` the in-house code; the first line of output names which was measured.  The erasure code's objects (`gf256.o`, `rs.o`) are built at `-O3`: their constant-time byte loop is fast only when the compiler vectorizes it, which gcc does at `-O3` but not `-O2` (about 25 times slower there; Apple clang vectorizes it at either).
 
 Each figure is the median of 250 runs (each run times a loop of 50 to 2,000 calls), followed by `+/-` and a 95% confidence interval for that median; a run takes about 20 seconds.  The interval is the distribution-free one for a median: with the runs sorted, the values 16 places either side of the median bracket the true median with about 95% probability.  It assumes nothing about how the timings are distributed, so an occasional slow run (an interrupt, a context switch) does not widen it.  The interval may be lopsided; the larger side is printed, so median `+/-` that value contains it.
 
-The interval measures how stable the median is *within one run* of `make bench`, not how reproducible it is.  Clock speed, temperature and other load stay roughly constant during a run but change between runs, and that moves the medians by a few percent (X25519 has measured 298 µs and 314 µs on the same machine), far more than the printed intervals of under 0.5%.  To compare the two backends, run `make bench` and `make bench BACKEND=lib` back to back, and treat differences of a few percent as noise.  A `+/- 0.00 us` means the spread is below the timer's 1 ns resolution.
+The interval measures how stable the median is *within one run* of `make bench`, not how reproducible it is.  Clock speed, temperature and other load stay roughly constant during a run but change between runs, and that moves the medians by a few percent (X25519 has measured 298 µs and 314 µs on the same machine), far more than the printed intervals of under 0.5%.  To compare the two backends, run `make bench` and `make bench BACKEND=src` back to back, and treat differences of a few percent as noise.  A `+/- 0.00 us` means the spread is below the timer's 1 ns resolution.

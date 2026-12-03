@@ -79,13 +79,16 @@ static const char *const USAGE =
     "  --grace N                    eras a key may be kept when the next is late (default 5)\n"
     "  --duration SECONDS           stop after this long (default: run until interrupted)\n"
     "policy, accelerator guard (default: the wire profile, which meters and filters nothing)\n"
-    "  --guarded                    the guarded profile: outbound sealed or metered, inbound by allow-list\n"
+    "  --guarded                    the guarded profile: outbound sealed or metered, inbound by allow-list;\n"
+    "                               the options below need it\n"
     "  --cap BYTES                  readable bytes per era (default 60000)\n"
     "  --intervals N                release intervals per era (default 64, at most the era's cell times)\n"
-    "  --sealed-window BASE:BYTES   host addresses that receive sealed records\n"
-    "  --unseal-window BASE:BYTES:RESTORE   where the host writes records back, and where their data goes\n"
+    "  --sealed-window BASE:BYTES   host addresses that receive sealed records (whole 4 KiB pages)\n"
+    "  --unseal-window BASE:BYTES:RESTORE   where the host writes records back (whole 4 KiB pages), and\n"
+    "                               where their data goes (4 KiB aligned)\n"
     "  --allow KINDS:BASE:BYTES     an allow-list row; KINDS from r (read) w (write) c (completion)\n"
-    "                               f (configuration) m (message) i (I/O); BYTES 0 for any address\n"
+    "                               f (configuration) m (message) i (I/O) a (atomic: FetchAdd, Swap,\n"
+    "                               CAS, deferrable write); BYTES 0 for any address\n"
     "policy, host guard\n"
     "  --expect-policy HEX          let data flow only if the accelerator guard reports this policy hash\n"
     "  --quiet                      report alarms only\n";
@@ -174,6 +177,7 @@ static bool parse_allow(policy_t *p, const char *text)
 {
     static const struct { char letter; uint32_t kind; } LETTERS[] = {
         { 'r', TLP_MRD }, { 'w', TLP_MWR }, { 'c', TLP_CPL }, { 'f', TLP_CFG }, { 'm', TLP_MSG }, { 'i', TLP_IO },
+        { 'a', TLP_ATOMIC },
     };
     const char *colon = strchr(text, ':');
     uint64_t    v[3];
@@ -202,10 +206,11 @@ static bool parse_allow(policy_t *p, const char *text)
 
 static bool parse_options(int argc, char **argv, options_t *o)
 {
-    uint64_t v[3];
-    uint32_t era_cells = 0, bringup_cells = 0;
-    policy_t guarded;
-    bool     want_guarded = false;
+    uint64_t    v[3];
+    uint32_t    era_cells = 0, bringup_cells = 0;
+    policy_t    guarded;
+    bool        want_guarded = false;
+    const char *guarded_only = NULL;            /* the first option given that only the guarded profile has */
 
     memset(o, 0, sizeof *o);
     o->cells_per_second = 200;
@@ -285,7 +290,18 @@ static bool parse_options(int argc, char **argv, options_t *o)
                     value && takes_value ? value : "");
             return false;
         }
+        if (guarded_only == NULL && (strcmp(name, "--cap") == 0 || strcmp(name, "--intervals") == 0
+                                     || strcmp(name, "--sealed-window") == 0 || strcmp(name, "--unseal-window") == 0
+                                     || strcmp(name, "--allow") == 0)) {
+            guarded_only = name;
+        }
         i += takes_value ? 1 : 0;
+    }
+    if (guarded_only != NULL && !want_guarded) {
+        /* Without --guarded the wire profile passes everything: a policy option would be silently ignored. */
+        fprintf(stderr, "softguard: %s is part of the guarded profile's policy: give --guarded as well "
+                        "(the wire profile, the default, meters and filters nothing)\n", guarded_only);
+        return false;
     }
 
     o->fw.role              = o->role;

@@ -15,8 +15,12 @@ the kernel.  The constants are copied from `guard/include/guard_constants.h`.
   `KeySwitch.handover_cells_per_key_le`, they show that no key ever exceeds that figure.
 * `k0_within_one_era`, `bringup_ms`: the bootstrap key seals at most one era's worth of cells,
   and bring-up takes 31.25 ms at one-second eras.
+* `seal_epoch_within_limit`: a seal sub-key, which seals at most 2^24 records
+  (`Nonce.records_per_key_le`), stays under the same figure.
 * `charges_name_the_counts`, `default_cap_figures`: the bytes the governor charges each interval
   are enough to name the counts they pay for, and the figures of the default cap.
+* `intervals_per_era_le`: with the release interval rounded up, an era holds at most the
+  declared number of release intervals, so the bucket gains at most the cap in an era.
 -/
 
 namespace CdsLink.Guard.Params
@@ -135,6 +139,19 @@ theorem grace_is_largest :
     ¬ withinLimit ((1 + 6) * gen5 * blocksPerCell) ∧ ¬ withinLimit ((1 + 3) * gen6 * blocksPerCell) ∧
     ¬ withinLimit ((1 + 1) * gen7 * blocksPerCell) := by decide
 
+/-- The AES blocks of one sealed record: its 4,040 encrypted bytes (`SEAL_INNER_BYTES`: the
+record's 4,096 bytes less the 40 clear bytes and the tag), rounded up to whole blocks, and 1 for
+the tag. -/
+def blocksPerRecord : Nat := (sealedBytes - 40 - tagBytes + 15) / 16 + 1
+
+/-- **One seal sub-key stays within the usage limit.**  Since the review of 2026-12-03 a run's
+records are sealed under a new sub-key every 2^24 records, and 2^24 records of 254 blocks are
+under 2^32 blocks, about a sixth of the figure.  Before, one key sealed every record of a run,
+and a run never has to end. -/
+theorem seal_epoch_within_limit :
+    blocksPerRecord = 254 ∧ blocksPerRecord ≤ blocksPerCell ∧ 2 ^ 24 * blocksPerRecord < 2 ^ 32 ∧
+    withinLimit (2 ^ 24 * blocksPerRecord) := by decide
+
 /-! ## Bring-up -/
 
 def bringupDivisor : Nat := 64      -- BRINGUP_ERA_DIVISOR
@@ -170,11 +187,30 @@ def burstDefault : Nat := 2 * (16 + 4096 + 4 + 3)
 /-- The figures of the default policy.  The bucket gains 932 bytes per release, so 64 releases
 add at most 59,968 bytes of view to the burst, which is under the cap of 60,000 bytes.  The
 burst admits the largest TLP.  At one-second eras the cap is 0.48 Mbit/s, and 100 GB would take
-19 days at that rate.  64 releases make up an era only when 64 divides `era_cells`.  Otherwise
-an era holds more of them, because `csr_policy_load` rounds the interval down. -/
+19 days at that rate.  An era holds at most 64 releases (`intervals_per_era_le`). -/
 theorem default_cap_figures :
     refillDefault = 932 ∧ intervalsDefault * (refillDefault + 5) = 59968 ∧
     intervalsDefault * (refillDefault + 5) ≤ capDefault ∧ capDefault * 8 = 480000 ∧
     16 + 4096 + 4 + 3 ≤ burstDefault ∧ 100000000000 / capDefault / 86400 = 19 := by decide
+
+/-- `interval_cells`, as `csr.c` `csr_policy_load` computes it since the review of 2026-12-03:
+`era_cells / release_intervals_per_era`, rounded up. -/
+def intervalCells (eraCells n : Nat) : Nat := (eraCells + n - 1) / n
+
+/-- **An era holds at most the declared number of release intervals.**  With the interval
+rounded up, `n` intervals span at least an era, so any `era_cells` consecutive cell times hold
+at most `n` interval boundaries, and the bucket gains at most `n` refills: at most the cap.  At
+the defaults (64 intervals, `ERA_CELLS_GEN5_X16` = 15,310,000 cells) the interval is 239,219
+cells.  Rounded down, as it was before, it is 239,218 cells, and 64 of those fall 48 cells short
+of an era, so an era could hold 65 releases; with few cells per interval, up to about twice the
+declared number. -/
+theorem intervals_per_era_le :
+    (∀ eraCells n, 0 < n → eraCells ≤ n * intervalCells eraCells n) ∧
+    intervalCells 15310000 64 = 239219 ∧ 64 * (15310000 / 64) + 48 = 15310000 := by
+  refine ⟨fun eraCells n hn => ?_, by decide, by decide⟩
+  unfold intervalCells
+  have h1 := Nat.div_add_mod (eraCells + n - 1) n
+  have h2 := Nat.mod_lt (eraCells + n - 1) hn
+  omega
 
 end CdsLink.Guard.Params

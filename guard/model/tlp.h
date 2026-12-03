@@ -10,8 +10,12 @@
  *   byte 0   Fmt (3 bits) | Type (5 bits)
  *              Fmt 000  3-word header, no data      010  3-word header, data
  *                  001  4-word header, no data      011  4-word header, data
- *   byte 2   TD (bit 7: a 4-byte digest follows the payload) ... Length[9:8]
+ *   byte 1   T9 (bit 7) | TC (bits 6-4) | T8 (bit 3) | Attr[2] (bit 2) | LN | TH
+ *   byte 2   TD (bit 7: a 4-byte digest follows the payload) | EP | Attr[1:0] (bits 5-4) | AT | Length[9:8]
  *   byte 3   Length[7:0], in 4-byte words; 0 means 1024
+ *
+ * A tag is 10 bits: T9 and T8 above the 8 bits of byte 6 (of a request) or
+ * byte 10 (of a completion).
  *
  * Limits of this version: TLP prefixes (Fmt 100) and the flit-mode header
  * forms of PCIe 6 are not carried; tlp_total_bytes() rejects them.
@@ -30,26 +34,30 @@
 
 /* The kinds the policy tells apart; also the bits of an allow-list row. */
 typedef enum {
-    TLP_MRD   = 1 << 0,     /* memory read request                        */
-    TLP_MWR   = 1 << 1,     /* memory write request                       */
-    TLP_IO    = 1 << 2,     /* I/O read or write request                  */
-    TLP_CFG   = 1 << 3,     /* configuration read or write request        */
-    TLP_CPL   = 1 << 4,     /* completion, with or without data           */
-    TLP_MSG   = 1 << 5,     /* message, with or without data              */
-    TLP_OTHER = 1 << 6      /* anything else that is well formed          */
+    TLP_MRD    = 1 << 0,    /* memory read request                                            */
+    TLP_MWR    = 1 << 1,    /* memory write request                                           */
+    TLP_IO     = 1 << 2,    /* I/O read or write request                                      */
+    TLP_CFG    = 1 << 3,    /* configuration read or write request                            */
+    TLP_CPL    = 1 << 4,    /* completion, with or without data                               */
+    TLP_MSG    = 1 << 5,    /* message, with or without data                                  */
+    TLP_OTHER  = 1 << 6,    /* anything else that is well formed                              */
+    TLP_ATOMIC = 1 << 7     /* an AtomicOp (FetchAdd, Swap, CAS) or a deferrable memory write
+                               (DMWr): a request with an address and data, answered by a completion */
 } tlp_kind_t;
 
 typedef struct {
     tlp_kind_t kind;
-    bool       has_data;        /* the header is followed by a payload                           */
-    bool       non_posted;      /* a request that must be answered: a read, I/O or configuration */
-    unsigned   header_bytes;    /* 12 or 16                                                      */
-    unsigned   length_words;    /* the Length field, 1 to 1024                                   */
-    unsigned   payload_bytes;   /* 4 x length_words if has_data, else 0                          */
-    unsigned   total_bytes;     /* header + payload + digest                                     */
-    uint16_t   requester_id;    /* requests: bytes 4-5                                           */
-    uint8_t    tag;             /* requests: byte 6                                              */
-    uint64_t   address;         /* memory and I/O requests: the address, low two bits clear      */
+    bool       has_data;        /* the header is followed by a payload                                */
+    bool       non_posted;      /* a request that must be answered: a read, I/O, configuration, atomic */
+    unsigned   header_bytes;    /* 12 or 16                                                           */
+    unsigned   length_words;    /* the Length field, 1 to 1024                                        */
+    unsigned   payload_bytes;   /* 4 x length_words if has_data, else 0                               */
+    unsigned   total_bytes;     /* header + payload + digest                                          */
+    uint16_t   requester_id;    /* requests: bytes 4-5; completions: bytes 8-9                        */
+    uint16_t   tag;             /* the 10-bit tag: of the request, or of the request a completion answers */
+    uint8_t    traffic_class;   /* TC, 0 to 7                                                         */
+    uint8_t    attributes;      /* Attr[2:0]: ID-based ordering, relaxed ordering, no snoop           */
+    uint64_t   address;         /* memory, I/O and atomic requests: the address, low two bits clear   */
 } tlp_info_t;
 
 /**
@@ -113,7 +121,8 @@ unsigned tlp_build_cpld(uint8_t *out, uint16_t completer_id, uint16_t requester_
                         const uint8_t *payload, unsigned payload_bytes);
 
 /**
- * Builds the completion that refuses a request: no data, status Unsupported Request.
+ * Builds the completion that refuses a request: no data, status Unsupported Request, and the
+ * request's requester id, 10-bit tag, traffic class and attributes, as PCIe requires of a completion.
  *
  * @param out           receives the TLP; 12 bytes of room
  * @param completer_id  who refuses

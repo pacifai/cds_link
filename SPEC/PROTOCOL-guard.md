@@ -87,7 +87,7 @@ It is sent in the clear and authenticated with the cell.  A receiver takes nothi
 
 A cell that opens but breaks these rules is malformed, which ends the run ([section 5.4](#54-receiving)).
 
-**Credit return.**  Every cell, of any type, tells the far guard how much of its receive buffer the local side has emptied since the last cell, in units of 64 bytes ([section 5.3](#53-flow-control)).
+**Credit return.**  Every cell, of any type, returns to the far guard part of the receive window it spent, in units of 64 bytes: what the local side has taken since the last cell or, at an accelerator guard under a guarded policy, what has arrived ([section 5.3](#53-flow-control)).
 
 **The counter is never sent.**  The PCIe link layer under the cells delivers in order and exactly once, so both ends count: the first sealed cell of a run, in each direction, is cell 0, and the count goes on across key changes.  A cell that is dropped, repeated, reordered or altered fails its tag, and so does the next cell after one that was dropped, *including when the next cell is the first under a new key*.  An earlier draft restarted the counter at each key; that let the last cells before a key change be deleted without an alarm ([section 8](#8-security-properties), finding 8 in [formal/README.md](../formal/README.md)).
 
@@ -170,7 +170,9 @@ One AES-GCM key should not protect more than about 2^34.5 blocks, the figure TLS
 | PCIe 6.0 x16 | 28.7 million | 2^32.8 | 3.3× | 2 |
 | PCIe 7.0 x16 | 57.5 million | 2^33.8 | 1.7× | 0 |
 
-([tools/rcalc.py](../tools/rcalc.py) prints this table for any width and era.)  The *grace* is how many further eras a key may serve when its successor is late.  The datapath holds the limit itself: a lane wipes its key once it has sealed or opened (1 + grace) eras of cells since that key was armed, however late firmware acts.  Firmware arms each key only once, since every new key is numbered above the earlier ones, so this bounds the cells under any one key ([`formal/`](../formal), `KeySwitch.handover_cells_per_key_le`, for the sending lane).  `K0` is held to a tighter one: eras are short while a guard still sends under `K0` ([section 4.3](#43-eras-and-the-hand-over-of-keys)), and a run that has no era key after one full era's worth of cells is abandoned.
+([tools/rcalc.py](../tools/rcalc.py) prints this table for any width and era.)  The *grace* is how many further eras a key may serve when its successor is late.  The datapath holds the limit itself: a lane wipes its key once it has sealed or opened (1 + grace) eras of cells since that key was armed, however late firmware acts.  Firmware arms each key only once, since every new key is numbered above the earlier ones, so this bounds the cells under any one key ([`formal/`](../formal), `KeySwitch.handover_cells_per_key_le`, for the sending lane).  `K0` is held to a tighter limit, by firmware alone: eras are short while a guard still sends under `K0` ([section 4.3](#43-eras-and-the-hand-over-of-keys)), and a run that has no era key after one full era's worth of cells is abandoned.  The datapath does not know that rule; with firmware hung, `K0` is held only to the limit every key has.
+
+Sealed records are held to the same figure by another means.  A run need not end, so one key for all of a run's records would reach 2^34.5 blocks after about 390 GB of records, six seconds of sealed output at PCIe 5.0 x16.  Each record is therefore sealed under the key of its *epoch*, 2^24 records, derived from the run's seal root ([section 6.2](#62-sealed-records)): a record takes 254 blocks, so a key protects at most 2^24 × 254 = 2^32.0 of them (`Params.seal_epoch_within_limit`; `Nonce.records_per_key_le`: at most 2^24 records per key).
 
 ## 3. The era exchange
 
@@ -282,7 +284,16 @@ This version carries TLPs with three- or four-word headers, with or without data
 
 ### 5.3 Flow control
 
-The two plain hops use ordinary PCIe credits.  Across the tunnel each guard grants the other a window of `RX_WINDOW_BYTES` of inner TLP bytes.  A sender spends the window as it fills DATA cells; a receiver returns it, in every cell it sends, as its local side takes TLPs.  A receiver that is sent more than it granted, or a sender that is returned more than it spent, ends the run.
+The two plain hops use ordinary PCIe credits.  Across the tunnel each guard grants the other a window of `RX_WINDOW_BYTES` (256 KiB) of inner TLP bytes.  A sender spends the window as it fills DATA cells; a receiver returns it in every cell it sends, at most 255 units of 64 bytes a cell, carrying the rest to the next.  A receiver that is sent more than it granted, or a sender that is returned more than it spent, ends the run.
+
+When a receiver returns the window depends on where it is:
+
+- **As the local side takes TLPs: at the host guard, and at any guard without a guarded policy.**  The window comes back for each TLP as the local side takes it, whatever becomes of it: delivered, restored or refused.  A local side that stops taking stops the far guard, and through it the far side, as a plain link would.  Nothing is lost.
+- **As TLPs arrive: at an accelerator guard under a guarded policy.**  The window comes back for every byte of a DATA cell as the cell is unpacked, whatever becomes of the TLPs in it: kept for the accelerator, refused ([section 6.4](#64-inbound)) or lost.  A TLP that the allow-list keeps goes into a queue of `TLP_QUEUE_BYTES` (1 MiB) towards the accelerator; if it does not fit, it is dropped and counted, unanswered, and the run goes on.  A refused TLP is dropped as it arrives.
+
+The second rule is there because the first would hand the accelerator a channel to the host outside the governor.  By holding back its own PCIe credit the accelerator decides when it takes TLPs; if the window came back only then, it would decide when the host's writes move, which the host sees as its own writes stalling, and when refusals arrive.  A probe on that rule recovered 1,880 of 2,000 bits from the moments the host guard accepted the host's writes, and 1,924 of 1,999 from the moments refusals arrived, one bit a cell time, with nothing charged to the cap.  Returned on arrival, the window, and with it the host's own backpressure, depends only on what crossed the tunnel and on the cell clock ([section 8](#8-security-properties)).  It is returned per cell rather than per complete TLP so that a TLP straddling cells returns its bytes as they come: the return is then a function of the cells alone, and is never held back waiting for a TLP's last part.
+
+The price is loss.  An accelerator that cannot take TLPs at the rate they cross the tunnel, for longer than the 1 MiB queue covers, loses them; the host's driver must pace what it sends to what the accelerator sinks, and treat a request that is never answered as lost, as on any path that can drop.  How many were lost is counted in the accelerator guard (`inbound_dropped`, [REGISTERS.md](REGISTERS.md#counters)), and firmware must never report that count, or anything that follows from it, to the host: it is the accelerator's to set.
 
 ### 5.4 Receiving
 
@@ -297,7 +308,7 @@ These replace version 9's rules for its three threads.
 
 1. **Key slots are write-only.**  Firmware can fill a lane's next slot and arm it; it cannot read a slot.  A slot is overwritten when its key is retired.
 2. **Firmware never sees data.**  It can send and receive HELLOs and control messages, and read counters and alarms.  It cannot send, read or redirect a DATA cell or an inner TLP.
-3. **The datapath holds no long-term secret**, no one-time key and no ML-KEM state: only cell keys and the run's seal key.
+3. **The datapath holds no long-term secret**, no one-time key and no ML-KEM state: only cell keys, the run's seal root and the record keys it derives from it, and the seal root of an earlier run that firmware gives it for a restore.
 4. **The key limit and the rule against data under `K0` are the datapath's own**: they hold when firmware hangs or errs.
 5. **All randomness is firmware's**, from the guard's hardware source.
 6. **The register map is the whole interface.**  In the code, [fw.c](../guard/fw/fw.c) includes [csr.h](../guard/fw/csr.h) and nothing else of the datapath.
@@ -321,35 +332,43 @@ The default class is readable, so a mistake in classification costs throughput a
 
 ### 6.2 Sealed records
 
-The format here is provisional, SEAL-0.  What the sealed window means to an accelerator's software has to be defined with an accelerator vendor, and this is the simplest thing that makes the property testable.
+The format here is provisional, SEAL-1.  What the sealed window means to an accelerator's software has to be defined with an accelerator vendor, and this is the simplest thing that makes the property testable.  SEAL-0, its predecessor, had the same layout and sealed every record of a run under the seal root itself.
 
 Whatever the accelerator wrote, the host sees a sequence of *records*, each one memory write of 4,096 bytes:
 
 ```
-record = run id (32) || sequence number (8) || AES-256-GCM [ offset (8) || length (4) || data || zeros ] (4040) || tag (16)
+record    = run id (32) || sequence number (8) || AES-256-GCM [ offset (8) || length (4) || data || zeros ] (4040) || tag (16)
 
-seal key  = HKDF(salt = run id, ikm = storage key, "cds-link/v10 seal key"), and a 4-byte salt likewise under "... seal salt"
+seal root = HKDF(salt = run id, ikm = storage key, "cds-link/v10 seal key"), and a 4-byte salt likewise under "... seal salt"
+epoch     = sequence number >> 24
+key       = AES-256(seal root, B(epoch, 0)) || AES-256(seal root, B(epoch, 1))
+B(e, i)   = "SEAL-1" (6 bytes of ASCII) || 0 (1) || i (1) || e (8)
 nonce     = salt || sequence number;      associated data = run id || sequence number
 ```
 
 - **One size.**  A write of up to 4,028 bytes becomes one record; a larger one, two.  The offset is where in the window the accelerator wrote, and is inside the ciphertext.
-- **Addresses the guard chooses.**  Records go to the window's places in turn, 4,096 bytes apart, wrapping at its end, whatever address the accelerator used.
+- **Addresses the guard chooses.**  Records go to the window's places in turn, 4,096 bytes apart, wrapping at its end, whatever address the accelerator used.  A record's place is fixed as it is released, not as it is sealed, so the places count the records released since power-on: records still held when a run ends take none, and leave no gap that would say how many there were.
 - **A header the guard chooses.**  The requester id is the policy's and the tag is 0.
 - **A sequence number that counts.**  It starts at 0 with each run.
+- **A key per epoch.**  The records of one epoch, 2^24 of them, are sealed under one key, which keeps every key within the limit of [section 2.5](#25-how-much-one-key-may-seal).  The keys are AES-256 in counter mode under the root, because the datapath has AES and no SHA-256; the root keys nothing else, so no block it encrypts is a counter block of a record.  The nonce is still the salt and the record's whole sequence number, not a count that starts again with each key, so no nonce repeats within a run under any key.
 
 So the sizes, addresses, headers and order of an accelerator's writes say nothing to the host.  What remains visible is how many records leave in each release interval, which the cap is charged for ([section 6.3](#63-the-cap)).
 
-**Restore.**  The host gives records back by writing them into the policy's *unseal window* of accelerator addresses.  The accelerator guard opens each and delivers a write of the data to the policy's restore base plus the record's offset.  A record of another run needs that run's seal key: the datapath asks firmware for it by run id, and waits.  Any accelerator guard holding the storage key can restore any guard's records; a record that does not open is dropped and counted.
+**No TLP crosses a 4 KiB boundary.**  PCIe forbids it, and the guard writes three kinds of address.  A record is a 4,096-byte write at one of the window's places, so the sealed window is whole 4 KiB pages.  The host gives records back one to a write, which it can do within the rule only into whole pages, so the unseal window is whole pages too.  A restored write goes to the restore base plus the offset at which the accelerator wrote, and the accelerator's own write crossed no boundary, so the restored one crosses none if the restore base is on a page, as the sealed window's base is.  A policy that breaks any of these is refused ([section 6.5](#65-the-policy-and-its-hash)).
+
+**Restore.**  The host gives records back by writing them, one to a write, into the policy's *unseal window* of accelerator addresses.  The accelerator guard opens each under the key of its epoch and delivers a write of the data to the policy's restore base plus the record's offset.  A record of this run is opened with this run's seal root; one of another run needs that run's root, which the datapath asks firmware for by run id, and waits.  The datapath keeps the last record key it derived, so records given back in order cost one derivation an epoch.  A record that does not open is dropped and counted.  Any accelerator guard holding the storage key can restore any guard's records ([section 8](#8-security-properties) says what follows), and restore checks that a record is genuine, not that it is the latest ([section 10](#10-status-and-limits)).
 
 ### 6.3 The cap
 
-Outbound TLPs are held in one queue, in the order they came, and released only at *release intervals* on the datapath's clock: `release_intervals_per_era` times an era.  At each interval the bucket gains
+Outbound TLPs are held in one queue, in the order they came, and released only at *release intervals* on the datapath's clock: `release_intervals_per_era` times an era.  An interval is `era_cells / release_intervals_per_era` cell times **rounded up**, so that no era holds more intervals than the policy names (`Params.intervals_per_era_le`).  Rounded down, an era of 64 cell times asked for 33 intervals would hold 64 of them, and nearly twice the cap.  A policy is not refused for intervals that do not divide the era: the default's do not (64 of an era of 15,310,000 cell times at PCIe 5.0 x16).  At each interval the bucket gains
 
 ```
 readable_bytes_per_era / release_intervals_per_era - 5
 ```
 
 bytes, up to `burst_bytes`, and the queue is released from its head: a sealed record passes; a readable TLP passes if the bucket covers its whole length, header included, plus 3 bytes, and otherwise waits, with everything behind it.  Order is never changed.
+
+**Waiting at the head.**  A readable TLP that the bucket does not cover holds back everything behind it, completions and sealed records included.  At the defaults the bucket gains 932 bytes an interval, so a TLP of the largest size, 4,116 bytes and its 3, that finds the bucket empty waits five intervals: 78 ms at one-second eras.  A request whose completion is behind it waits as long, so the host's completion timeout for requests to the accelerator must be longer than that ([section 10](#10-status-and-limits)).
 
 **The bound.**  What the host sees of an interval is fixed by: how many sealed records it released (at most 2^24 − 1: three bytes name the count), how many readable TLPs (at most 2^16 − 1: two bytes), and for each readable TLP its bytes and its place among the sealed records (three bytes).  The 5 bytes per interval and 3 bytes per TLP pay for exactly that.  So over any `T` intervals, what the host can learn from the accelerator through one guard is at most
 
@@ -363,15 +382,23 @@ Release at intervals is also the re-timing gate that version 9 asks of whatever 
 
 ### 6.4 Inbound
 
-Under the guarded profile a TLP from the host reaches the accelerator only if a row of the policy's allow-list names its kind (read, write, completion, configuration, message, I/O) and, for requests that carry an address, a range that contains every byte it touches.  A refused write or message is dropped.  A refused request that expects an answer is answered by the guard, *Unsupported Request*, so that the host does not wait; that answer is the guard's own, fixed by the request and the policy, and bypasses the governor.  Each refusal raises the filter alarm.
+Under the guarded profile a TLP from the host reaches the accelerator only if a row of the policy's allow-list names its kind (read, write, completion, configuration, message, I/O, atomic, other) and, for requests that carry an address, a range that contains every byte it touches.  *Atomic* is the three AtomicOps (FetchAdd, Swap, compare-and-swap) and the deferrable memory write: requests that carry an address and data and expect a completion.  The bytes such a request touches are taken to be its payload; a compare-and-swap carries two operands and touches one operand's bytes, so it is checked for twice what it touches, which is stricter, never looser.  *Other* is what has no kind of its own, and a row for it passes no atomic.  Writes into the unseal window are restore ([section 6.2](#62-sealed-records)), not subject to the allow-list.
 
-Writes into the unseal window are restore ([section 6.2](#62-sealed-records)), not subject to the allow-list.
+At the accelerator guard each TLP is judged as it arrives from the tunnel, not as the accelerator takes it, for the reason of [section 5.3](#53-flow-control):
+
+- One that the list passes, or a record for restore, goes into the queue towards the accelerator, or is dropped and counted if the queue is full.  A restore is done as the accelerator takes the record.
+- A refused write or message is dropped.
+- A refused request that expects an answer is answered by the guard, *Unsupported Request*, so that the host does not wait.  The refusal copies the request's requester id, 10-bit tag, traffic class and attributes, so that the requester can match it to the request.  It goes into the queue towards the tunnel as the request arrives: it is the guard's own, fixed by the request and the policy, and it bypasses the governor.  If that queue has no room the refusal is not sent but counted (`refusals_dropped`), and the host's completion timeout answers in its place.  Whether there is room depends on the host's own traffic and on the output the governor has released and charged, never on when the accelerator takes TLPs.
+
+Each refusal raises the filter alarm.  A TLP lost for want of room raises none ([section 5.3](#53-flow-control)).
+
+A host guard has no guarded policy in this version (softguard refuses one).  The model's host guard would judge a TLP by allow-list rows as the host takes it, with the window returned then too: when the host takes TLPs is the host's own business.
 
 ### 6.5 The policy and its hash
 
-A policy is: the profile; the sealed window and the requester id of its records; the unseal window and the restore base; the cap, the burst and the number of release intervals; and up to eight allow-list rows.  It has a canonical encoding of 224 bytes ([policy.c](../guard/model/policy.c)), and its hash is SHA-256 of that.
+A policy is: the profile; the sealed window and the requester id of its records; the unseal window and the restore base; the cap, the burst and the number of release intervals; and up to eight allow-list rows, each a set of kinds, a base and a length (0: any address).  The kinds are bits: 1 read, 2 write, 4 I/O, 8 configuration, 16 completion, 32 message, 64 other, 128 atomic.  It has a canonical encoding of 224 bytes ([policy.c](../guard/model/policy.c)), and its hash is SHA-256 of that.
 
-One policy is loaded per run, by firmware, before data is enabled.  The datapath refuses a policy whose numbers the accounting above cannot cover, and without a policy loaded for the run no TLP flows.  The accelerator guard reports the hash to the host guard in a POLICY message.  A host guard configured with the hash it expects enables data only if that is the hash reported; otherwise it raises the policy alarm and passes nothing either way.  The host can read the policy; it cannot change it.
+One policy is loaded per run, by firmware, before it writes any era key; a second is refused until the run ends.  The datapath refuses a policy whose numbers the accounting above cannot cover, or whose windows and restore base are not on 4 KiB pages ([section 6.2](#62-sealed-records)), and without a policy loaded for the run no TLP flows.  How a guard judges and credits inbound TLPs depends on its policy, so a DATA cell that arrives before the run's policy is loaded breaks the rules and ends the run; between honest guards it cannot happen, since DATA needs an era key.  The accelerator guard reports the hash to the host guard in a POLICY message.  A host guard configured with the hash it expects enables data only if that is the hash reported; otherwise it raises the policy alarm and passes nothing either way.  The host can read the policy; it cannot change it.
 
 The policy belongs to the enclave's authority and would arrive signed.  This version does not check a signature: softguard takes the policy from its command line.
 
@@ -406,18 +433,20 @@ Each is tested by a threat scenario ([section 9](#9-tests)).  Where a theorem pr
 **Against stolen keys.**
 
 - *Keys change only when both ends hold the new one.*  The sender switches only to the key in the receiver's next slot (`KeySwitch.switch_only_to_held_key`, `KeySwitch.first_cell_finds_its_key`).
-- *Forward secrecy.*  Both key files stolen later open the bootstrap cells of a recorded run, which hold public keys and filler, and nothing sealed under an era key: an era key needs a key pair that was wiped at the start of the third era after it was made.
-- *After a break-in.*  A copy of a guard's whole state stops opening traffic within an era: the next key comes from key pairs made after the copy.  (A thief who stays on the hop and keeps the copy's long-term secrets is the next case.)
-- *One key file.*  A thief holding the host guard's key file and posing as the accelerator guard to it can open a run under `K0`, which that file determines, and can key no era: every era secret needs the accelerator guard's identity secrets as well.  No TLP is read or injected.
+- *Forward secrecy.*  Both key files stolen later open the bootstrap cells of a recorded run, which hold public keys and filler, and nothing sealed under an era key: an era key needs a key pair that was wiped at the start of the third era after it was made.  This is about cells.  Sealed records are another matter (*the storage key*, below).
+- *After a break-in.*  A copy of a guard's whole state, without its source of randomness, opens what the guard receives until the peer's key answers a key pair made after the copy.  At each of its era boundaries the peer encapsulates its next key to the newest key pair it holds from the guard, and that key serves the era after the next; so the copy opens the peer's cells through the second era after the one it was taken in.  That is less than three eras after the copy, plus the time a new key pair takes to reach the peer when the two guards' era boundaries fall that close together.  What the guard sends, the copy opens for less than two eras: its next key is made already, the one after from fresh randomness.  Both hold while keys change on time; a late key serves out its grace ([section 4.4](#44-when-a-key-is-late)).  The threat suite measures 2.64 and 1.64 eras for a copy taken a third of the way into an era, and nothing opened after.  (A thief who stays on the hop and keeps the copy's long-term secrets is the next case.)
+- *One key file.*  A thief holding the host guard's key file and the second share of the pre-shared key, and posing as the accelerator guard to it, can open a run under `K0`, which those two determine, and can key no era: every era secret needs the accelerator guard's identity secrets as well.  No TLP is read or injected.  The key file alone does not give `K0`: the pre-shared key needs both shares.
 - *The pre-shared key alone* opens nothing and forges nothing.
 - *A quantum computer*, holding the pre-shared key and every X25519 secret, reads nothing and forges nothing: `K0` needs the pair secret, and every era key needs three ML-KEM secrets.
+- *The storage key.*  Every record of every run is sealed under keys that follow from one long-term secret, the storage key, and the record's run id, which is in its clear header.  That is what lets any accelerator guard holding the storage key restore any guard's records, by design ([section 6.2](#62-sealed-records)).  It also means that whoever steals a storage key, from a guard or its key file, opens every record sealed under it that they hold, of any run, past or future: records have no forward secrecy.  The host holds every record by design; what keeps them from it is that a storage key is only ever in accelerator guards and their key files.  A ratchet would bound a theft: a new storage key every retention period and the old one wiped, so a stolen key opens one period's records, at the cost of older records never being restored.  This version has none ([section 10](#10-status-and-limits)).
 
 **Against the host and the accelerator.**
 
-- A host that reads or writes accelerator memory outside the allow-list does not reach the accelerator.
-- An accelerator that sends all the readable output it can gets the cap and no more, at every moment, restarts included (`Governor.window_bound`; `Governor.views_le` counts the shape of the output too).
-- An accelerator that varies the sizes, addresses, headers and order of its sealed writes shows the host the same thing as one that does not.
-- A host that alters, splices or invents sealed records gets none of them restored.
+- A host that reads or writes accelerator memory outside the allow-list does not reach the accelerator, atomics included.
+- An accelerator that sends all the readable output it can gets the cap and no more, at every moment, restarts included: over any `T` release intervals the host learns at most `burst_bytes + T × readable_bytes_per_era / release_intervals_per_era` bytes from what it sends (`Governor.window_bound`; `Governor.views_le` counts the shape of the output too; a restart drops what is held and keeps the bucket and the clock).
+- That is all the host learns of the accelerator through its guard, on one assumption: the accelerator guard returns the window and refuses requests as TLPs arrive ([sections 5.3](#53-flow-control) and [6.4](#64-inbound)), and its firmware never tells the host how many TLPs were lost.  Then what else the host sees of the guard, the window that decides when its own writes move and the refusals, depends on what crossed the tunnel, on the room towards the tunnel (the host's own taking and the governor's charged output) and on the cell clock, never on when the accelerator takes TLPs.  Two runs with the same arrivals, the same room, the same cells and the same restarts show the host the same window and the same refusals, cell for cell, wherever the accelerator's takes fall (`Inbound.takes_invisible`; `Inbound.credit_returned`: every byte that arrives is returned, at most 255 units a cell).  Under the earlier rule, which returned the window as the accelerator took TLPs and refused them then, the accelerator could send any bit string through the credit field, one bit a cell (`Inbound.old_rule_takes_signal`), and the threat suite's scenario, run against that rule, read 97 % of a secret's bits off the refusals and 94 % off the host's own writes; it now reads chance.  The proofs are in [Inbound.lean](../formal/CdsLink/Guard/Inbound.lean).
+- An accelerator that varies the sizes, addresses, headers and order of its sealed writes shows the host the same thing as one that does not; records still held when a run ends leave no trace in the places of later ones.
+- A host that alters, splices or invents sealed records gets none of them restored.  It can give a genuine record back again, or an older record in place of a newer one: restore checks that a record is genuine, not that it is current ([section 10](#10-status-and-limits)).
 
 **Against a guard's own firmware failing.**  A key is not used past its limit (`KeySwitch.handover_cells_per_key_le`, `Params.grace_fits_usage_limit`) and no data is sealed under `K0`, with the control plane hung.
 
@@ -429,15 +458,15 @@ Each is tested by a threat scenario ([section 9](#9-tests)).  Where a theorem pr
 |---|---|---|
 | Primitives | AES-256-GCM against OpenSSL; ML-KEM-1024 against NIST's vectors, kyber-py and the vendored reference; the version-10 derivations against the Python reference | `core/primitives`, `make test` |
 | Shared core in this mode | The exchange and the passphrase identities against the Python reference; key files; the schedule | `guard/tests/test_keys.c` |
-| Wire format | Sealed cells, the HELLO, packing of TLPs into cells, a sealed record and a policy's hash, byte for byte against the Python reference | `test_cell.c`, `test_datapath.c`, `test_governor.c` |
-| Datapath model | Lanes and hand-over, flow control, what ends a run, the governor's bound, restore, the allow-list | `test_datapath.c`, `test_governor.c` |
+| Wire format | Sealed cells, the HELLO, packing of TLPs into cells, sealed records in two epochs and a policy's hash, byte for byte against the Python reference | `test_cell.c`, `test_datapath.c`, `test_governor.c` |
+| Datapath model | Lanes and hand-over, flow control, what ends a run, the governor's bound with intervals rounded up, places in the window fixed on release, restore across epochs, the allow-list and its refusals, judged and credited on arrival; and noninterference: the host sees the same, cell for cell, whatever the accelerator's take schedule (`test_noninterference`) | `test_datapath.c`, `test_governor.c` |
 | A guard pair | Bring-up, data, a key every era, restarts, late keys, a hung control plane, the policy report, restore across runs; the firmware's speed requirement of [section 4.3](#43-eras-and-the-hand-over-of-keys).  The firmware takes the time a conforming one would, its messages to the peer leaving when its work is done | `test_pair.c` |
-| Threats | 30 scenarios, one per adversary capability, each with a stated outcome | `test_threats.c`, `make guard-threats` |
-| Proofs | The tunnel delivers a prefix of what was sent; keys change only to a key held; no key and counter twice; the governor's bound and what the view costs; the numbers of this document | `formal/CdsLink/Guard`, `make proofs` |
+| Threats | 31 scenarios, one per adversary capability, each with a stated outcome | `test_threats.c`, `make guard-threats` |
+| Proofs | The tunnel delivers a prefix of what was sent; keys change only to a key held; no key and counter twice; the governor's bound and what the view costs, restarts included; the accelerator guard's inbound rule: the window and the refusals the host sees do not depend on when the accelerator takes TLPs, and every byte that arrives is returned; the numbers of this document | `formal/CdsLink/Guard`, `make proofs` |
 | Speed | The cipher per cell (and the engines a guard needs), one era's exchange, the datapath's work per cell, R measured on the model and the payload throughput it gives at PCIe 5.0 and 6.0, latency in cell times by load | `tests/bench_guard.c`, `make guard-bench` |
 | Two processes | Two `softguard` programs over TCP carry TLPs both ways; the Python reference opens the records the C guard sealed | `tests/demo.sh`, `make guard-demo` |
 
-Of version 9's 24 threat scenarios, 20 carry over.  Seven of them have a new expected result, because damage is now detected rather than repaired or ignored: injecting, forging, corrupting, dropping, replaying, reordering and delaying.  Four have no counterpart (far-future counters, unknown run ids, key rows at public positions, loss detection).  Ten are new.
+Of version 9's 24 threat scenarios, 20 carry over.  Seven of them have a new expected result, because damage is now detected rather than repaired or ignored: injecting, forging, corrupting, dropping, replaying, reordering and delaying.  Four have no counterpart (far-future counters, unknown run ids, key rows at public positions, loss detection).  Eleven are new.
 
 Not yet done: everything that needs hardware.
 
@@ -447,7 +476,11 @@ Not yet done: everything that needs hardware.
 - **The model's AES-GCM is a readable reference**: table lookups, not constant time, a few megabytes per second.  `softguard` must not carry production traffic.
 - **PCIe 6 flit mode and TLP prefixes** are not carried ([section 5.2](#52-packing)).
 - **The firmware's speed is a requirement, not yet met on a target core** ([section 4.3](#43-eras-and-the-hand-over-of-keys)): one era's exchange in under a short era, 15.6 ms at the defaults, and better in a quarter of one.  The tests model a firmware that meets it; the target core's figure has to be measured.
-- **SEAL-0 is provisional** ([section 6.2](#62-sealed-records)), and byte enables of sealed writes are taken as "every byte".
+- **SEAL-1 is provisional** ([section 6.2](#62-sealed-records)), and byte enables of sealed writes are taken as "every byte".
+- **One storage key opens every record sealed under it**, of every run ([section 8](#8-security-properties)).  A ratchet of the storage key with a retention period would bound what a theft opens, at the cost of records older than the period never being restored; there is none.
+- **Restore checks that a record is genuine, not that it is current.**  The host can give a record back twice, or give back an older record for the same offset, of this run or an earlier one, in place of a newer one, and the accelerator receives the older data as if it were current.  A deployment that restores state must not rely on the guard for freshness: the accelerator's software puts a version number in what it seals (or keeps the newest one it has sealed for each offset) and refuses a restored record that is not the newest, or the restore window is used only for data whose every version is acceptable.  The guard could check freshness only by keeping state per record across runs, which it does not persist.
+- **An accelerator that cannot keep up loses TLPs** ([section 5.3](#53-flow-control)).  At an accelerator guard under a guarded policy, TLPs the accelerator has not taken when the 1 MiB queue towards it is full are dropped, unanswered, and a refusal that finds no room towards the tunnel is not sent.  The host's driver must pace its writes to what the accelerator sinks and treat a request never answered as lost.
+- **PCIe ordering at the local side.**  Each guard delivers TLPs to its local side from one queue, in arrival order.  PCIe's ordering rules require that posted writes and completions be able to pass a non-posted request that is blocked for want of the receiver's non-posted credit, to avoid deadlock; one queue cannot let them, so a local side that runs out of non-posted credit stalls everything behind the request, the completions it may be waiting for included.  The model's local side never runs out of credit, so it does not show this.  A hardware guard needs one queue per credit class (posted, non-posted, completion) where it delivers TLPs, with PCIe's ordering rules between them; at an accelerator guard under a guarded policy each of them drops what does not fit, as the one queue does, so the accelerator still cannot signal through them.  The governor's queue is different: what waits there waits for the release clock, which runs whatever the local side does, so it cannot deadlock, but a readable TLP waiting for the bucket holds back the completions behind it, up to 78 ms at the defaults ([section 6.3](#63-the-cap)), and the host's completion timeout for requests to the accelerator must be longer than that.
 - **Policies are not signed** ([section 6.5](#65-the-policy-and-its-hash)).
 - **HELLOs are not authenticated** ([section 4.1](#41-hello-opening-a-run)).  Authenticating them would not remove the denial of service, which altering a cell also gives; it would need a challenge round to resist replay, and was left out.
 - **Platforms that join CPU and accelerator by something other than PCIe** (NVLink-C2C trays) are out of scope.

@@ -33,6 +33,7 @@ open CdsLink
 #print axioms two_passes_at
 #print axioms keep_dk_forward_rates
 #print axioms keep_dk_backward_rates
+#print axioms stretchesOk_sound
 #print axioms keep_dk_slow_fails
 #print axioms goodput_table
 #print axioms reserve_minutes
@@ -64,6 +65,10 @@ open CdsLink
 #print axioms Replay.rollback_lockout_alarms
 #print axioms Replay.replays_cannot_silence
 #print axioms Replay.old_rule_replay_silences_alarm
+#print axioms Replay.rollback_redelivers
+#print axioms Replay.junk_cannot_silence
+#print axioms Replay.stale_traffic_wipes_keys
+#print axioms Replay.old_rule_junk_keeps_keys
 
 #print axioms KeySchedule.dk_available
 #print axioms KeySchedule.dk_sound
@@ -136,6 +141,8 @@ open CdsLink.Guard
 #print axioms Params.bringup_ms
 #print axioms Params.charges_name_the_counts
 #print axioms Params.default_cap_figures
+#print axioms Params.seal_epoch_within_limit
+#print axioms Params.intervals_per_era_le
 #print axioms Tunnel.delivered_prefix
 #print axioms Tunnel.delivered_prefix_of_input
 #print axioms Tunnel.deviation_ends_run
@@ -155,6 +162,7 @@ open CdsLink.Guard
 #print axioms Nonce.seals_nodup_of_fresh
 #print axioms Nonce.replayed_hello_new_keys
 #print axioms Nonce.records_nodup
+#print axioms Nonce.records_per_key_le
 #print axioms Governor.released_in_order
 #print axioms Governor.charged_le
 #print axioms Governor.window_bound
@@ -162,3 +170,6 @@ open CdsLink.Guard
 #print axioms Governor.view_length
 #print axioms Governor.interval_view
 #print axioms Governor.views_le
+#print axioms Inbound.takes_invisible
+#print axioms Inbound.credit_returned
+#print axioms Inbound.old_rule_takes_signal

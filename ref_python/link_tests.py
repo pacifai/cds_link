@@ -29,6 +29,7 @@ import collections
 import contextlib
 import math
 import os
+import queue
 import random
 import sys
 import threading
@@ -248,8 +249,10 @@ def accepted_baseline(mode, seed, msg, ticks=300):
 def replay_awaited_packet(mode):
     """Scenario 23: an attacker drops everything and replays one recorded data row of the block the
     receiver is waiting on (short of k symbols, nothing later received).  The replay is not late, so
-    it opens under the era key every time, but only a packet the receiver had not already received
-    restarts the stall clock, so the alarm still comes once per stall interval (PROTOCOL-edge.md 5.6)."""
+    it opens under the era key while the key is held, but only a packet the receiver had not already
+    received restarts the stall clock, or the silence clock, so the alarm still comes once per stall
+    interval (PROTOCOL-edge.md 5.6).  The first alarm wipes the era keys: from then on the replay
+    opens under nothing."""
     with VirtualClock() as clock:
         sim = Sim(mode, seed=31, clock=clock)
         enc, ext = sim.enclave, sim.external
@@ -266,16 +269,21 @@ def replay_awaited_packet(mode):
         recorded = sim.fwd(1)[0]                        # ...and its first data row; then nothing gets through
         keyed = enc.rx["accepted"] == accepted0 + 1 and enc.rx["bootstrap_pkts"] == k0_0
         stall_s = enc.rcfg.stall_eras * enc.rcfg.era_blocks * enc.rcfg.m * enc.rcfg.interval
-        late0, t0, n = enc.rx["late"], clock.now, 0
+        late0, t0, last_new, before, after = enc.rx["late"], clock.now, enc._sess.last_arrival, [], []
         while clock.now - t0 < 2.5 * stall_s:
             clock.advance(cfg.interval)
-            enc.process(recorded); n += 1
-        opened = enc.rx["late"] == late0 and enc.rx["accepted"] == accepted0 + 1 + n
+            accepted = enc.rx["accepted"]
+            enc.process(recorded)
+            (before if not alarms else after).append(enc.rx["accepted"] > accepted)
         n_alarms = alarms.count("stall")
-    ok = keyed and opened and n_alarms == 2
+        opened = enc.rx["late"] == late0 and all(before) and not any(after)
+        wiped = enc._rx_keys == {} and enc._sess.last_arrival == last_new
+    ok = keyed and opened and wiped and n_alarms == 2
     return ("Replaying a packet the window waits on", "PASS" if ok else "FAIL",
-            f"everything dropped but one recorded data row of a block short of k, replayed {n} times over 2.5 stall "
-            f"intervals: every replay opened under the era key, none restarted the stall clock, stall alarm x{n_alarms}")
+            f"everything dropped but one recorded data row of a block short of k, replayed {len(before) + len(after)} "
+            f"times over 2.5 stall intervals: {sum(before)} of the {len(before)} before the first alarm opened under "
+            f"the era key, none restarted the stall or silence clock, stall alarm x{n_alarms}; the alarm wiped the era "
+            f"keys{'' if wiped else ' (NOT)'}, and {sum(after)} of the {len(after)} after it opened")
 
 
 def scenario_results(mode):
@@ -925,25 +933,43 @@ def live_attack(mode, seconds=6.0):
 
 
 def rate_independence(mode, seconds=1.2):
-    """The forward pacer's packet count must not depend on whether data is fed."""
-    counts = []
-    for feed in (False, True):
-        enclave, external, _ = L.make_link(mode, L.forward_config(), L.backward_config())
-        stop = threading.Event(); external.start(stop)
-        if feed:
-            def feeder():
-                while not stop.is_set():
-                    try:
-                        external._inq.put(os.urandom(4000), timeout=0.05)
-                    except Exception:
-                        pass
-            threading.Thread(target=feeder, daemon=True).start()
-        time.sleep(seconds); stop.set(); external.join()
-        counts.append(external.tx["sent"])
-        enclave.close(); external.close()
-    ratio = counts[1] / counts[0]
-    return ("Send rate independent of data", "PASS" if 0.97 <= ratio <= 1.03 else "FAIL",
-            f"idle {counts[0]} packets vs busy {counts[1]} in {seconds}s (ratio {ratio:.3f})")
+    """The forward pacer's rate must not depend on whether there is data to send.  Both ends run
+    until the forward channel is under an era key: data goes out only then (PROTOCOL-edge.md 2.5),
+    so before it a busy sender carries nothing and the comparison would be idle against idle.  Then
+    the external sends for `seconds` with nothing to send and for `seconds` with its queue kept
+    full: the two rates must agree within 3 %, and only the busy period may carry data."""
+    fwd, bwd = L.forward_config(era_blocks=48), L.backward_config(era_blocks=40)   # as live_attack: keyed in about a second
+    enclave, external, _ = L.make_link(mode, fwd, bwd)
+    stop, busy = threading.Event(), threading.Event()
+    enclave.start(stop); external.start(stop)
+
+    def feeder():
+        while not stop.is_set():
+            if busy.wait(0.05):
+                try:
+                    external._inq.put(os.urandom(4000), timeout=0.05)
+                except queue.Full:
+                    pass
+    threading.Thread(target=feeder, daemon=True).start()
+    deadline = time.perf_counter() + 20
+    while external._era_key[1] == external.K0 and time.perf_counter() < deadline:
+        time.sleep(0.05)
+    keyed = external._era_key[1] != external.K0
+    rates, carried = [], []
+    for phase in ("idle", "busy"):
+        if phase == "busy":
+            busy.set()
+        sent0, app0, t0 = external.tx["sent"], external.tx["app_bytes"], time.perf_counter()
+        time.sleep(seconds)
+        rates.append((external.tx["sent"] - sent0) / (time.perf_counter() - t0))
+        carried.append(external.tx["app_bytes"] - app0)
+    stop.set(); enclave.join(); external.join()
+    enclave.close(); external.close()
+    ratio = rates[1] / rates[0] if rates[0] else 0.0
+    ok = keyed and carried[0] == 0 and carried[1] > 0 and 0.97 <= ratio <= 1.03
+    return ("Send rate independent of data", "PASS" if ok else "FAIL",
+            f"under an era key: idle {rates[0]:,.0f} vs busy {rates[1]:,.0f} packets/s (ratio {ratio:.3f}); "
+            f"data carried idle {carried[0]:,} B, busy {carried[1]:,} B" + ("" if keyed else "; the link never keyed"))
 
 
 def run_threats(modes=(L.DEFAULT_MODE,)):

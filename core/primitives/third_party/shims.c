@@ -1,11 +1,10 @@
 /*
- * shims.c -- an alternate implementation of this library's public API
- * (the headers in include/), built from vendored third-party code instead
- * of the code in src/.
+ * shims.c -- this library's public API (the headers in include/) over
+ * vendored third-party code instead of the code in src/.
  *
- * Purpose: to test src/ against independent implementations.  Running
- * `make BACKEND=lib` builds libcrypto.a from this file instead of src/,
- * and the tests in tests/ then run unchanged against it.  As a result:
+ * This is the default backend: `make` (BACKEND=lib) builds libcdscrypto.a
+ * from this file, and `make BACKEND=src` from src/ instead; the tests in
+ * tests/ run unchanged against either.  As a result:
  *   - a test vector that passes under both backends has been matched by
  *     two independent implementations;
  *   - a test that fails under only one backend shows that they disagree.
@@ -14,8 +13,9 @@
  *   - this file, which wraps each API function around a libprims.h call;
  *   - libprims.c and the vendored sources (Monocypher, RFC 6234, XKCP,
  *     the Kyber reference);
- *   - gf256, rs, and kdf from src/, which no library provides (kdf then
- *     runs over the library-backed HKDF and SHA-256).
+ *   - gf256, rs, kdf, aes256gcm and mlkem1024 from src/, for which no
+ *     vendored library stands in (kdf then runs over the library-backed
+ *     HKDF and SHA-256, and mlkem1024 over the library-backed Keccak).
  *
  * Context structs: the shims keep this library's layouts (sha256_t,
  * shake_t, ...) and pass their fields to the library functions, so no
@@ -27,10 +27,15 @@
  *   - HMAC streaming is built on the library's SHA-256 streaming, because
  *     the RFC 6234 HMAC context does not fit in hmac_sha256_t;
  *   - hkdf_sha256 refuses outputs longer than one block
- *     (HKDF_OUTPUT_BYTES_MAX), as src/ does;
- *   - AEAD open zeroes the plaintext when the tag is bad;
+ *     (HKDF_OUTPUT_BYTES_MAX), as src/ does, and zeroes the output and
+ *     returns false if the library reports an error;
+ *   - the AEAD refuses messages longer than RFC 8439's P_MAX
+ *     (AEAD_MESSAGE_BYTES_MAX), and open zeroes a separate plaintext
+ *     buffer when the tag is bad, as src/ does;
  *   - ML-KEM gets the FIPS 203 §7.2 (encapsulation key) and §7.3
  *     (decapsulation key) input checks that the reference code omits.
+ * libprims.c takes lengths of any size_t, and wipes the copies of secret
+ * state it makes.
  */
 
 #include <string.h>
@@ -127,11 +132,11 @@ void hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data, size_t
 bool hkdf_sha256(const uint8_t *salt, size_t salt_len, const uint8_t *ikm, size_t ikm_len,
                  const uint8_t *info, size_t info_len, uint8_t *okm, size_t okm_len)
 {
-    if (okm_len == 0 || okm_len > HKDF_OUTPUT_BYTES_MAX) {
-        memset(okm, 0, okm_len);           /* this library's one-block limit (hkdf_sha256.h) */
+    if (okm_len == 0 || okm_len > HKDF_OUTPUT_BYTES_MAX                      /* the one-block limit (hkdf_sha256.h) */
+        || !lib_hkdf_sha256(salt, salt_len, ikm, ikm_len, info, info_len, okm, okm_len)) {
+        secure_zero(okm, okm_len);
         return false;
     }
-    lib_hkdf_sha256(salt, salt_len, ikm, ikm_len, info, info_len, okm, okm_len);
     return true;
 }
 
@@ -179,6 +184,11 @@ void chacha20poly1305_seal(const uint8_t key[AEAD_KEY_BYTES], const uint8_t nonc
                            const uint8_t *aad, size_t aad_len, const uint8_t *plaintext, size_t length,
                            uint8_t *ciphertext, uint8_t tag[AEAD_TAG_BYTES])
 {
+    if ((uint64_t)length > AEAD_MESSAGE_BYTES_MAX) {
+        memset(ciphertext, 0, length);    /* longer than RFC 8439 allows (P_MAX): refused as src/ does */
+        memset(tag, 0, AEAD_TAG_BYTES);
+        return;
+    }
     lib_chacha20poly1305_seal(key, nonce, aad, aad_len, plaintext, length, ciphertext, tag);
 }
 
@@ -186,6 +196,12 @@ bool chacha20poly1305_open(const uint8_t key[AEAD_KEY_BYTES], const uint8_t nonc
                            const uint8_t *aad, size_t aad_len, const uint8_t *ciphertext, size_t length,
                            const uint8_t tag[AEAD_TAG_BYTES], uint8_t *plaintext)
 {
+    if ((uint64_t)length > AEAD_MESSAGE_BYTES_MAX) {
+        if (plaintext != ciphertext) {
+            memset(plaintext, 0, length);
+        }
+        return false;
+    }
     return lib_chacha20poly1305_open(key, nonce, aad, aad_len, ciphertext, length, tag, plaintext);
 }
 

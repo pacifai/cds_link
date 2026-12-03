@@ -382,6 +382,11 @@ class Params:
         if self.test == "scale" and self.out_pps_given:
             errs.append(f"in the scale test the {self.O}'s packet rate is stepped by --pps-list or --pps-start/--pps-end/--steps; "
                         f"drop --{self.O}-pps")
+        sizes = {d: s or (L.forward_config if d == "fwd" else L.backward_config)().packet_size
+                 for d, s in ((self.out_dir, self.out_size), (self.ret_dir, self.ret_size))}
+        if sizes["fwd"] == sizes["bwd"]:
+            errs.append(f"--external-size and --enclave-size give both channels {sizes['fwd']:,} B packets: the two sizes "
+                        f"must differ, or a packet one end sent could be sent back to it and adopted as a run of its peer")
         return errs
 
     def configs(self, pps):
@@ -1197,6 +1202,13 @@ def judge(P, results, responder_rc):
             if P.test != "scale":
                 (fails if P.max_loss is not None and r["loss_pct"] > P.max_loss else warns).append(
                     msg + ("" if P.max_loss is not None else " (no --max-loss set: loss under attack is reported, not failed)"))
+            elif not r["problems"]:
+                # The scale test steps past what the hosts can carry, and a step where one could not keep
+                # up is reported not sustained, its loss put down to that host.  At a step both hosts
+                # held, records lost were lost by the link or the network: judged as in the echo test.
+                over = r["loss_pct"] > P.max_loss
+                (fails if over else warns).append(msg + " at a rate both hosts held"
+                                                  + (f", more than --max-loss ({P.max_loss:g} %)" if over else ""))
         if P.test != "scale":
             warns.extend(tag + p_ for p_ in r["problems"])
             if r["problems"]:

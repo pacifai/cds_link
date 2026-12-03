@@ -5,26 +5,27 @@
 #                    guard/softguard/softguard (the guard) and tools/guard_keygen
 #
 # Both links
-#   make test        every test suite, in order: the primitives (13 programs), the edge link's unit
-#                    tests (11 programs), the guard's (6 programs), then the edge link's end-to-end
-#                    tests (two real peers over loopback)
+#   make test        every test suite, in order: the primitives (14 programs, then the 7 whose code
+#                    differs between backends again against src/), the edge link's unit tests (11
+#                    programs), the guard's (6 programs), then the edge link's end-to-end tests (two
+#                    real peers over loopback)
 #   make unit        the same without the end-to-end tests: no network, no real-time priority needed
-#   make asan        the sanitizer builds (AddressSanitizer + UndefinedBehaviorSanitizer): the
-#                    primitives' Reed-Solomon, AEAD and ML-KEM tests, every edge and guard unit test,
+#   make asan        the sanitizer builds (AddressSanitizer + UndefinedBehaviorSanitizer): every
+#                    primitives test program with the vendored code, every edge and guard unit test,
 #                    the guard's threat suite
-#   make longtest    the primitives tests over far more inputs (about a minute)
+#   make longtest    the primitives tests over far more inputs (about three minutes)
 #   make crosscheck  core/primitives/src against the vendored third-party libraries
 #   make srctest     the primitives suite against the in-house code (BACKEND=src)
-#
-# The primitives are taken by default from the vendored third-party libraries (BACKEND=lib), with the
-# modules they have no counterpart for from core/primitives/src.  BACKEND=src, added to any target
-# (`make BACKEND=src test`), builds and tests everything with the in-house code instead.
 #   make bench       microseconds per primitive operation
 #   make vectors     regenerate core/primitives/tests/vectors/*.h from the Python reference in ref_python/:
 #                    the edge link's (secure_link.py), then the guard's (guard_ref.py; ACVP=DIR adds
 #                    NIST's ML-KEM-1024 vectors).  Needs numpy, cryptography and kyber-py;
 #                    PYTHON=... selects the interpreter
 #   make clean       remove everything the Makefiles built
+#
+# The primitives are taken by default from the vendored third-party libraries (BACKEND=lib), with the
+# modules they have no counterpart for from core/primitives/src.  BACKEND=src, added to any target
+# (`make BACKEND=src test`), builds and tests everything with the in-house code instead.
 #
 # The edge link (protocol version 9: a weight enclave and its agents, or data centers; designed for the open Internet)
 #   make link        its end-to-end tests only (need real-time priority; see below)
@@ -51,7 +52,7 @@
 # The guard (protocol version 10: host to accelerator, over PCIe)
 #   make guard          its unit tests and the guard pair (both guards in one process; a part of
 #                       `make test` and `make unit`)
-#   make guard-threats  its threat suite: 30 scenarios on a guard pair, about a minute, no privileges
+#   make guard-threats  its threat suite: 31 scenarios on a guard pair, about a minute, no privileges
 #                       (THREATS_ARGS="Dropping Replaying" runs the scenarios so named)
 #   make guard-demo     two softguard processes over a local TCP port carry TLPs both ways, and the
 #                       Python reference opens the records the C guard sealed

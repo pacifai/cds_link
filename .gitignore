@@ -16,6 +16,7 @@ test_runner
 /edge/cdslink_dbg
 /edge/tests/cdslink
 /edge/tests/cdslink_dbg
+/edge/tests/cdslink_classical*
 /edge/tests/bench_link
 /edge/tests/test_*
 !/edge/tests/test_*.c

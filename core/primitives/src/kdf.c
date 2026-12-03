@@ -120,29 +120,34 @@ void kdf_demo_pair_secret(const uint8_t *secret, size_t length, uint8_t pair[KDF
     demo_kdf(secret, length, LABEL("pair"), pair);
 }
 
-void kdf_demo_x25519_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
+bool kdf_demo_x25519_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
                               uint8_t secret_key[KDF_KEY_BYTES], uint8_t public_key[KDF_KEY_BYTES])
 {
     /* x_sk = _kdf(secret, b"id/x25519/" + label); x_pk = its public key */
-    enum { PREFIX_BYTES = 10, LABEL_BYTES_MAX = 32 };
-    uint8_t info[PREFIX_BYTES + LABEL_BYTES_MAX];
-    if (label_len > LABEL_BYTES_MAX) {
-        label_len = LABEL_BYTES_MAX;     /* roles are "enclave" and "external"; anything longer is a caller error */
+    enum { PREFIX_BYTES = 10 };
+    uint8_t info[PREFIX_BYTES + KDF_ROLE_BYTES_MAX];
+    if (label_len > KDF_ROLE_BYTES_MAX) {
+        secure_zero(secret_key, KDF_KEY_BYTES);   /* refused rather than cut short: another label, another key */
+        secure_zero(public_key, KDF_KEY_BYTES);
+        return false;
     }
     memcpy(info, "id/x25519/", PREFIX_BYTES);
     memcpy(info + PREFIX_BYTES, label, label_len);
     demo_kdf(secret, length, info, PREFIX_BYTES + label_len, secret_key);
     x25519_base(public_key, secret_key);
+    return true;
 }
 
 bool kdf_demo_mlkem_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
                              uint8_t *ek, uint8_t *dk)
 {
     /* d = _kdf(secret, b"id/mlkem-d/" + label); z = _kdf(secret, b"id/mlkem-z/" + label); KeyGen_internal(d, z) */
-    enum { PREFIX_BYTES = 11, LABEL_BYTES_MAX = 32 };
-    uint8_t info[PREFIX_BYTES + LABEL_BYTES_MAX], d[KDF_KEY_BYTES], z[KDF_KEY_BYTES];
-    if (label_len > LABEL_BYTES_MAX) {
-        label_len = LABEL_BYTES_MAX;
+    enum { PREFIX_BYTES = 11 };
+    uint8_t info[PREFIX_BYTES + KDF_ROLE_BYTES_MAX], d[KDF_KEY_BYTES], z[KDF_KEY_BYTES];
+    if (label_len > KDF_ROLE_BYTES_MAX) {
+        secure_zero(ek, MLKEM768_EK_BYTES);
+        secure_zero(dk, MLKEM768_DK_BYTES);
+        return false;
     }
     memcpy(info + PREFIX_BYTES, label, label_len);
     memcpy(info, "id/mlkem-d/", PREFIX_BYTES);
@@ -246,38 +251,46 @@ void kdf10_demo_storage_key(const uint8_t *secret, size_t length, uint8_t key[KD
     demo_kdf(secret, length, LABEL("v10/storage"), key);
 }
 
-/** _kdf(secret, prefix || label) for a role label of at most 32 bytes. */
-static void demo_kdf_role(const uint8_t *secret, size_t length, const char *prefix, const uint8_t *label,
+/** _kdf(secret, prefix || label), where prefix is one of the role prefixes below: false for a label longer than KDF_ROLE_BYTES_MAX. */
+static bool demo_kdf_role(const uint8_t *secret, size_t length, const char *prefix, const uint8_t *label,
                           size_t label_len, uint8_t out[KDF_KEY_BYTES])
 {
-    enum { PREFIX_BYTES_MAX = 20, LABEL_BYTES_MAX = 32 };
-    uint8_t info[PREFIX_BYTES_MAX + LABEL_BYTES_MAX];
+    enum { PREFIX_BYTES_MAX = 20 };
+    uint8_t info[PREFIX_BYTES_MAX + KDF_ROLE_BYTES_MAX];
     size_t  prefix_len = strlen(prefix);
-    if (prefix_len > PREFIX_BYTES_MAX) {
-        prefix_len = PREFIX_BYTES_MAX;
-    }
-    if (label_len > LABEL_BYTES_MAX) {
-        label_len = LABEL_BYTES_MAX;         /* roles are "host" and "accelerator" */
+    if (prefix_len > PREFIX_BYTES_MAX || label_len > KDF_ROLE_BYTES_MAX) {
+        return false;
     }
     memcpy(info, prefix, prefix_len);
     memcpy(info + prefix_len, label, label_len);
     demo_kdf(secret, length, info, prefix_len + label_len, out);
+    return true;
 }
 
-void kdf10_demo_x25519_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
+bool kdf10_demo_x25519_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
                                 uint8_t secret_key[KDF_KEY_BYTES], uint8_t public_key[KDF_KEY_BYTES])
 {
-    demo_kdf_role(secret, length, "v10/id/x25519/", label, label_len, secret_key);
+    if (!demo_kdf_role(secret, length, "v10/id/x25519/", label, label_len, secret_key)) {
+        secure_zero(secret_key, KDF_KEY_BYTES);
+        secure_zero(public_key, KDF_KEY_BYTES);
+        return false;
+    }
     x25519_base(public_key, secret_key);
+    return true;
 }
 
 bool kdf10_demo_mlkem_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
                                uint8_t *ek, uint8_t *dk)
 {
     uint8_t d[KDF_KEY_BYTES], z[KDF_KEY_BYTES];
-    demo_kdf_role(secret, length, "v10/id/mlkem-d/", label, label_len, d);
-    demo_kdf_role(secret, length, "v10/id/mlkem-z/", label, label_len, z);
-    bool ok = mlkem1024_keygen(d, z, ek, dk);
+    bool ok = demo_kdf_role(secret, length, "v10/id/mlkem-d/", label, label_len, d)
+           && demo_kdf_role(secret, length, "v10/id/mlkem-z/", label, label_len, z);
+    if (ok) {
+        ok = mlkem1024_keygen(d, z, ek, dk);     /* zeroes ek and dk itself if it fails */
+    } else {
+        secure_zero(ek, MLKEM1024_EK_BYTES);
+        secure_zero(dk, MLKEM1024_DK_BYTES);
+    }
     secure_zero(d, sizeof d);
     secure_zero(z, sizeof z);
     return ok;

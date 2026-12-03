@@ -104,14 +104,22 @@ bool csr_ctrl_recv(datapath_t *dp, ctrl_msg_t *msg)
 bool csr_policy_load(datapath_t *dp, const policy_t *policy)
 {
     governor_t *g = &dp->gov;
-    if (policy_check(policy, dp->cfg.era_cells) != NULL) {
-        return false;
+    if (g->loaded || policy_check(policy, dp->cfg.era_cells) != NULL) {
+        return false;                                        /* one per run: RESTART unloads it */
     }
     g->policy = *policy;
     g->loaded = true;
     if (policy->profile == POLICY_GUARDED) {
-        g->interval_cells = dp->cfg.era_cells / policy->release_intervals_per_era;
-        g->refill = policy->readable_bytes_per_era / policy->release_intervals_per_era - RELEASE_PATTERN_CHARGE_BYTES;
+        /*
+         * Rounded up, so that an era holds at most the intervals the policy names, and with them at most
+         * the cap: any era_cells consecutive cell times hold at most ceil(era_cells / interval_cells)
+         * interval boundaries, and that is at most release_intervals_per_era once interval_cells is at
+         * least era_cells / release_intervals_per_era.  Rounded down, an era could hold nearly twice as
+         * many.
+         */
+        uint32_t k = policy->release_intervals_per_era;
+        g->interval_cells = (uint32_t)(((uint64_t)dp->cfg.era_cells + k - 1) / k);
+        g->refill = policy->readable_bytes_per_era / k - RELEASE_PATTERN_CHARGE_BYTES;
         if (g->tokens > policy->burst_bytes) {
             g->tokens = policy->burst_bytes;                 /* a smaller burst takes effect at once */
         }
@@ -132,9 +140,13 @@ void csr_data_enable(datapath_t *dp, bool on)
 
 void csr_seal_key_write(datapath_t *dp, const uint8_t run_id[32], const uint8_t key[32], const uint8_t salt[4])
 {
-    slot_fill(&dp->gov.seal, key, salt, false, 0);
-    memcpy(dp->gov.seal_run_id, run_id, 32);
-    dp->gov.seal_sequence = 0;
+    governor_t *g = &dp->gov;
+    slot_fill(&g->seal, key, salt, false, 0);                /* the root: epoch keys are derived from it */
+    memcpy(g->seal_run_id, run_id, 32);
+    g->seal_sequence    = 0;
+    g->seal_epoch_valid = false;
+    secure_zero(&g->seal_epoch_key, sizeof g->seal_epoch_key);
+    gov_forget_restore_key(g);
 }
 
 bool csr_unseal_wanted(datapath_t *dp, uint8_t run_id[32])
@@ -150,6 +162,7 @@ void csr_unseal_key_write(datapath_t *dp, const uint8_t run_id[32], const uint8_
 {
     governor_t *g = &dp->gov;
     secure_zero(&g->unseal, sizeof g->unseal);
+    gov_forget_restore_key(g);
     if (key != NULL) {
         slot_fill(&g->unseal, key, salt, false, 0);
     }

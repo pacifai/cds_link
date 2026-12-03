@@ -237,6 +237,58 @@ static void test_distinct_inputs_distinct_keys(void)
     CHECK(memcmp(root2, PYV_KDF_ROOT, 32) != 0);
 }
 
+/**
+ * Role labels, in both versions: one of KDF_ROLE_BYTES_MAX bytes is used whole, one byte more
+ * is refused with every key zeroed (it is not cut short, which would give it the identity of
+ * another label).  The 32-byte label "a-role-label-of-thirty-two-bytes" is
+ * 612d726f6c652d6c6162656c2d6f662d7468697274792d74776f2d6279746573; the secret keys are
+ *   hkdf 7365637572652d6c696e6b2f646572697665 74657374 69642f7832353531392f || label
+ *   hkdf 7365637572652d6c696e6b2f646572697665 74657374 7631302f69642f7832353531392f || label
+ * ("id/x25519/" and "v10/id/x25519/"), with the OpenSSL helpers in the file comment.
+ */
+static void test_identity_label_length(void)
+{
+    static const uint8_t zero[MLKEM1024_DK_BYTES];
+    static uint8_t       ek[MLKEM1024_EK_BYTES], dk[MLKEM1024_DK_BYTES];
+    const uint8_t       *secret = (const uint8_t *)"test";
+    const uint8_t       *label  = (const uint8_t *)"a-role-label-of-thirty-two-bytes!";
+    uint8_t              sk[32], pk[32], pk2[32];
+    CHECK_EQ(KDF_ROLE_BYTES_MAX, 32);
+
+    CHECK(kdf_demo_x25519_identity(secret, 4, label, KDF_ROLE_BYTES_MAX, sk, pk));
+    check_hex("0c8d17b3b8560a7c1a7fc28eb22591effdf3c196b7034a785ad2b0e54991b345", sk, 32);
+    x25519_base(pk2, sk);
+    CHECK_BYTES(pk, pk2, 32);
+    CHECK(kdf10_demo_x25519_identity(secret, 4, label, KDF_ROLE_BYTES_MAX, sk, pk));
+    check_hex("9995f687747914f78180b7926cc5e1d2b06681c408db88db31323dd6cba3a2fc", sk, 32);
+    x25519_base(pk2, sk);
+    CHECK_BYTES(pk, pk2, 32);
+    CHECK(kdf_demo_mlkem_identity(secret, 4, label, KDF_ROLE_BYTES_MAX, ek, dk));
+    CHECK(kdf10_demo_mlkem_identity(secret, 4, label, KDF_ROLE_BYTES_MAX, ek, dk));
+
+    memset(sk, 0xEE, sizeof sk);
+    memset(pk, 0xEE, sizeof pk);
+    CHECK(!kdf_demo_x25519_identity(secret, 4, label, KDF_ROLE_BYTES_MAX + 1, sk, pk));
+    CHECK_BYTES(sk, zero, 32);
+    CHECK_BYTES(pk, zero, 32);
+    memset(sk, 0xEE, sizeof sk);
+    memset(pk, 0xEE, sizeof pk);
+    CHECK(!kdf10_demo_x25519_identity(secret, 4, label, KDF_ROLE_BYTES_MAX + 1, sk, pk));
+    CHECK_BYTES(sk, zero, 32);
+    CHECK_BYTES(pk, zero, 32);
+
+    memset(ek, 0xEE, sizeof ek);
+    memset(dk, 0xEE, sizeof dk);
+    CHECK(!kdf_demo_mlkem_identity(secret, 4, label, KDF_ROLE_BYTES_MAX + 1, ek, dk));
+    CHECK_BYTES(ek, zero, MLKEM768_EK_BYTES);
+    CHECK_BYTES(dk, zero, MLKEM768_DK_BYTES);
+    memset(ek, 0xEE, sizeof ek);
+    memset(dk, 0xEE, sizeof dk);
+    CHECK(!kdf10_demo_mlkem_identity(secret, 4, label, KDF_ROLE_BYTES_MAX + 1, ek, dk));
+    CHECK_BYTES(ek, zero, MLKEM1024_EK_BYTES);
+    CHECK_BYTES(dk, zero, MLKEM1024_DK_BYTES);
+}
+
 /* ------------------------------------------------------------------------ */
 /* Protocol version 10 (the guard): against ref_python/guard_ref.py                */
 /* ------------------------------------------------------------------------ */
@@ -483,6 +535,7 @@ static const test_case_t tests[] = {
     TEST(test_hkdf_derivations_openssl),
     TEST(test_era_secret_openssl),
     TEST(test_distinct_inputs_distinct_keys),
+    TEST(test_identity_label_length),
     TEST(test_v10_run_keys),
     TEST(test_v10_era_secret_seal_key_nonce),
     TEST(test_v10_passphrase_derivations),

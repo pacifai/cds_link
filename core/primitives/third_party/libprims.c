@@ -21,9 +21,29 @@ void KeccakF1600_StatePermute(void *state);
 /* ------------------------------------------------------------------------ */
 
 /*
+ * The RFC's functions take an int or unsigned int length, this library's a
+ * size_t.  Longer inputs are therefore given to them in pieces of
+ * PIECE_BYTES, a whole number of blocks below 2^31, so that every byte of
+ * any length is hashed.
+ */
+enum { PIECE_BYTES = 0x40000000 };   /* 2^30 */
+
+static void sha256_input(SHA256Context *c, const uint8_t *data, size_t length)
+{
+    while (length > 0) {
+        unsigned int piece = length > PIECE_BYTES ? PIECE_BYTES : (unsigned int)length;
+        SHA256Input(c, data, piece);
+        data   += piece;
+        length -= piece;
+    }
+}
+
+/*
  * The RFC's SHA256Context keeps the message length as two 32-bit words of
  * bits, the partial block with a 16-bit index, and two status flags.  These
- * two helpers move between that and the caller's fields.
+ * two helpers move between that and the caller's fields.  The context is a
+ * copy of the hash state, which can be secret (HMAC's inner hash is keyed),
+ * so every function below wipes its copy before returning.
  */
 static void sha256_ctx_load(SHA256Context *c, const uint32_t state[8], const uint8_t block[64],
                             size_t block_used, uint64_t total_bytes)
@@ -52,6 +72,7 @@ void lib_sha256_init(uint32_t state[8], uint8_t block[64], size_t *block_used, u
     SHA256Context c;
     SHA256Reset(&c);
     sha256_ctx_store(&c, state, block, block_used, total_bytes);
+    crypto_wipe(&c, sizeof c);
 }
 
 void lib_sha256_update(uint32_t state[8], uint8_t block[64], size_t *block_used, uint64_t *total_bytes,
@@ -59,13 +80,9 @@ void lib_sha256_update(uint32_t state[8], uint8_t block[64], size_t *block_used,
 {
     SHA256Context c;
     sha256_ctx_load(&c, state, block, *block_used, *total_bytes);
-    while (length > 0) {                          /* the RFC's length argument is an unsigned int */
-        unsigned int piece = length > 0x40000000u ? 0x40000000u : (unsigned int)length;
-        SHA256Input(&c, data, piece);
-        data   += piece;
-        length -= piece;
-    }
+    sha256_input(&c, data, length);
     sha256_ctx_store(&c, state, block, block_used, total_bytes);
+    crypto_wipe(&c, sizeof c);
 }
 
 void lib_sha256_final(uint32_t state[8], uint8_t block[64], size_t *block_used, uint64_t *total_bytes,
@@ -75,25 +92,93 @@ void lib_sha256_final(uint32_t state[8], uint8_t block[64], size_t *block_used, 
     sha256_ctx_load(&c, state, block, *block_used, *total_bytes);
     SHA256Result(&c, digest);
     sha256_ctx_store(&c, state, block, block_used, total_bytes);
+    crypto_wipe(&c, sizeof c);
 }
 
 void lib_sha256(const uint8_t *data, size_t length, uint8_t digest[32])
 {
     SHA256Context c;
     SHA256Reset(&c);
-    SHA256Input(&c, data, (unsigned int)length);
+    sha256_input(&c, data, length);
     SHA256Result(&c, digest);
+    crypto_wipe(&c, sizeof c);
+}
+
+/*
+ * HMAC through the RFC's streaming interface (hmacReset, hmacInput,
+ * hmacResult), whose lengths are ints.  A key longer than the 64-byte block
+ * is hashed here first, as RFC 2104 section 2 defines and as hmacReset
+ * would do itself, so its length always fits; the message goes in pieces.
+ * Each returns false if the RFC's code reports an error.
+ */
+static bool hmac_start(HMACContext *c, const uint8_t *key, size_t key_len)
+{
+    uint8_t hashed[SHA256HashSize];
+    if (key_len > SHA256_Message_Block_Size) {
+        lib_sha256(key, key_len, hashed);
+        key     = hashed;
+        key_len = sizeof hashed;
+    }
+    bool ok = hmacReset(c, SHA256, key, (int)key_len) == shaSuccess;
+    crypto_wipe(hashed, sizeof hashed);
+    return ok;
+}
+
+static bool hmac_input(HMACContext *c, const uint8_t *data, size_t length)
+{
+    while (length > 0) {
+        int piece = length > PIECE_BYTES ? PIECE_BYTES : (int)length;
+        if (hmacInput(c, data, piece) != shaSuccess) {
+            return false;
+        }
+        data   += piece;
+        length -= (size_t)piece;
+    }
+    return true;
 }
 
 void lib_hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data, size_t length, uint8_t mac[32])
 {
-    hmac(SHA256, data, (int)length, key, (int)key_len, mac);
+    HMACContext c;
+    bool ok = hmac_start(&c, key, key_len) && hmac_input(&c, data, length) && hmacResult(&c, mac) == shaSuccess;
+    crypto_wipe(&c, sizeof c);
+    if (!ok) {
+        memset(mac, 0, 32);           /* only for a NULL pointer with a non-zero length, which the API excludes */
+    }
 }
 
-void lib_hkdf_sha256(const uint8_t *salt, size_t salt_len, const uint8_t *ikm, size_t ikm_len,
+/*
+ * HKDF (RFC 5869 sections 2.2 and 2.3) over the HMAC above.  The RFC 6234
+ * code's own hkdf() takes its lengths as ints, so a salt, ikm or info of
+ * 2^31 bytes or more would not reach it whole.
+ */
+bool lib_hkdf_sha256(const uint8_t *salt, size_t salt_len, const uint8_t *ikm, size_t ikm_len,
                      const uint8_t *info, size_t info_len, uint8_t *okm, size_t okm_len)
 {
-    hkdf(SHA256, salt, (int)salt_len, ikm, (int)ikm_len, info, (int)info_len, okm, (int)okm_len);
+    static const uint8_t zero_salt[SHA256HashSize] = {0};
+    HMACContext c;
+    uint8_t     prk[SHA256HashSize], t[SHA256HashSize];
+    bool        ok = okm_len > 0 && okm_len <= 255 * SHA256HashSize;
+
+    if (salt == NULL || salt_len == 0) {             /* Extract: PRK = HMAC(salt, IKM), no salt being HashLen zeros */
+        salt     = zero_salt;
+        salt_len = sizeof zero_salt;
+    }
+    ok = ok && hmac_start(&c, salt, salt_len) && hmac_input(&c, ikm, ikm_len) && hmacResult(&c, prk) == shaSuccess;
+
+    /* Expand: T(i) = HMAC(PRK, T(i - 1) || info || i), OKM = the first okm_len bytes of T(1) || T(2) ... */
+    for (size_t done = 0, i = 1; ok && done < okm_len; done += sizeof t, i++) {
+        uint8_t counter = (uint8_t)i;
+        ok = hmac_start(&c, prk, sizeof prk) && hmac_input(&c, t, i > 1 ? sizeof t : 0)
+             && hmac_input(&c, info, info_len) && hmac_input(&c, &counter, 1) && hmacResult(&c, t) == shaSuccess;
+        if (ok) {
+            memcpy(okm + done, t, okm_len - done < sizeof t ? okm_len - done : sizeof t);
+        }
+    }
+    crypto_wipe(&c, sizeof c);
+    crypto_wipe(prk, sizeof prk);
+    crypto_wipe(t, sizeof t);
+    return ok;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -118,11 +203,13 @@ void lib_poly1305(const uint8_t key[32], const uint8_t *data, size_t length, uin
 
 _Static_assert(sizeof (crypto_poly1305_ctx) <= LIB_POLY1305_CTX_BYTES, "LIB_POLY1305_CTX_BYTES too small for Monocypher");
 
+/* The context goes through a local copy, so that the caller's storage needs no particular alignment; the copy holds the key and is wiped. */
 void lib_poly1305_init(void *ctx, const uint8_t key[32])
 {
     crypto_poly1305_ctx c;
     crypto_poly1305_init(&c, key);
     memcpy(ctx, &c, sizeof c);
+    crypto_wipe(&c, sizeof c);
 }
 
 void lib_poly1305_update(void *ctx, const uint8_t *data, size_t length)
@@ -131,6 +218,7 @@ void lib_poly1305_update(void *ctx, const uint8_t *data, size_t length)
     memcpy(&c, ctx, sizeof c);
     crypto_poly1305_update(&c, data, length);
     memcpy(ctx, &c, sizeof c);
+    crypto_wipe(&c, sizeof c);
 }
 
 void lib_poly1305_final(void *ctx, uint8_t tag[16])
@@ -139,6 +227,7 @@ void lib_poly1305_final(void *ctx, uint8_t tag[16])
     memcpy(&c, ctx, sizeof c);
     crypto_poly1305_final(&c, tag);
     memcpy(ctx, &c, sizeof c);
+    crypto_wipe(&c, sizeof c);
 }
 
 /*
@@ -160,10 +249,12 @@ bool lib_chacha20poly1305_open(const uint8_t key[32], const uint8_t nonce[12], c
 {
     crypto_aead_ctx ctx;
     crypto_aead_init_ietf(&ctx, key, nonce);
-    int bad = crypto_aead_read(&ctx, plaintext, tag, aad, aad_len, ciphertext, length);
+    int bad = crypto_aead_read(&ctx, plaintext, tag, aad, aad_len, ciphertext, length);   /* writes nothing on a bad tag */
     crypto_wipe(&ctx, sizeof ctx);
     if (bad != 0) {
-        memset(plaintext, 0, length);
+        if (plaintext != ciphertext) {   /* in place, the buffer keeps the ciphertext (chacha20poly1305.h) */
+            memset(plaintext, 0, length);
+        }
         return false;
     }
     return true;
@@ -206,6 +297,7 @@ void lib_keccak_f1600(uint64_t state[25])
         }
         state[i] = lane;
     }
+    crypto_wipe(bytes, sizeof bytes);   /* the state, which absorbs secrets (ML-KEM's seeds) */
 }
 
 void lib_sha3_256(const uint8_t *data, size_t length, uint8_t digest[32])
@@ -218,17 +310,19 @@ void lib_sha3_512(const uint8_t *data, size_t length, uint8_t digest[64])
     sha3_512(digest, data, length);
 }
 
-/* The reference's keccak_state is the 25 lanes and a position; move between it and the caller's fields. */
+/* The reference's keccak_state is the 25 lanes and a position; move between it and the caller's fields.
+ * The local copy each function makes is wiped, like the caller's state, which can hold secrets. */
 static void shake_load(keccak_state *s, const uint64_t lanes[25], unsigned position)
 {
     memcpy(s->s, lanes, 200);
     s->pos = position;
 }
 
-static void shake_store(const keccak_state *s, uint64_t lanes[25], unsigned *position)
+static void shake_store(keccak_state *s, uint64_t lanes[25], unsigned *position)
 {
     memcpy(lanes, s->s, 200);
     *position = s->pos;
+    crypto_wipe(s, sizeof *s);
 }
 
 void lib_shake_init(uint64_t lanes[25], unsigned *position)

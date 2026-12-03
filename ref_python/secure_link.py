@@ -9,9 +9,8 @@ Each direction is an independent one-way data diode: fixed-size packets at a
 constant rate (decoy packets when idle), every packet authenticated-encrypted,
 losses repaired by Reed-Solomon erasure coding -- never by acknowledgements.
 
-The protocol is written up in PROTOCOL-edge.md at the repository root.  This module
-(ref) is the reference the C port in
-edge is checked against.
+The protocol is written up in SPEC/PROTOCOL-edge.md.  This module (ref_python/secure_link.py)
+is the reference the C port in edge/ is checked against.
 
 Keys
   Every sender run has a random run_id and a packet counter that never repeats
@@ -221,6 +220,30 @@ def kem():
     return _kem_singleton
 
 
+MLKEM_Q = 3329           # the ML-KEM modulus
+
+
+def mlkem_ek_valid(ek):
+    """FIPS 203 7.2's input check of an ML-KEM-768 encapsulation key: 1,184 bytes, and the modulus
+    check, each 12-bit coefficient of its first 1,152 bytes below q = 3,329.  Done here rather than
+    left to the library, so that both backends refuse the same keys and neither raises on one."""
+    if len(ek) != _KEM.PK:
+        return False
+    t = np.frombuffer(bytes(ek[:_KEM.PK - 32]), dtype=np.uint8).astype(np.uint16).reshape(-1, 3)
+    low, high = t[:, 0] | ((t[:, 1] & 0x0F) << 8), (t[:, 1] >> 4) | (t[:, 2] << 4)
+    return bool((low < MLKEM_Q).all() and (high < MLKEM_Q).all())
+
+
+def mlkem_dk_valid(dk):
+    """FIPS 203 7.3's checks of an ML-KEM-768 decapsulation key, dk_PKE(1152) || ek(1184) || H(ek)(32)
+    || z(32): 2,400 bytes, the hash check (the stored H(ek) is SHA3-256 of the ek inside), and that ek
+    passing mlkem_ek_valid."""
+    if len(dk) != _KEM.SK:
+        return False
+    ek, h = dk[1152:1152 + _KEM.PK], dk[1152 + _KEM.PK:1152 + _KEM.PK + 32]
+    return mlkem_ek_valid(ek) and hmac.compare_digest(hashlib.sha3_256(ek).digest(), h)
+
+
 ZERO32 = b"\x00" * 32
 ROLES = ("enclave", "external")
 MODES = ("classical", "pq")
@@ -370,7 +393,9 @@ class Exchange:
 
     def encaps(self, ek, own_sk, peer_pk):
         """(CT, ss) for the peer's EK, as the sender with identity secret own_sk to the receiver
-        with identity public key peer_pk; None if EK is malformed or a low-order point."""
+        with identity public key peer_pk; None if EK is malformed: the wrong length, a low-order
+        point, or (quantum-safe) an ML-KEM key that fails FIPS 203's modulus check.  The C refuses
+        the same keys, and the sender then stays under K0 for the era (PROTOCOL-edge.md 4.1)."""
         if len(ek) != self.EK:
             return None
         fs, fp = x25519_keypair()
@@ -381,7 +406,12 @@ class Exchange:
             return None
         if self.mode == "classical":
             return fp, era_secret(ee, es, se)
-        ct_ee, kem_ee = kem().encaps(ek[32:32 + _KEM.PK])       # to the receiver's ephemeral key
+        if not mlkem_ek_valid(ek[32:32 + _KEM.PK]):
+            return None                                         # anyone holding K0 can put such a key in a key row
+        try:
+            ct_ee, kem_ee = kem().encaps(ek[32:32 + _KEM.PK])   # to the receiver's ephemeral key
+        except ValueError:
+            return None                                         # either backend's own refusal of a bad key
         ct_es, kem_es = kem().encaps(peer_pk[1])                # to the receiver's static key
         kem_se = kem().decaps(own_sk[1], ek[32 + _KEM.PK:])     # the receiver's, to our static key
         return fp + ct_ee + ct_es, era_secret(ee, es, se, kem_ee, kem_es, kem_se)
@@ -526,7 +556,9 @@ def read_u64_file(path):
 
 def write_u64_file(path, value):
     """Write to a temporary name, flush it, rename it into place, then flush the directory, so a
-    crash or power loss leaves the old value or the new one, never a rolled-back rename."""
+    crash or power loss leaves the old value or the new one, never a rolled-back rename.  A
+    filesystem that cannot flush a directory is not an error (PROTOCOL-edge.md 5.1, as in the C):
+    the value is in place, and only a power loss soon after could bring back the old one."""
     tmp = f"{path}.tmp.{os.getpid()}"
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -541,9 +573,14 @@ def write_u64_file(path, value):
         except OSError:
             pass
         raise
-    dfd = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
+    try:
+        dfd = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
+    except OSError:
+        return                    # a directory that cannot be opened (Windows, some filesystems)
     try:
         os.fsync(dfd)
+    except OSError:
+        pass                      # or flushed
     finally:
         os.close(dfd)
 
@@ -560,7 +597,7 @@ class _RxSession:
         self.blocks, self.next_block, self.high_block, self.phi_min = {}, first_block, first_block, None
         self.k0_rows = {}          # block -> set of data-row/repair indices that opened under K0, not an era key
         self.phi_time = None       # perf_counter when phi_min was last updated
-        self.last_arrival = None   # when the last authenticated packet arrived
+        self.last_arrival = None   # when the last new authenticated packet arrived (a repeat does not count)
         self.moved_on_at = None    # when a packet from a LATER block first arrived while next_block was incomplete
         self.first_block = first_block
         self.worst_delay = 0.0     # largest arrival lag beyond the fastest path seen
@@ -585,6 +622,24 @@ class Peer:
         if classical_mode_off(mode):
             raise ValueError(classical_mode_off(mode))
         send_cfg.validate(); recv_cfg.validate()
+        if send_cfg.packet_size == recv_cfg.packet_size:
+            # Both ends derive the same K0 from a run id, and only this run's id is caught as this end's
+            # own (own_run): a packet of an EARLIER run of this end, recorded and sent back to it with its
+            # counter above the high-water mark, would open as a new run of the peer and lock the real
+            # peer out.  With two sizes it is dropped by its size (PROTOCOL-edge.md 4.2).
+            raise ValueError(f"both channels use {send_cfg.packet_size}-byte packets: the two packet sizes must "
+                             f"differ, or a packet this end sent could be sent back to it and adopted as a run of "
+                             f"the peer")
+        if mode == "pq" and not (isinstance(static_sk, tuple) and isinstance(peer_static_pk, tuple)
+                                 and len(static_sk) == 3 and len(static_sk[1]) == _KEM.SK and len(static_sk[2]) == 32
+                                 and len(peer_static_pk[1]) == _KEM.PK):
+            raise ValueError("quantum-safe mode needs identity keys with an ML-KEM half and the pair secret: "
+                             "(x25519 sk, ML-KEM dk, pair secret) and the peer's (x25519 pk, ML-KEM ek); "
+                             "see Exchange.generate_identity('pq')")
+        if mode == "pq" and not (mlkem_dk_valid(static_sk[1]) and mlkem_ek_valid(peer_static_pk[1])):
+            # Checked once here, so that no ML-KEM call on the identity keys can fail in a running thread.
+            raise ValueError("an ML-KEM identity key is malformed: this end's dk fails the checks of FIPS 203 7.3, "
+                             "or the peer's ek the modulus check of 7.2")
         self.role, self.psk, self.mode = role, psk, mode
         self.scfg, self.rcfg, self.on_data = send_cfg, recv_cfg, on_data
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -601,12 +656,6 @@ class Peer:
         self.sock.bind(bind); self.sock.settimeout(0.05)
         self.addr, self.dest = self.sock.getsockname(), dest
 
-        if mode == "pq" and not (isinstance(static_sk, tuple) and isinstance(peer_static_pk, tuple)
-                                 and len(static_sk) == 3 and len(static_sk[1]) == _KEM.SK and len(static_sk[2]) == 32
-                                 and len(peer_static_pk[1]) == _KEM.PK):
-            raise ValueError("quantum-safe mode needs identity keys with an ML-KEM half and the pair secret: "
-                             "(x25519 sk, ML-KEM dk, pair secret) and the peer's (x25519 pk, ML-KEM ek); "
-                             "see Exchange.generate_identity('pq')")
         self._static_sk, self._peer_static_pk = static_sk, peer_static_pk
         self.exchange = Exchange(mode)
         self.static_ss = _x25519_or_none(_x_part(static_sk), _x_part(peer_static_pk))
@@ -672,7 +721,12 @@ class Peer:
         if high_water_file and os.path.exists(high_water_file):
             self._high = self._high_persisted = read_u64_file(high_water_file)
         self._seen = 0                      # packets of any kind received, for the trial budgets
-        self._last_trial = [-recv_cfg.trial_interval, -recv_cfg.trial_interval]   # key rows, data rows
+        # The trial budgets (PROTOCOL-edge.md 5.3), key rows and data rows: after a trial of a kind, the
+        # next one opens trial_interval + r packets later, r drawn uniformly from [0, trial_interval)
+        # by a generator seeded from the OS.  A fixed gap would let an attacker who sends one packet
+        # just before each genuine key row of a new run take every opening, and keep the run out.
+        self._trial_rng = random.Random(os.urandom(32))
+        self._next_trial = [0, 0]           # the packet count from which the next trial of each kind is allowed
         self._sess = None
         self._reasm = {}
         # The stall alarm (PROTOCOL-edge.md 5.6): checked on every received datagram and when idle,
@@ -914,6 +968,7 @@ class Peer:
         now = time.perf_counter()
         self._seen += 1
         self._check_stall(now)                        # every datagram, whatever becomes of it (5.6)
+        self._check_silence(now)                      # likewise: junk arriving in an outage cannot hold it off
         if len(data) != cfg.packet_size:
             self.rx["rejected"] += 1; return
         try:
@@ -935,12 +990,14 @@ class Peer:
             if self._high is not None and counter <= self._high:
                 self.rx["old_run"] += 1; return
             # Key rows are always under K0; so are the data rows of a run's first era.  Each kind has
-            # its own budget of one trial per trial_interval packets, so a lost key row cannot delay
-            # a new run's adoption, and a run already past its first era is adopted at its next key row.
+            # its own budget of one trial per trial_interval packets or more, so a lost key row cannot
+            # delay a new run's adoption, and a run already past its first era is adopted at its next
+            # key row.  The gaps are random (see __init__), so junk cannot be timed to take every trial.
             kind = 0 if index < self.rkey_rows else 1
-            if self._seen - self._last_trial[kind] < cfg.trial_interval:
+            if self._seen < self._next_trial[kind]:
                 self.rx["untried"] += 1; return
-            self._last_trial[kind] = self._seen
+            gap = cfg.trial_interval
+            self._next_trial[kind] = self._seen + gap + self._trial_rng.randrange(gap)
             root = derive_root(self.psk, run_id, self.static_ss)
             K0 = packet_key(root, ZERO32)
             try:
@@ -990,7 +1047,9 @@ class Peer:
                     self._key_time = now                   # a new packet under an era key: the stall clock restarts
             else:
                 self.rx["bootstrap_pkts"] += 1
-        phi = now - counter * cfg.interval
+        # The send time is counted from the session's first block, so the product stays small and exact:
+        # a counter taken from the clock (about 1.8e18) times the interval rounds to steps of 0.125 to 0.5 s.
+        phi = now - (counter - sess.first_block * cfg.m) * cfg.interval
         if sess.phi_min is None:
             sess.phi_min = phi
         else:
@@ -1011,7 +1070,8 @@ class Peer:
         if index >= self.rkey_rows and not key_is_era:
             sess.k0_rows.setdefault(block_id, set()).add(index)    # this block carries no data (4.2)
         sess.high_block = max(sess.high_block, block_id)
-        sess.last_arrival = now
+        if fresh:
+            sess.last_arrival = now                     # the silence clock: a replayed repeat restarts it no more than junk
         if block_id > sess.next_block and sess.moved_on_at is None:
             sess.moved_on_at = now
         self.rx["accepted"] += 1
@@ -1099,8 +1159,8 @@ class Peer:
                 continue
             # A block is given up only on evidence from ARRIVALS, never from the sender's schedule:
             #   (a) the stream has moved on: a later block started arriving `grace` seconds ago, or
-            #   (b) the socket is idle and nothing has arrived for `grace` seconds, and this block is
-            #       one we know exists.
+            #   (b) the socket is idle and nothing new has arrived for `grace` seconds, and this block
+            #       is one we know exists.
             grace = cfg.loss_timeout_blocks * cfg.m * cfg.interval
             moved_on = sess.moved_on_at is not None and now - sess.moved_on_at >= grace
             silent = (idle and nd <= sess.high_block and sess.last_arrival is not None
@@ -1126,31 +1186,51 @@ class Peer:
         sess.moved_on_at = now if sess.high_block > new_next else None
 
     def _check_stall(self, now):
-        """Alarm when no era key has been derived for more than stall_eras of the peer's eras,
-        whatever has been arriving meanwhile: nothing (the peer is silent), data under K0, junk,
-        or an earlier run replayed or locked out by a rolled-back counter file (5.1)."""
+        """Alarm when no new packet has opened under an era key for more than stall_eras of the
+        peer's eras, whatever has been arriving meanwhile: nothing (the peer is silent), data under
+        K0, junk, or an earlier run replayed or locked out by a rolled-back counter file (5.1).  The
+        alarm also wipes the era keys held, as the C's alarm by count does: none of them has opened
+        a new packet for stall_eras eras, and an attacker's junk must not keep them alive."""
         cfg = self.rcfg
         window = cfg.stall_eras * cfg.era_blocks * cfg.m * cfg.interval
         since = self._key_time if self._alarm_time is None else max(self._key_time, self._alarm_time)
         if now - since > window:                         # one alarm per stall window while the stall lasts
             self.rx["gen_stall_alarms"] += 1
             self._alarm_time = now
+            if self._rx_keys:
+                self._forget_era_keys()
             if self.on_alarm:
                 what = "no run of the peer adopted" if self._sess is None else "no new era key"
                 self.on_alarm("stall", f"{what} for over {cfg.stall_eras} eras")
+
+    def _check_silence(self, now):
+        """Nothing new and authenticated from the current peer run for stall_eras of its eras: its
+        counter cannot age the era keys, so forget them (PROTOCOL-edge.md 4.2 step 6, 5.6).  Measured
+        on the monotonic clock from the last packet of the run that authenticated, under any key, and
+        was not a repeat of one already held: a replayed repeat restarts it no more than junk does, or
+        one replay every ~2.9 s would keep the keys for hours.  Checked on every datagram as well as
+        when the socket is idle, so junk arriving faster than the receive timeout cannot put it off."""
+        sess = self._sess
+        if self._rx_keys and sess is not None and sess.last_arrival is not None:
+            era_s = self.rcfg.era_blocks * self.rcfg.m * self.rcfg.interval
+            if now - sess.last_arrival > self.rcfg.stall_eras * era_s:
+                self._forget_era_keys()
+
+    def _forget_era_keys(self):
+        """Wipe every era key, and the finished CT objects they came from: the reassembler ignores
+        repeats of an object it has finished, and the carousel's repeats of the current era's CT
+        must derive its key again when traffic resumes (PROTOCOL-edge.md 5.2)."""
+        with self.lock:
+            self._rx_keys.clear()
+            for key in [k_ for k_ in self._reasm if k_[0] == K_CT]:
+                del self._reasm[key]
 
     def tick(self):
         """Call periodically so loss and stall alarms fire even when no packets arrive."""
         now = time.perf_counter()
         if self._sess is not None:
             self._drain(self._sess, now, idle=True)
-            # Nothing for stall_eras eras: the peer's counter cannot age the era keys, so forget them.
-            # The carousel brings the current era's CT again when traffic resumes (PROTOCOL-edge.md 5.2).
-            era_s = self.rcfg.era_blocks * self.rcfg.m * self.rcfg.interval
-            last = self._sess.last_arrival
-            if self._rx_keys and last is not None and now - last > self.rcfg.stall_eras * era_s:
-                with self.lock:
-                    self._rx_keys.clear()
+        self._check_silence(now)
         self._check_stall(now)
         return self.health()
 
@@ -1255,18 +1335,39 @@ def _hex32(fields, name, path, n=32):
     return value
 
 
+def _kem_keys_work(dk, peer_ek):
+    """The C's check of a key file's static ML-KEM keys (core/src/session.c): this end's dk passes
+    FIPS 203's checks and decapsulates what is encapsulated to the ek inside it, and the peer's ek
+    passes the modulus check."""
+    if not (mlkem_dk_valid(dk) and mlkem_ek_valid(peer_ek)):
+        return False
+    try:
+        ct, ss = kem().encaps(dk[1152:1152 + _KEM.PK])
+        return hmac.compare_digest(kem().decaps(dk, ct), ss)
+    except ValueError:                  # a backend's own refusal (kyber-py and pqcrypto raise ValueError)
+        return False
+
+
 def load_keys(role, key_file, share_file, mode="classical"):
     """(psk, identity secret key, peer identity public key) from this end's two files.  In
     quantum-safe mode the identity keys are the pairs of Exchange.generate_identity('pq'), and the
-    key file must hold the ML-KEM halves (kem-secret-key, peer-kem-public-key)."""
+    key file must hold the ML-KEM halves (kem-secret-key, peer-kem-public-key).  The keys are checked
+    as the C checks them, and a bad one is a ValueError naming the file: the peer's X25519 key must
+    not be a low-order point, this end's ML-KEM key must decapsulate, and the peer's must pass FIPS
+    203's modulus check."""
     k, s = _read_fields(key_file), _read_fields(share_file)
     if k.get("role") != role:
         raise ValueError(f"{key_file}: made for role '{k.get('role')}', not '{role}'")
     psk = psk_from_shares(_hex32(k, "psk-share-a", key_file), _hex32(s, "psk-share-b", share_file))
     sk, pk = _hex32(k, "secret-key", key_file), _hex32(k, "peer-public-key", key_file)
+    if _x25519_or_none(sk, pk) is None:
+        raise ValueError(f"{key_file}: the peer public key is a low-order point")
     if mode == "pq":
         sk = (sk, _hex32(k, "kem-secret-key", key_file, _KEM.SK), _hex32(k, "pair-secret", key_file))
         pk = (pk, _hex32(k, "peer-kem-public-key", key_file, _KEM.PK))
+        if not _kem_keys_work(sk[1], pk[1]):
+            raise ValueError(f"{key_file}: an ML-KEM key is malformed (this end's does not decapsulate, or the "
+                             f"peer's is not a valid encapsulation key)")
     return psk, sk, pk
 
 
@@ -1545,7 +1646,10 @@ def _run(role, address, a):
     if a.key_file is not None:
         if a.psk_share_file is None:
             raise SystemExit("--key-file needs --psk-share-file (the PSK's second share)")
-        psk, static_sk, peer_pk = load_keys(role, a.key_file, a.psk_share_file, a.mode)
+        try:
+            psk, static_sk, peer_pk = load_keys(role, a.key_file, a.psk_share_file, a.mode)
+        except (OSError, ValueError) as e:
+            raise SystemExit(f"[{role}] {e}") from None
     else:
         secret = a.secret or DEMO_SECRET
         print(f"[{role}] WARNING: keys derived from {'--secret' if a.secret else 'the built-in demo passphrase'}: "

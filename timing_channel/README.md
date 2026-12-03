@@ -4,7 +4,7 @@ A controlled sender/receiver pair for **measuring how much data a network covert
 
 In this repository it sizes the question the edge link in [../edge](../edge) answers with fixed-size packets at a constant rate: how much a sender inside a weight enclave can leak, to its agents subnet or to the Internet, through the timing and shape of its traffic.  That link holds what leaves an enclave to a low, fixed rate; this testbed measures what an unshaped path beside it would carry.
 
-`python3 selftest.py` checks the coder, the dimension toggles and the scoring offline, with no network.
+`python3 selftest.py` checks the coder, the dimension toggles, the scoring and the server's handling of control lines, with no traffic beyond a local socket pair and a loopback bind.
 
 > **Scope / intended use.** Measurement instrument, not an exfiltration tool. It transmits **only internally-generated random data** — there is deliberately no option to read and send a real file — between two endpoints you control, on a lab link (loopback, a veth/netns pair, or an isolated segment). Random bytes are also the correct max-entropy test vector for a capacity measurement. Run it only against hosts/networks you own or are authorized to test.
 
@@ -56,17 +56,21 @@ Example contrast on one random payload (loopback, M=6):
 --use-header-fields :  ~12.6 kbps usable  (timing ~2.2k + length ~10.4k)   ~4x
 ```
 
-That ratio is the risk answer: header-field channels multiplied sustainable covert throughput ~4× on this path. (`length` is lossless on loopback; over a real path it drops as sizes get rewritten — which is exactly what you're measuring.)
+That ratio is the risk answer: header-field channels multiplied sustainable covert throughput ~4× on this path. (`length` is lossless on loopback; over a real path it drops as sizes get rewritten — padding to a multiple of 8 bytes leaves 7 of its 10 bits — which is exactly what you're measuring.)
 
 ## Methodology
 
 Per run, from the known payload vs. the decoded carriers:
 
 - **Per-dimension error** — symbol-error rate (SER) for symbol channels (timing, length), bit-error rate (BER) for header bit-fields.
-- **Per-dimension usable capacity** — `log2(M)·(1−...)` via the M-ary symmetric channel for symbol dimensions, `width·(1−H₂(p))` for bit-fields. This is the rate an ideal code could reliably extract, so a dimension at 50% error counts as ~0.
+- **Per-dimension usable capacity** — an estimate of the capacity, in bits per carrier, of the channel the run measured: the rate an ideal code could reliably carry through it, each carrier taken as independent of the others. Since it bounds a leak, every choice in it errs upward ([`common.score_dimension`](common.py)):
+  - *Symbol dimensions*: the capacity of the run's confusion matrix (for each symbol sent, how often each symbol was received, a lost carrier being an output of its own), by the Blahut–Arimoto iteration, which stops at an upper bracket; and never less than the M-ary symmetric channel at the measured SER, `log2(M) − H₂(p) − p·log2(M−1)`, the least any channel with that error rate carries when every symbol is sent equally often (Fano's inequality). Errors with structure cost little: sizes padded to a multiple of 8 bytes arrive "wrong" 7 times in 8 and still carry 7 of `length`'s 10 bits, and gaps read one symbol off 30% of the time still carry 1.93 of 3 bits at M=8 (1.89 with every symbol equally likely), where the symmetric figure alone gives 0.71 and 1.28.
+  - *Bit-fields*: each bit position is a binary symmetric channel of its own, `Σᵢ (1−H₂(pᵢ))` over the carriers received, times the fraction received (a lost carrier is an erasure, not `width` bit flips). Bits a path rewrites cost only themselves; a change that spans bits, such as an offset added to the field, is counted as noise.
+  - *Chance*: frequencies from a finite run read chance agreement as signal, so a channel that carries nothing measures as carrying something. The report's `chance` column is that figure for the run: the same estimate with the received column shuffled against the sent one. It is shown, not subtracted. It is small when every symbol has tens of carriers (M=4, 64 carriers: 0.2 bit), and large when the alphabet is large (`length`, 64 carriers: about 6 bits).
+  - *Runs too short for the alphabet*: n carriers show at most n distinct values, so the estimate cannot exceed log2 of the values seen, and structure in a large alphabet (padding) looks no different from noise. When the estimate is within 0.25 bit of that ceiling, with fewer than 10 carriers per value seen, and the figure would be below log2(M), the dimension is counted as log2(M) and marked `*`: the run cannot bound it lower. Through a path that pads sizes, `length` needs about 1,300 carriers (a 2 KB payload at M=4) to be measured.
 - **Aggregate throughput** = (Σ per-dimension usable bits/carrier) × carriers/sec.
 
-Sweeping the base time `unit` (or M) traces the curve; the headline is the best usable bps. A 2-byte carrier index in each packet's payload handles loss/reorder so the measured capacity reflects the channel, not transport loss (it is measurement scaffolding, not covert payload; aggregate error still shows up in the sent.bin vs recv-file diff).
+Sweeping the base time `unit` (or M) traces the curve; the headline is the best usable bps. A 2-byte carrier index in each packet's payload handles loss/reorder so the measured capacity reflects the channel, not transport loss (it is measurement scaffolding, not covert payload; aggregate error still shows up in the sent.bin vs recv-file diff). Index 0 is the marker, so a run carries at most 65,535 carriers: the client refuses a payload that needs more before it sends anything, and so does the server.
 
 ## Ranking which channels leak most (`--run analyze`)
 
@@ -135,12 +139,14 @@ sudo ip netns exec rx python3 server.py --mode tcp --iface veth-rx
 sudo python3 client.py --mode tcp --target 10.0.0.2 --use-header-fields --run sweep
 ```
 
-Add behaviours with `--behaviours rst,retx,frag` (note `retx` and `frag` cost throughput — a packet and the `ipid` field respectively — so they're off by default; include them to measure their *survival*, which is often the point).
+Add behaviours with `--behaviours rst,retx,frag` (note `retx` and `frag` cost throughput — a packet and the `ipid` field respectively — so they're off by default; include them to measure their *survival*, which is often the point). A fragmented carrier carries 8 bytes of TCP payload, so that it splits into a first fragment holding the whole TCP header, with more-fragments set, and a second of 4 bytes; the receiver reads the bit from that flag.
+
+The server answers a control line it cannot use (not JSON, a field missing or out of range) with an error and goes on serving, and binds each run's data port as the run names it.
 
 ## Tested vs reference
 
-- **Tested here:** the mixed-radix coder (arbitrary M, error-locality), the dimension/group resolution and header-field toggle, per-dimension scoring ([`selftest.py`](selftest.py)), and the full UDP path end-to-end (timing and length, file round-trip).
-- **Reference (validate on your veth/netns):** the scapy TCP transport. It needs raw sockets and a controlled link, so it has not been exercised in the environment this was developed in. If the sniffer captures 0 carriers, the cause is almost always `--iface`; confirm with `sudo tcpdump -ni <iface> 'tcp and dst port 9001'` while sending.
+- **Tested here:** the mixed-radix coder (arbitrary M, error-locality), the dimension/group resolution and header-field toggle, per-dimension scoring and the capacity estimates against closed forms and the two examples above, the carrier limit, the server's control-line checks and data-port rebinding ([`selftest.py`](selftest.py)), and the full UDP path end-to-end (timing and length, file round-trip).
+- **Reference (validate on your veth/netns):** the scapy TCP transport, the `frag` behaviour included. It needs raw sockets and a controlled link, so it has not been exercised in the environment this was developed in. If the sniffer captures 0 carriers, the cause is almost always `--iface`; confirm with `sudo tcpdump -ni <iface> 'tcp and dst port 9001'` while sending.
 
 ## Layout
 
@@ -151,7 +157,7 @@ transport_udp.py   udp carrier: timing + length (no root)        [tested]
 transport_tcp.py   tcp carrier: timing + header fields + behaviours [reference]
 client.py          sender: random payload, dimension toggles, sweep, report
 server.py          receiver: decode to recv_run<ID>.bin, both modes
-selftest.py        offline checks for the pure logic
+selftest.py        offline checks for the pure logic and the server's control handling
 ```
 
 A run writes `sent.bin` (the client's payload, `--sent-file`; ignored by git) in the directory it runs from, and the server writes `recv_run<ID>.bin` into `--out-dir` (default `recv_out`).

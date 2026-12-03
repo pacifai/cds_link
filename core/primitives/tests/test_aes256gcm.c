@@ -95,6 +95,7 @@ static void test_gcm_rejects_tampering(void)
     for (unsigned i = 0; i < N; i += SHORT_OR_LONG(13, 1)) {
         for (unsigned bit = 0; bit < 8; bit += SHORT_OR_LONG(8, 1)) {
             ct[i] ^= (uint8_t)(1u << bit);
+            memset(out, 0xEE, N);
             accepted += aes256gcm_open(&k, nonce, aad, AAD, ct, N, tag, out);
             leaked   += memcmp(out, zeros, N) != 0;
             ct[i] ^= (uint8_t)(1u << bit);
@@ -104,6 +105,7 @@ static void test_gcm_rejects_tampering(void)
     for (unsigned i = 0; i < 16; i++) {
         for (unsigned bit = SHORT_OR_LONG(7, 0); bit < 8; bit++) {
             tag[i] ^= (uint8_t)(1u << bit);
+            memset(out, 0xEE, N);
             accepted += aes256gcm_open(&k, nonce, aad, AAD, ct, N, tag, out);
             leaked   += memcmp(out, zeros, N) != 0;
             tag[i] ^= (uint8_t)(1u << bit);
@@ -112,10 +114,14 @@ static void test_gcm_rejects_tampering(void)
     }
     for (unsigned i = 0; i < AAD; i++) {
         aad[i] ^= 1;
+        memset(out, 0xEE, N);
         accepted += aes256gcm_open(&k, nonce, aad, AAD, ct, N, tag, out);
+        leaked   += memcmp(out, zeros, N) != 0;
         aad[i] ^= 1;
         nonce[i] ^= 1;
+        memset(out, 0xEE, N);
         accepted += aes256gcm_open(&k, nonce, aad, AAD, ct, N, tag, out);
+        leaked   += memcmp(out, zeros, N) != 0;
         nonce[i] ^= 1;
         trials += 2;
     }
@@ -153,12 +159,47 @@ static void test_gcm_key_and_nonce_separate(void)
     CHECK(memcmp(ta, tb, 16) != 0);
 }
 
+/**
+ * Associated data longer than AES256GCM_AAD_BYTES_MAX is refused: seal gives an all-zero
+ * ciphertext and tag, open fails with the output zeroed.  The refusal comes before anything is
+ * read, so the length can be claimed without the buffer (on a 64-bit target).  A message over
+ * AES256GCM_MESSAGE_BYTES_MAX meets the same check, but its output buffer would be written.
+ */
+static void test_gcm_refuses_overlong_aad(void)
+{
+#if SIZE_MAX > AES256GCM_AAD_BYTES_MAX
+    static const uint8_t zeros[32] = {0};
+    aes256gcm_key_t k;
+    uint8_t key[32], nonce[12], aad[16], pt[32], ct[32], out[32], tag[16];
+    const size_t too_long = (size_t)AES256GCM_AAD_BYTES_MAX + 1;
+    fill_pattern(key, 32, 12);
+    fill_pattern(nonce, 12, 13);
+    fill_pattern(aad, 16, 14);
+    fill_pattern(pt, 32, 15);
+    aes256gcm_init(&k, key);
+
+    memset(ct, 0xEE, 32);
+    memset(tag, 0xEE, 16);
+    aes256gcm_seal(&k, nonce, aad, too_long, pt, 32, ct, tag);
+    CHECK_BYTES(ct, zeros, 32);
+    CHECK_BYTES(tag, zeros, 16);
+
+    aes256gcm_seal(&k, nonce, aad, 16, pt, 32, ct, tag);
+    memset(out, 0xEE, 32);
+    CHECK(!aes256gcm_open(&k, nonce, aad, too_long, ct, 32, tag, out));
+    CHECK_BYTES(out, zeros, 32);
+    CHECK(aes256gcm_open(&k, nonce, aad, 16, ct, 32, tag, out));               /* the right length opens */
+    CHECK_BYTES(out, pt, 32);
+#endif
+}
+
 static const test_case_t tests[] = {
     TEST(test_block_fips197),
     TEST(test_gcm_specification_cases),
     TEST(test_gcm_matches_openssl),
     TEST(test_gcm_rejects_tampering),
     TEST(test_gcm_key_and_nonce_separate),
+    TEST(test_gcm_refuses_overlong_aad),
 };
 
 TEST_MAIN(tests)

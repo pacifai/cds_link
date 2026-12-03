@@ -37,7 +37,8 @@ Examples
 
 Throughput is reported per run as:
   codec   bits this tool's coder actually pushed  (floor of the combined radix)
-  usable  channel ceiling scaled by measured error (sum of per-dimension capacities)
+  usable  the capacity of the channel the run measured (sum of per-dimension
+          capacities; see common.score_dimension), an estimate that errs upward
 The headline is the best usable bps over the sweep.
 """
 from __future__ import annotations
@@ -64,6 +65,7 @@ def run_once(ctrl, args, bits, payload_bits, M, unit, enabled, run_id):
     names = [d["name"] for d in dims]
     carriers = common.encode_mixed_radix(bits, radices)
     n_carriers = len(carriers)
+    common.check_carrier_count(n_carriers)
 
     send({"cmd": "start_run", "run_id": run_id, "mode": args.mode, "M": M,
           "unit": unit, "length_radix": args.length_radix, "dims": enabled,
@@ -131,13 +133,41 @@ def report(results, args):
           f"({best['rate']:.0f} pkt/s, BER={best['ber']:.4f})")
     print("per-dimension breakdown at that point:")
     print(f"  {'dimension':<10} {'raw b/pkt':>9} {'err':>8} {'usable b/pkt':>13} "
-          f"{'usable bps':>12}")
+          f"{'chance':>7} {'usable bps':>12}")
     for s in best["scores"]:
         print(f"  {s['name']:<10} {s['raw_bits']:9.2f} "
-              f"{s['err']:8.4f} {s['cap_bits']:13.2f} "
+              f"{s['err']:8.4f} {s['cap_bits']:12.2f}{'*' if s['short'] else ' '} "
+              f"{s['chance_bits']:7.2f} "
               f"{_bps(s['cap_bits']*best['rate']):>12}  ({s['err_label']})")
+    print_score_notes(best["scores"])
     print("Verify a run:  cmp sent.bin recv_out/recv_run<ID>.bin")
     print("===========================================================")
+
+
+def print_score_notes(scores, chance=True):
+    if chance:
+        print("  chance: the usable figure this run gives a channel that carries nothing, the size of")
+        print("          its upward error (few carriers per symbol read chance agreement as signal)")
+    if any(s["short"] for s in scores):
+        print("  *       run too short for the alphabet to show this channel: counted as log2(M),")
+        print("          the most it can carry (more carriers: a larger --payload-bytes)")
+
+
+def carrier_counts(args, bits, enabled):
+    """The carriers each run of this invocation sends, before any is sent: (M, dims, count)."""
+    ms = [int(x) for x in args.m_values.split(",")] if args.m_values and args.run == "sweep" \
+        else [args.alphabet]
+    sets = [enabled]
+    if args.run == "analyze" and len(enabled) > 1:
+        sets += [[x for x in enabled if x != d] for d in enabled]
+        if args.roadmap:
+            sets += [[d] for d in enabled]
+    for M in ms:
+        for en in sets:
+            radices = [d["radix"] for d in common.build_dimensions(args.mode, M, args.length_radix, en)]
+            b = common.bits_per_carrier(radices)
+            if b >= 1:                    # (with none, the run itself says so)
+                yield M, en, -(-len(bits) // b)
 
 
 def _signed_bps(x):
@@ -231,7 +261,8 @@ def report_analyze(full, loo_bpc, roadmap, args, full_rate, full_cap):
         else:
             red = f"{_signed_bps(-d*full_rate)} ({-100.0*d/total_cap:+.1f}%)"
         print(f"  {s['name']:<10} {s['raw_bits']:9.2f} {s['err']:7.4f} "
-              f"{s['cap_bits']:12.2f} {share:6.1f}%   {red:>22}")
+              f"{s['cap_bits']:11.2f}{'*' if s['short'] else ' '} {share:6.1f}%   {red:>22}")
+    print_score_notes(scores, chance=False)
 
     flagged = [n for n, d in loo_bpc.items() if d < -1e-9]
     if flagged:
@@ -328,6 +359,11 @@ def main():
                                       seed=args.seed)
     bits = common.bytes_to_bits(payload)
     payload_bits = len(bits)
+    for M, en, n_carriers in carrier_counts(args, bits, enabled):
+        try:
+            common.check_carrier_count(n_carriers)
+        except ValueError as e:
+            ap.error(f"M={M} dims={en}: {e}")
     log(f"payload: {args.payload_bytes} bytes = {payload_bits} bits (random) -> {args.sent_file}")
     log(f"mode={args.mode}  dims={enabled}")
 

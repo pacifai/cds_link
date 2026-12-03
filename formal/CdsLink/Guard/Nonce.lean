@@ -20,6 +20,8 @@ some key of that run and direction, with counter `i` (`dp_tx_cell` seals with `l
 The nonce is the key's 4-byte salt followed by the 64-bit counter (`kdf10_nonce`), so distinct
 counters under one key give distinct nonces.  Sealed records work the same way, with a key
 derived from the storage key and with the record's sequence number in place of the counter.
+Since the review of 2026-12-03 that key changes every 2^24 records: record `i` of a run is sealed
+under the run's sub-key for epoch `i >> 24`.
 
 * `seals_nodup`: across all the runs that a host guard and an accelerator guard ever take part
   in, in both directions, no (key, counter) pair occurs twice, provided that each guard's nonces
@@ -30,6 +32,8 @@ derived from the storage key and with the record's sequence number in place of t
 * `replayed_hello_new_keys`: a HELLO replayed from an earlier run makes the answering guard seal
   under keys it has never sealed under before, because its own half of the run id is new.
 * `records_nodup`: the same as `seals_nodup`, for sealed records.
+* `records_per_key_le`: no seal sub-key seals more than 2^24 records, which keeps it within
+  AES-GCM's usage limit (`Params.seal_epoch_within_limit`).
 -/
 
 namespace CdsLink.Guard.Nonce
@@ -191,15 +195,35 @@ theorem replayed_hello_new_keys (replayedHost freshAcc : Nat) (keyOf : Nat → N
 
 /-! ## Sealed records (`governor.c` `seal_record`) -/
 
-/-- The `n` records sealed in run `r`, each given by its run and its sequence number.  There is
-one seal key per run, derived from the storage key and the run id (`become_keyed` calls
-`kdf10_seal_key`).  The nonce is the record's sequence number in the run (`seal_record` uses
-`kdf10_nonce(salt, seal_sequence)`, and `gov_restart` restarts `seal_sequence` at 0).  Only the
-accelerator guard seals records, so only its nonces need to be fresh.  It seals records only
-while KEYED, so the runs in which it sealed records do have distinct accelerator nonces, even in
-the case noted at `seals_nodup`. -/
-def recordsIn (r : Run) (n : Nat) : List (Run × Nat) := (List.range n).map fun i => (r, i)
+/-- A seal key as a term: its run and its epoch.  Each run has a seal root derived from the
+storage key and the run id (`become_keyed` calls `kdf10_seal_key`).  Since the review of
+2026-12-03, record `i` is sealed under that root's sub-key for epoch `e = i >> 24`,
+`AES(root, B(e,0)) || AES(root, B(e,1))`; before, one key sealed every record of the run, and the
+model with all epochs equal is that rule. -/
+structure SealKey where
+  run   : Run
+  epoch : Nat
+  deriving DecidableEq, Repr
 
+/-- The records one seal sub-key may seal: 2^24. -/
+def recordsPerKey : Nat := 16777216
+
+theorem recordsPerKey_eq : recordsPerKey = 2 ^ 24 := rfl
+
+/-- The key that seals record `i` of run `r` (`i >> 24` is `i / 2^24`). -/
+def sealKeyOf (r : Run) (i : Nat) : SealKey := ⟨r, i / recordsPerKey⟩
+
+/-- The `n` records sealed in run `r`, each given by its key and its sequence number.  The nonce
+is the record's sequence number in the run (`seal_record` uses `kdf10_nonce(salt,
+seal_sequence)`, and `gov_restart` restarts `seal_sequence` at 0).  Only the accelerator guard
+seals records, so only its nonces need to be fresh.  It seals records only while KEYED, so the
+runs in which it sealed records do have distinct accelerator nonces, even in the case noted at
+`seals_nodup`. -/
+def recordsIn (r : Run) (n : Nat) : List (SealKey × Nat) :=
+  (List.range n).map fun i => (sealKeyOf r i, i)
+
+/-- **No (seal key, counter) pair occurs twice**, across all the runs of an accelerator guard,
+provided its nonces differ across those runs. -/
 theorem records_nodup (runs : List (Run × Nat)) (fresh : (runs.map fun x => x.1.acc).Nodup) :
     (runs.flatMap fun x => recordsIn x.1 x.2).Nodup := by
   induction runs with
@@ -218,6 +242,54 @@ theorem records_nodup (runs : List (Run × Nat)) (fresh : (runs.map fun x => x.1
       simp only [List.mem_flatMap, recordsIn, List.mem_map, List.mem_range] at hb
       obtain ⟨⟨r', n'⟩, hmem, j, _, hj⟩ := hb
       simp only [Prod.mk.injEq] at hj
-      exact fresh.1 (List.mem_map.mpr ⟨⟨r', n'⟩, hmem, by rw [hj.1]⟩)
+      have hr : r' = r := congrArg SealKey.run hj.1
+      exact fresh.1 (List.mem_map.mpr ⟨⟨r', n'⟩, hmem, by rw [hr]⟩)
+
+/-- Among the first `n` sequence numbers, at most 2^24 fall in any one epoch. -/
+theorem epoch_count_le (e : Nat) : ∀ n : Nat,
+    ((List.range n).filter (fun i => i / 16777216 = e)).length ≤ 16777216 ∧
+      ((List.range n).filter (fun i => i / 16777216 = e)).length ≤ n - e * 16777216
+  | 0 => by simp
+  | n + 1 => by
+    obtain ⟨ih1, ih2⟩ := epoch_count_le e n
+    rw [List.range_succ, List.filter_append, List.length_append]
+    by_cases h : n / 16777216 = e
+    · simp only [List.filter_cons, h, decide_true, ite_true, List.filter_nil, List.length_cons,
+        List.length_nil]
+      omega
+    · simp only [List.filter_cons, h, decide_false, Bool.false_eq_true, ite_false, List.filter_nil,
+        List.length_nil]
+      omega
+
+/-- **No seal sub-key seals more than 2^24 records.**  Within a run, the records under one key
+are those of one epoch.  Keys of different runs are different terms, since a key names its
+run. -/
+theorem records_per_key_le (r : Run) (n : Nat) (key : SealKey) :
+    ((recordsIn r n).filter (fun x => x.1 = key)).length ≤ recordsPerKey := by
+  unfold recordsIn
+  rw [List.filter_map, List.length_map]
+  by_cases hr : r = key.run
+  · have hp : ((fun x : SealKey × Nat => decide (x.1 = key)) ∘ fun i => (sealKeyOf r i, i)) =
+        fun i => decide (i / 16777216 = key.epoch) := by
+      funext i
+      obtain ⟨kr, ke⟩ := key
+      simp only at hr
+      subst hr
+      simp [sealKeyOf, recordsPerKey]
+    rw [hp]
+    exact (epoch_count_le key.epoch n).1
+  · have hp : ((fun x : SealKey × Nat => decide (x.1 = key)) ∘ fun i => (sealKeyOf r i, i)) =
+        fun _ => false := by
+      funext i
+      simp only [Function.comp, decide_eq_false_iff_not]
+      intro h
+      exact hr (congrArg SealKey.run h)
+    have hnil : ∀ l : List Nat, (l.filter fun _ => false) = [] := by
+      intro l
+      induction l with
+      | nil => rfl
+      | cons _ l ih => exact ih
+    rw [hp, hnil]
+    exact Nat.zero_le _
 
 end CdsLink.Guard.Nonce

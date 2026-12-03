@@ -39,15 +39,24 @@ on, below; TestClassicalSwitch checks the switch itself.
 
 import argparse
 import contextlib
+import errno
+import fractions
 import hashlib
 import hmac
+import io
 import os
 import random
+import re
+import shutil
+import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
+from unittest import mock
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
@@ -308,12 +317,54 @@ class TestX25519(SeededTest):
             L.x25519(sk, bytes(32))
 
 
+def with_coefficient(ek, i, value):
+    """An ML-KEM-768 encapsulation key with its i-th 12-bit coefficient (of the 768 packed two to three
+    bytes in its first 1,152 bytes, FIPS 203 ByteEncode_12) set to `value`."""
+    b, j = bytearray(ek), 3 * (i // 2)
+    if i % 2 == 0:
+        b[j], b[j + 1] = value & 0xFF, (b[j + 1] & 0xF0) | (value >> 8)
+    else:
+        b[j + 1], b[j + 2] = (b[j + 1] & 0x0F) | ((value & 0x0F) << 4), value >> 4
+    return bytes(b)
+
+
+def with_byte_flipped(data, i):
+    b = bytearray(data)
+    b[i] ^= 0x01
+    return bytes(b)
+
+
 class TestMLKEM(SeededTest):
 
     def setUp(self):
         super().setUp()
         self.need_kem()
         self.kem = L.kem()
+
+    def test_key_checks_are_those_of_fips203(self):
+        """mlkem_ek_valid is FIPS 203 7.2's input check: a key from keygen passes; one coefficient of
+        3,328 (q - 1) still passes, and one of 3,329 (q) or 4,095 fails, at the first and last of the
+        768 positions, either half of a byte triple, and random ones; a byte short or long fails.  The
+        library agrees: it encapsulates to the first and raises ValueError on the others (kyber-py and
+        pqcrypto alike).  mlkem_dk_valid is 7.3's: a dk from keygen passes; one whose stored H(ek) or
+        embedded ek is changed, or of the wrong length, fails."""
+        pk, sk = self.kem.keygen()
+        self.assertTrue(L.mlkem_ek_valid(pk))
+        self.assertTrue(L.mlkem_dk_valid(sk))
+        for i in [0, 1, 766, 767] + self.rng.sample(range(2, 766), 4):
+            edge = with_coefficient(pk, i, 3328)
+            self.assertTrue(L.mlkem_ek_valid(edge), i)
+            self.assertEqual(len(self.kem.encaps(edge)[0]), 1088)
+            for value in (3329, 4095):
+                bad = with_coefficient(pk, i, value)
+                self.assertFalse(L.mlkem_ek_valid(bad), (i, value))
+                with self.assertRaises(ValueError, msg=(i, value)):
+                    self.kem.encaps(bad)
+        self.assertFalse(L.mlkem_ek_valid(pk[:-1]))
+        self.assertFalse(L.mlkem_ek_valid(pk + b"\x00"))
+        for where in (1152 + 1184, 1152 + 1184 + 31, 1152 + self.rng.randrange(1184)):   # H(ek), and the ek it covers
+            self.assertFalse(L.mlkem_dk_valid(with_byte_flipped(sk, where)), where)
+        self.assertFalse(L.mlkem_dk_valid(sk[:-1]))
 
     def test_fips203_sizes(self):
         """ML-KEM-768 sizes per FIPS 203: public key 1184, ciphertext 1088, secret 32."""
@@ -721,6 +772,25 @@ class TestExchange(SeededTest):
                 self.assertIsNone(X.encaps(self.rand_bytes(n), s_sk, r_pk), f"EK of {n} bytes")
             for n in (0, 31, 33, X.CT - 1, X.CT + 1):
                 self.assertIsNone(X.decaps(dk, self.rand_bytes(n), r_sk, s_pk), f"CT of {n} bytes")
+
+    def test_unusable_ml_kem_key_in_an_ek_gives_none(self):
+        """Quantum-safe: an EK whose ML-KEM key fails FIPS 203's modulus check, which anyone holding K0
+        can put in a key row, produces no CT (None), as in the C, and so does one the library refuses
+        on its own, with either library's ValueError (pqcrypto's 'invalid public key' and 'invalid
+        public key length' included): the sender stays under K0 and carries on."""
+        self.need_kem()
+        X = L.Exchange("pq")
+        s_sk, s_pk, r_sk, r_pk = self.ids("pq")
+        ek, dk = X.keygen(s_pk)
+        kem_part = ek[32:32 + 1184]
+        for value in (3329, 4095):
+            bad = ek[:32] + with_coefficient(kem_part, self.rng.randrange(768), value) + ek[32 + 1184:]
+            self.assertIsNone(X.encaps(bad, s_sk, r_pk), value)
+        for message in ("invalid public key", "invalid public key length"):
+            with mock.patch.object(L.kem(), "encaps", side_effect=ValueError(message)):
+                self.assertIsNone(X.encaps(ek, s_sk, r_pk), message)
+        ct, ss = X.encaps(ek, s_sk, r_pk)
+        self.assertEqual(X.decaps(dk, ct, r_sk, s_pk), ss)
 
     def test_low_order_point_gives_none(self):
         """An EK whose X25519 half is the all-zero point produces no CT, a CT whose X25519 half is
@@ -1260,26 +1330,77 @@ class TestPeerReceiving(SeededTest):
         self.assertEqual(enclave.rx["lost_blocks"], 0)
         self.assertEqual(bytes(got_e), msg)
 
+    def test_equal_packet_sizes_are_refused(self):
+        """Both ends derive the same K0 from a run id, so with one packet size on both channels a
+        packet an end sent, sent back to it, would authenticate as a run of its peer and lock the
+        real peer out (assessment R2): one of its current run could be told apart (own_run), but
+        one of an EARLIER run of its own, recorded before a restart, could not.  A Peer is refused
+        unless the two sizes differ (PROTOCOL-edge.md 4.2), at whatever size."""
+        sk, pk = L.Exchange.generate_identity()
+        for size in (256, 512, 1024):
+            with self.assertRaisesRegex(ValueError, "packet sizes must differ"):
+                L.Peer("enclave", b"k" * 32, L.backward_config(packet_size=size), L.forward_config(packet_size=size),
+                       lambda b: None, sk, pk)
+
     def test_reflected_own_packet_is_dropped(self):
-        """Both ends derive the same K0 from a run id, so with equal packet sizes on the two
-        channels an end's own packet reflected back to it would authenticate as a 'new run of the
-        peer' and lock the real peer out (assessment R2).  It is dropped first, as own_run: no
+        """An end's own packets sent back to it are dropped before any cryptography: by their size,
+        whatever run they belong to, its current one or an earlier one (a restart's predecessor);
+        and a packet of the right size that claims this end's own current run, as own_run.  No
         adoption, no change to the high-water mark, and the real peer keeps delivering."""
-        enclave, external, got_e, _, _ = offline_link("classical", SEED, packet_size=512)
-        self.assertEqual(external.scfg.packet_size, enclave.scfg.packet_size)
+        enclave, external, got_e, _, _ = offline_link("classical", SEED)
+        self.assertNotEqual(enclave.scfg.packet_size, enclave.rcfg.packet_size)
         pump(enclave, external, 50)
-        # The attack needs the reflected counters above the enclave's high-water mark for the
-        # external (otherwise they are dropped as old_run): put the enclave's own counter far ahead.
-        enclave._counter = max(enclave._counter, enclave._high) + 1000 * era_packets(enclave.scfg)
-        runs, high = enclave.rx["runs"], enclave._high
-        for _ in range(20):
-            enclave.process(enclave._next_packet())          # the enclave's own packets, reflected
-        self.assertEqual(enclave.rx["own_run"], 20)
+        earlier = restart(enclave)                      # what an earlier run of this end sent looks like this
+        runs, high, rejected = enclave.rx["runs"], enclave._high, enclave.rx["rejected"]
+        size = enclave.rcfg.packet_size
+        with aead_decrypts() as count:
+            for _ in range(10):
+                enclave.process(enclave._next_packet())          # its own current run, reflected
+                enclave.process(earlier._next_packet())          # an earlier run of its own, replayed
+            for _ in range(5):
+                enclave.process(L.HDR.pack(L.VERSION, enclave.run_id, high + 1000) + self.rand_bytes(size - L.HDR.size))
+        self.assertEqual(count["n"], 0, "nothing reached the cryptography")
+        self.assertEqual(enclave.rx["rejected"], rejected + 20, "dropped by their size")
+        self.assertEqual(enclave.rx["own_run"], 5)
         self.assertEqual((enclave.rx["runs"], enclave._high), (runs, high))
         msg = self.rand_bytes(5_000); external.feed(msg)
         self.assertTrue(pump_until(enclave, external, lambda: len(got_e) >= len(msg), 2000))
         enclave.flush()
         self.assertEqual(bytes(got_e), msg)
+        for peer in (earlier, enclave, external):
+            peer.close()
+
+    def test_malformed_ml_kem_identity_is_refused(self):
+        """Quantum-safe: no Peer is made with an identity dk that fails FIPS 203 7.3's checks (here
+        its stored hash of the ek changed) or a peer identity ek that fails 7.2's modulus check: an
+        era start would use them, and the C refuses the same keys at start-up."""
+        self.need_kem()
+        sk, _ = L.Exchange.generate_identity("pq")
+        _, peer_pk = L.Exchange.generate_identity("pq")
+        make = lambda own, peer: L.Peer("enclave", b"k" * 32, L.backward_config(), L.forward_config(), lambda b: None,
+                                        own, peer, mode="pq", warnings=False)
+        make(sk, peer_pk).close()
+        bad_dk = (sk[0], with_byte_flipped(sk[1], 1152 + 1184 + self.rng.randrange(32)), sk[2])
+        bad_ek = (peer_pk[0], with_coefficient(peer_pk[1], self.rng.randrange(768), 3329))
+        for own, peer in ((bad_dk, peer_pk), (sk, bad_ek)):
+            with self.assertRaisesRegex(ValueError, "ML-KEM identity key is malformed"):
+                make(own, peer)
+
+    def test_a_malformed_peer_ek_leaves_the_sender_under_k0(self):
+        """Quantum-safe: a holder of K0 can put an EK whose ML-KEM key fails the modulus check in a key
+        row.  A sender that takes it as the peer's newest carries on: its next era start encapsulates
+        nothing, raises nothing, and the era after goes out under K0 (PROTOCOL-edge.md 4.1)."""
+        self.need_kem()
+        enclave, external, *_ = keyed_link("pq", SEED)
+        self.assertNotEqual(external._era_key[1], external.K0)
+        j, ek, _ = external._peer_ek
+        bad = ek[:32] + with_coefficient(ek[32:32 + 1184], self.rng.randrange(768), 4095) + ek[32 + 1184:]
+        external._peer_ek = (j + 1, bad, external._era)            # as the reassembler stores an EK it completed
+        keyed, start = external.tx["eras_keyed"], external._era
+        while external._era < start + 2:                           # the backward channel is cut: nothing replaces it
+            enclave.process(external._next_packet())
+        self.assertEqual(external.tx["eras_keyed"], keyed)
+        self.assertEqual(external._era_key, (start + 2, external.K0))
         enclave.close(); external.close()
 
     def test_block_forged_under_k0_delivers_nothing_even_if_the_era_key_arrives_first(self):
@@ -1484,6 +1605,70 @@ class TestPeerReceiving(SeededTest):
         self.assertEqual(enclave.rx["untried"], 2)
         self.assertEqual(enclave.rx["accepted"], accepted0, "no junk packet was accepted")
 
+    def test_trial_gaps_are_the_interval_plus_a_secret_random_part(self):
+        """PROTOCOL-edge.md 5.3: after a trial of a kind, the next opens trial_interval + r received
+        packets later (m by default), r uniform in [0, m).  Under a flood of key-row junk with an
+        unknown run id the gaps between trials take every value from m to 2m - 1 and no other.  r
+        comes from a generator seeded from the OS, so two receivers draw different gaps."""
+        gaps = []
+        for n_trials in (600, 50):
+            enclave, external, *_ = offline_link("classical", SEED)
+            pump(enclave, external, 40)
+            if not gaps:
+                enclave._trial_rng = random.Random(self.rng.getrandbits(64))    # this one reproducible
+            m, size = external.scfg.m, external.scfg.packet_size
+            run, body, base = self.rand_bytes(16), self.rand_bytes(size - L.HDR.size), (enclave._high // m + 1) * m
+            tried_at, i = [], 0
+            while len(tried_at) < n_trials:
+                rejected = enclave.rx["rejected"]
+                enclave.process(L.HDR.pack(L.VERSION, run, base + i * m) + body)
+                i += 1
+                if enclave.rx["rejected"] > rejected:
+                    tried_at.append(enclave._seen)
+            gaps.append([b - a for a, b in zip(tried_at, tried_at[1:])])
+            enclave.close(); external.close()
+        self.assertEqual(set(gaps[0]), set(range(m, 2 * m)))
+        self.assertTrue(all(m <= g < 2 * m for g in gaps[1]))
+        self.assertNotEqual(gaps[0][:len(gaps[1])], gaps[1], "two receivers, two sequences of gaps")
+
+    def test_junk_timed_to_each_opening_cannot_keep_a_new_run_out(self):
+        """What the random part of the gap is for.  An attacker who counts the packets reaching the
+        receiver sends one junk packet of a kind just as, by its count, that kind's next trial opens,
+        so that a restarted peer's packets always fall in the gap after it.  Were the gap fixed at m
+        (r always 0) that would take every trial with two packets a block, and the new run would
+        never be adopted; with the gaps drawn as they are, the attacker misses the openings and the
+        new run is adopted within a few blocks."""
+        class FixedGap:
+            @staticmethod
+            def randrange(n):
+                return 0
+        adopted, junk_sent, blocks = {}, {}, 30
+        for fixed in (True, False):
+            enclave, external, *_ = offline_link("classical", SEED)
+            pump(enclave, external, 40)
+            enclave._trial_rng = FixedGap() if fixed else random.Random(self.rng.getrandbits(64))
+            fresh = restart(external)
+            m, rows, size = fresh.scfg.m, fresh.key_rows, fresh.scfg.packet_size
+            runs0, high = enclave.rx["runs"], enclave._high
+            run, body = self.rand_bytes(16), self.rand_bytes(size - L.HDR.size)
+            opens, sent = [enclave._seen + 1] * 2, 0          # the attacker's count: both kinds open now
+            for _ in range(blocks * m):
+                p = fresh._next_packet()
+                kind = 0 if fields(p)[2] % m < rows else 1
+                if enclave._seen + 1 >= opens[kind]:          # p would be tried: take the trial first
+                    c = (high // m + 1) * m + (0 if kind == 0 else rows)
+                    enclave.process(L.HDR.pack(L.VERSION, run, c) + body)
+                    opens[kind], sent = enclave._seen + m, sent + 1
+                enclave.process(p)
+                if enclave.rx["runs"] > runs0:
+                    break
+            adopted[fixed], junk_sent[fixed] = enclave.rx["runs"] - runs0, sent
+            for peer in (enclave, external, fresh):
+                peer.close()
+        self.assertEqual(adopted[True], 0, "a fixed gap: the new run was kept out")
+        self.assertLessEqual(junk_sent[True], 2 * blocks + 2, "by two junk packets a block")
+        self.assertEqual(adopted[False], 1, "random gaps: the new run was adopted")
+
     def test_peer_restart_is_adopted_within_one_block_and_data_flows(self):
         """Either peer is replaced by a fresh instance (same identity, new run id, higher counter).
         The survivor adopts the new run on its first block (rx["runs"] becomes 2), keeps its own
@@ -1600,7 +1785,7 @@ class TestPeerLossAndAlarms(SeededTest):
         self.assertEqual(enclave._rx_keys, {})
 
     def test_era_keys_forgotten_after_silence(self):
-        """When nothing arrives at all, the peer's counter cannot age the era keys: tick() forgets
+        """When nothing new arrives at all, the peer's counter cannot age the era keys: tick() forgets
         them after stall_eras eras of silence."""
         enclave, external, *_ = keyed_link("classical", SEED)
         self.assertTrue(enclave._rx_keys)
@@ -1806,9 +1991,10 @@ class TestPeerLossAndAlarms(SeededTest):
     def test_stall_alarm_while_a_replayed_packet_keeps_opening(self):
         """An attacker who drops everything and replays one recorded data row of the block the
         receiver is waiting on (short of k symbols, nothing later received) must not keep the
-        stall alarm quiet.  The replay is not late, so it opens under the era key every time, but
-        only a packet the receiver had not already received restarts the stall clock
-        (PROTOCOL-edge.md 5.6; finding 10 in formal/README.md)."""
+        stall alarm quiet.  The replay is not late, so it opens under the era key while the key is
+        held, but only a packet the receiver had not already received restarts the stall clock
+        (PROTOCOL-edge.md 5.6; finding 10 in formal/README.md), or the silence clock.  The first
+        alarm wipes the era keys, so from then on the replay opens under nothing."""
         with VirtualClock() as clock:
             enclave, external, alarms, stall_s = self._stall_link()
             pump(enclave, external, 400, fwd_per_tick=1, bwd_per_tick=1, clock=clock)
@@ -1829,13 +2015,134 @@ class TestPeerLossAndAlarms(SeededTest):
             self.assertEqual((enclave.rx["accepted"], enclave.rx["bootstrap_pkts"]), (accepted0 + 1, k0_0),
                              "the recorded row opened under an era key")
             self.assertNotIn("stall", alarms)
-            late0, t0, n = enclave.rx["late"], clock.now, 0
+            late0, t0, last_new, opened = enclave.rx["late"], clock.now, enclave._sess.last_arrival, []
             while clock.now - t0 < 2.5 * stall_s:
                 clock.advance(interval)
-                enclave.process(recorded); n += 1
+                accepted = enclave.rx["accepted"]
+                enclave.process(recorded)
+                opened.append((enclave.rx["accepted"] > accepted, clock.now - t0))
             self.assertEqual(enclave.rx["late"], late0, "the window still waits on the block: no replay is late")
-            self.assertEqual(enclave.rx["accepted"], accepted0 + 1 + n, "every replay opened")
+            self.assertTrue(all(o for o, t in opened if t < stall_s - interval / 2), "every replay opened until the alarm")
+            self.assertFalse(any(o for o, t in opened if t > stall_s + interval / 2), "and none after it")
             self.assertEqual(alarms.count("stall"), 2, "one alarm per stall interval, as if nothing had arrived")
+            self.assertEqual(enclave._rx_keys, {})
+            self.assertEqual(enclave._sess.last_arrival, last_new, "no replay restarted the silence clock")
+
+    def test_a_replayed_repeat_does_not_restart_the_silence_clock(self):
+        """The silence clock restarts only on a packet of the current run that authenticates and is new
+        (PROTOCOL-edge.md 5.6).  Everything is dropped but one recorded data row of the block the
+        receiver waits on, replayed just inside each silence window (as one replay every 2.9 s would
+        be against the 2.97 s of the forward preset): the first replay opens under the era key, yet
+        the keys are wiped once the last new packet is stall_eras eras old.  The stall alarm, which
+        wipes them too, is switched off, so this is the silence rule alone."""
+        with VirtualClock() as clock:
+            enclave, external, *_ = keyed_link("classical", SEED, clock=clock)
+            cfg = external.scfg
+            window = cfg.stall_eras * cfg.era_blocks * cfg.m * cfg.interval
+            for _ in range(external.key_rows):
+                clock.advance(cfg.interval); enclave.process(external._next_packet())
+            recorded = external._next_packet()
+            clock.advance(cfg.interval); enclave.process(recorded)          # the last new packet
+            last_new, accepted = clock.now, enclave.rx["accepted"]
+            self.assertTrue(enclave._rx_keys)
+            with mock.patch.object(enclave, "_check_stall", lambda now: None):
+                clock.advance(0.98 * window)
+                enclave.process(recorded)
+                self.assertEqual(enclave.rx["accepted"], accepted + 1, "the replay opened under the era key")
+                self.assertTrue(enclave._rx_keys, "not yet a whole window of silence")
+                clock.advance(0.98 * window)
+                enclave.process(recorded)
+                self.assertEqual(enclave._rx_keys, {}, "the replay did not restart the silence clock")
+                self.assertEqual(enclave._sess.last_arrival, last_new)
+
+    def test_junk_faster_than_the_receive_timeout_cannot_hold_off_the_silence_wipe(self):
+        """Junk that arrives faster than the receive timeout leaves the receive loop no timeout on which
+        to call tick(), so the silence clock is read on every datagram.  With the current run silent
+        and only junk arriving, every 10 ms against the loop's 50 ms (wrong sizes, garbage under the
+        run's own header, made-up runs), the era keys are kept until the last new packet is stall_eras
+        eras old and wiped by the first datagram after, from process() alone; no junk restarts the
+        clock.  The stall alarm is switched off, so this is the silence rule alone."""
+        with VirtualClock() as clock:
+            enclave, external, *_ = keyed_link("classical", SEED, clock=clock)
+            cfg = enclave.rcfg
+            window = cfg.stall_eras * cfg.era_blocks * cfg.m * cfg.interval
+            last_new, size, high = enclave._sess.last_arrival, cfg.packet_size, enclave._high
+            junk = (lambda: self.rand_bytes(self.rng.choice([1, 33, size - 1, size + 1])),
+                    lambda: L.HDR.pack(L.VERSION, external.run_id, high + self.rng.randint(1, 10 ** 6)) + bytes(size - L.HDR.size),
+                    lambda: L.HDR.pack(L.VERSION, self.rand_bytes(16), high + self.rng.randint(1, 10 ** 6)) + bytes(size - L.HDR.size))
+            with mock.patch.object(enclave, "_check_stall", lambda now: None):
+                while clock.now + 0.01 - last_new < window:
+                    clock.advance(0.01)
+                    enclave.process(self.rng.choice(junk)())
+                self.assertTrue(enclave._rx_keys, "kept while the silence is shorter than the window")
+                clock.advance(0.015)
+                enclave.process(junk[0]())
+                self.assertEqual(enclave._rx_keys, {}, "wiped by a datagram, with no tick()")
+            self.assertEqual(enclave._sess.last_arrival, last_new, "junk restarted nothing")
+
+    def test_stall_alarm_wipes_the_era_keys(self):
+        """The stall alarm (no new packet under an era key for stall_eras eras) wipes the era keys,
+        as the C's alarm by count does, even while new packets of the run keep arriving under K0 and
+        so keep the silence clock running: here only the key rows get through."""
+        with VirtualClock() as clock:
+            enclave, external, alarms, stall_s = self._stall_link()
+            pump(enclave, external, 400, fwd_per_tick=1, bwd_per_tick=1, clock=clock)
+            self.assertTrue(enclave._rx_keys)
+            m, rows = external.scfg.m, external.key_rows
+            at_alarm = []
+            enclave.on_alarm = lambda kind, detail: at_alarm.append(
+                (kind, dict(enclave._rx_keys), clock.now - enclave._sess.last_arrival))
+            key_rows_only = lambda p: p if fields(p)[2] % m < rows else None
+            pump(enclave, external, int(1.5 * stall_s / 0.002), fwd_per_tick=1, bwd_per_tick=1,
+                 fwd_hook=key_rows_only, clock=clock)
+            stalls = [a for a in at_alarm if a[0] == "stall"]
+            self.assertEqual(len(stalls), 1)
+            self.assertEqual(stalls[0][1], {}, "wiped by the time the alarm is raised")
+            self.assertLessEqual(stalls[0][2], 2 * m * 0.002, "while new packets of the run were still arriving")
+
+    def test_wiped_era_keys_come_back_from_the_carousel(self):
+        """After a wipe the carousel's repeats of the current era's CT derive its key again within one
+        pass of the carousel: the wipe also forgets the CT objects already reassembled, which the
+        reassembler would otherwise ignore as repeats until the next era's CT."""
+        enclave, external, *_ = keyed_link("classical", SEED)
+        cfg = external.scfg
+        while external._counter % era_packets(cfg) != 3 * cfg.m:            # three blocks into an era
+            enclave.process(external._next_packet())
+        era = external._era
+        self.assertIn(era, enclave._rx_keys)
+        enclave._forget_era_keys()
+        self.assertEqual(enclave._rx_keys, {})
+        one_pass = -(-L.Peer.carousel_fragments(cfg, "classical") // external.key_rows)    # blocks
+        for _ in range((one_pass + 1) * cfg.m):
+            enclave.process(external._next_packet())
+        self.assertEqual(external._era, era)
+        self.assertIn(era, enclave._rx_keys, "derived again within a pass of the carousel")
+        enclave.close(); external.close()
+
+    def test_delay_is_measured_exactly_at_real_counter_values(self):
+        """Without a counter file the counter is the clock in nanoseconds, about 1.8e18, and the counter
+        times the interval rounds to steps of 0.125 s forward and 0.5 s backward.  The receiver
+        measures from the session's first block instead, so on either channel a packet held back
+        3 ms reads as 3 ms late, and on-time packets read as on time and raise no delay alarm
+        (delay_alarm_s 2 ms)."""
+        with VirtualClock(start=time.time()) as clock:
+            enclave, external, *_ = offline_link("classical", SEED, bwd_overrides=dict(delay_alarm_s=0.002),
+                                                 delay_alarm_s=0.002)
+            for sender, receiver in ((external, enclave), (enclave, external)):
+                self.assertGreater(sender.first_counter, 10 ** 18)
+                alarms = []
+                receiver.on_alarm = lambda kind, detail: alarms.append(kind)
+                interval = sender.scfg.interval
+                for _ in range(3 * sender.scfg.m):
+                    clock.advance(interval); receiver.process(sender._next_packet())
+                self.assertEqual(alarms, [], sender.role)
+                self.assertLess(receiver.rx["worst_delay_s"], 1e-4, sender.role)
+                held = sender._next_packet()
+                clock.advance(interval + 0.003)
+                receiver.process(held)
+                self.assertEqual(alarms, ["delay"], sender.role)
+                self.assertAlmostEqual(receiver.rx["worst_delay_s"], 0.003, delta=1e-4, msg=sender.role)
+            enclave.close(); external.close()
 
     def test_no_stall_alarm_while_eras_are_keyed(self):
         """A healthy link whose era keys keep arriving must raise NO stall alarm, however long
@@ -1935,6 +2242,34 @@ class TestCounterFiles(SeededTest):
                 L.read_u64_file(self.path)
         self.assertFalse([f for f in os.listdir(self.dir.name) if ".tmp." in f], "no temporary files left behind")
 
+    def test_a_directory_that_cannot_be_flushed_is_not_an_error(self):
+        """write_u64_file flushes the directory after the rename where it can (PROTOCOL-edge.md 5.1).  A
+        filesystem that refuses to flush a directory (EINVAL, as some do) or to open one is not an
+        error, as in the C: the value is in place.  A failure to put the value in place still is, and
+        leaves the old value and no temporary file."""
+        real_fsync, real_open = os.fsync, os.open
+
+        def fsync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(errno.EINVAL, "Invalid argument")
+            return real_fsync(fd)
+
+        def open_(path, flags, *args):
+            if os.path.isdir(path):
+                raise PermissionError(errno.EACCES, "Permission denied", path)
+            return real_open(path, flags, *args)
+        with mock.patch.object(L.os, "fsync", fsync):
+            L.write_u64_file(self.path, 7)
+        self.assertEqual(L.read_u64_file(self.path), 7)
+        with mock.patch.object(L.os, "open", open_):
+            L.write_u64_file(self.path, 8)
+        self.assertEqual(L.read_u64_file(self.path), 8)
+        with mock.patch.object(L.os, "replace", side_effect=OSError(errno.EIO, "Input/output error")):
+            with self.assertRaises(OSError):
+                L.write_u64_file(self.path, 9)
+        self.assertEqual(L.read_u64_file(self.path), 8)
+        self.assertFalse([f for f in os.listdir(self.dir.name) if ".tmp." in f], "no temporary files left behind")
+
     def test_start_claims_a_reserve_and_a_restart_starts_above_it(self):
         """With a counter file, a peer starts at the first era boundary at or above the file's
         value (0 for a new file) and writes N + COUNTER_RESERVE before sending; a second peer
@@ -2018,6 +2353,76 @@ class TestCounterFiles(SeededTest):
         self.assertEqual((enclave2.rx["runs"], enclave2.rx["accepted"]), (1, 1))
         for p in (external, external2, enclave2):
             p.close()
+
+
+class TestKeyFiles(SeededTest):
+    """generate_keys and load_keys (secure_link.py --keygen, and --key-file in every tool): the keys
+    are checked as the C checks them, and a bad one is refused with its file named."""
+
+    def setUp(self):
+        super().setUp()
+        self.need_kem()
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = d.name
+        L.generate_keys(self.dir)
+        self.share = os.path.join(self.dir, "psk-share-b.key")
+
+    def key_file(self, role):
+        return os.path.join(self.dir, f"{role}.key")
+
+    def change(self, role, name, how):
+        """Rewrite the hex value `name` of role's key file as how(value)."""
+        with open(self.key_file(role)) as f:
+            lines = f.read().splitlines()
+        for i, line in enumerate(lines):
+            if line.startswith(name + " "):
+                lines[i] = f"{name} {how(bytes.fromhex(line.split()[1])).hex()}"
+        with open(self.key_file(role), "w") as f:
+            f.write("\n".join(lines) + "\n")
+
+    def test_generated_keys_load_and_work_together(self):
+        """The two ends' files load in both modes, give the same PSK, and their identities work
+        together: an era's EK, CT and secret made with them agree at both ends of each channel."""
+        for mode in L.MODES:
+            loaded = {r: L.load_keys(r, self.key_file(r), self.share, mode) for r in L.ROLES}
+            (psk_e, sk_e, pk_e), (psk_x, sk_x, pk_x) = loaded["enclave"], loaded["external"]
+            self.assertEqual(psk_e, psk_x, mode)
+            X = L.Exchange(mode)
+            for (s_sk, r_pk), (r_sk, s_pk) in (((sk_x, pk_x), (sk_e, pk_e)), ((sk_e, pk_e), (sk_x, pk_x))):
+                ek, dk = X.keygen(s_pk)                     # the receiver's EK, for this sender
+                ct, ss = X.encaps(ek, s_sk, r_pk)
+                self.assertEqual(X.decaps(dk, ct, r_sk, s_pk), ss, mode)
+
+    def test_a_bad_key_is_refused_naming_its_file(self):
+        """load_keys refuses with a ValueError naming the key file: a peer ML-KEM key that fails
+        FIPS 203's modulus check; this end's ML-KEM key with its stored hash changed, or its secret
+        part changed (it no longer decapsulates what is encapsulated to it, which only trying shows);
+        a peer X25519 key that is a low-order point.  pipe_tool.py says so and exits 2."""
+        cases = (("peer-kem-public-key", lambda v: with_coefficient(v, self.rng.randrange(768), 3329), "pq",
+                  "ML-KEM key is malformed"),
+                 ("kem-secret-key", lambda v: with_byte_flipped(v, 1152 + 1184 + self.rng.randrange(32)), "pq",
+                  "ML-KEM key is malformed"),
+                 ("kem-secret-key", lambda v: with_byte_flipped(v, self.rng.randrange(1152)), "pq",
+                  "ML-KEM key is malformed"),
+                 ("peer-public-key", lambda v: bytes(32), "classical", "low-order point"))
+        for name, how, mode, why in cases:
+            with self.subTest(name=name, why=why):
+                with open(self.key_file("enclave")) as f:
+                    good = f.read()
+                self.change("enclave", name, how)
+                with self.assertRaisesRegex(ValueError, re.escape(self.key_file("enclave")) + ".*" + why):
+                    L.load_keys("enclave", self.key_file("enclave"), self.share, mode)
+                L.load_keys("external", self.key_file("external"), self.share, mode)    # the other end's file still loads
+                if name == "peer-kem-public-key":
+                    tool = os.path.join(os.path.dirname(os.path.abspath(L.__file__)), "pipe_tool.py")
+                    run = subprocess.run([sys.executable, tool, "--role", "enclave", "--listen", "0", "--dest", "127.0.0.1:9",
+                                          "--key-file", self.key_file("enclave"), "--psk-share-file", self.share],
+                                         capture_output=True, text=True, timeout=120)
+                    self.assertEqual(run.returncode, 2)
+                    self.assertIn("ML-KEM key is malformed", run.stderr)
+                with open(self.key_file("enclave"), "w") as f:
+                    f.write(good)
 
 
 class TestNetworkTestsFraming(SeededTest):
@@ -2125,6 +2530,55 @@ class TestNetworkTestsFraming(SeededTest):
         self.assertEqual(self.N.channel_config("fwd", None, None).era_blocks, 90)
         self.assertEqual(self.N.channel_config("bwd", None, None).era_blocks, 40)
         self.assertLess(self.N.usable_bps(L.backward_config(), "pq"), self.N.usable_bps(L.backward_config(), "classical"))
+
+
+class TestNetworkTestsVerdicts(SeededTest):
+    """network_tests.py's verdict on what it measured, and its refusals of a command line."""
+
+    def setUp(self):
+        super().setUp()
+        try:
+            import network_tests
+        except ImportError as e:
+            self.skipTest(f"network_tests.py not found: {e}")
+        self.N = network_tests
+
+    @staticmethod
+    def step(n, pps, sent, lost, problems=()):
+        """One step's results as measure() reports them, with what judge() reads."""
+        return {"step": n, "pps": pps, "error": None, "came_up": True, "integrity": 0, "sent": sent, "lost": lost,
+                "loss_pct": 100.0 * lost / sent, "lost_ranges": [{"sent_at_s": [2.5, 2.5]}] if lost else [],
+                "lost_external_to_enclave": lost, "lost_enclave_to_external": 0, "lost_unknown": 0,
+                "problems": list(problems), "interrupted": False, "end_confirmed": True,
+                "link_enclave": {"lost_blocks": 0}, "sustained": not problems and 100.0 * lost / sent <= 0.1}
+
+    def test_scale_fails_on_loss_at_a_rate_both_hosts_held(self):
+        """The scale test steps past what the hosts can carry, and loss at a step where one host could
+        not keep up is put down to that host (the step is not sustained, nothing fails).  Loss at a
+        step both hosts held is the link's or the network's: more than --max-loss fails the test, as
+        in the echo test, and less is a warning."""
+        P = types.SimpleNamespace(test="scale", steps=[1000, 2000, 4000], max_loss=0.1, O="external", R="enclave",
+                                  path_out="forward", path_ret="backward")
+        held, overloaded = self.step(1, 1000, 50_000, 0), self.step(3, 4000, 200_000, 9_000, ["the external sent 80 %"])
+        status, reasons = self.N.judge(P, [held, self.step(2, 2000, 100_000, 0), overloaded], 0)
+        self.assertEqual(status, "PASS", reasons)
+        status, reasons = self.N.judge(P, [held, self.step(2, 2000, 100_000, 500), overloaded], 0)
+        self.assertEqual(status, "FAIL", reasons)
+        self.assertIn("more than --max-loss (0.1 %)", reasons[0])
+        status, reasons = self.N.judge(P, [held, self.step(2, 2000, 100_000, 50), overloaded], 0)
+        self.assertEqual(status, "WARN", reasons)
+        self.assertIn("at a rate both hosts held", reasons[0])
+
+    def test_equal_packet_sizes_are_refused(self):
+        """--external-size and --enclave-size may not give both channels one packet size (secure_link
+        refuses such a link; PROTOCOL-edge.md 4.2): the command line is refused before anything runs."""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as refused:
+            self.N.main(["echo", "--duration", "3", "--seed", "1", "--external-size", "512", "--enclave-size", "512"])
+        self.assertEqual(refused.exception.code, 2)
+        self.assertIn("must differ", err.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.N.main(["echo", "--duration", "3", "--seed", "1", "--enclave-size", "1024"])     # the external's preset
 
 
 class TestMakeLink(SeededTest):
@@ -2328,6 +2782,36 @@ class TestLinkBudget(SeededTest):
         self.assertEqual(B.check_rates(220, 500).verdict, "measured")      # the forward floor: run, not proved
         self.assertEqual(B.check_rates(220, 125).verdict, "measured")
 
+    def test_the_timing_check_takes_the_round_trip(self):
+        """PROTOCOL-edge.md 4.1 across a path: the round trip comes out of the time to spare, exactly
+        (spare = (KEEP_DK - 2) x the shorter era - both carousel cycles - rtt).  With none, the backward
+        floor beside 2,000 forward is 243 and the forward floor beside 500 backward 376 (at 375 the
+        spare is exactly 0, which fails: the inequality is strict), and 250 backward and 400 forward
+        have 0.027 and 0.033 s to spare.  A round trip of 0.1 s raises the two to 274 and 463;
+        "measured only" says from which rate of either channel it holds.  --rtt sets the round trip;
+        a negative or unreadable one is refused."""
+        B, F = self.B, fractions.Fraction
+        self.assertEqual(B.timing_spare(2000, 500), F(429, 1000))
+        self.assertEqual((B.timing_spare(2000, 250), B.timing_spare(400, 500)), (F(27, 1000), F(33, 1000)))
+        self.assertEqual(B.timing_spare(375, 500), 0)
+        self.assertEqual(B.timing_spare(2000, 500, 0.1), F(429, 1000) - F(1, 10))
+        for f, b, rtt, verdict in ((2000, 243, 0, "holds"), (2000, 242, 0, "measured"), (376, 500, 0, "holds"),
+                                   (375, 500, 0, "measured"), (2000, 274, 0.1, "holds"), (2000, 273, 0.1, "measured"),
+                                   (463, 500, 0.1, "holds"), (462, 500, 0.1, "measured"), (2000, 250, 0.03, "measured"),
+                                   (400, 500, 0.03, "holds")):
+            self.assertEqual(B.check_rates(f, b, rtt).verdict, verdict, f"{f} forward, {b} backward, round trip {rtt}")
+        self.assertEqual(B.check_rates(2000, 250, 0.1).holds_from[1], 274)
+        self.assertEqual(B.check_rates(400, 500, 0.1).holds_from[0], 463)
+        self.assertIsNone(B.check_rates(2000, 250).holds_from)
+        status, out = self.run_tool("--rtt", "0.1", "enclave:250:2000")
+        self.assertEqual(status, 0)
+        self.assertIn("a round trip of 0.1 s", out)
+        self.assertIn("measured only (4.1 short by 0.07 s; it holds with the forward at 7234 or the backward at 274)", out)
+        for bad in ("-0.1", "soon"):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as refused:
+                self.B.main(["--rtt", bad, "enclave:250:2000"])
+            self.assertEqual(refused.exception.code, 2)
+
     def test_a_link_counts_on_the_wire_unless_its_sender_is_trusted(self):
         """The enclave's end leaves by the backward channel and the external's by the forward one;
         a link counts for its wire rate, or its goodput with :trusted; the rate that enters
@@ -2377,6 +2861,137 @@ class TestLinkBudget(SeededTest):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as refused:
             self.B.main(["gateway:500"])
         self.assertEqual(refused.exception.code, 2)
+
+
+# ===========================================================================
+# tools/demo_bundle.py and tools/demo_publish.py: they delete only what they wrote
+# ===========================================================================
+class TestDemoTools(SeededTest):
+    """The two tools that replace folders delete and overwrite only what they wrote, and refuse the home
+    directory, the repository, any folder above either, and any folder holding something else.  They
+    run on a copy of the tools and demos inside a temporary directory, with HOME pointed at a temporary
+    home around it: never on a real folder."""
+
+    def setUp(self):
+        super().setUp()
+        src = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(L.__file__)), os.pardir))
+        tools = [os.path.join(src, "tools", n) for n in ("demo_bundle.py", "demo_publish.py", "demo_check.py")]
+        if not all(os.path.isfile(t) for t in tools) or not os.path.isfile(os.path.join(src, "demos", "index.html")):
+            self.skipTest("tools/demo_*.py or demos/ not found")
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.top = os.path.realpath(d.name)
+        self.home = os.path.join(self.top, "home")
+        self.repo = os.path.join(self.home, "src", "cds_link")
+        os.makedirs(os.path.join(self.repo, "tools"))
+        for t in tools:
+            shutil.copy(t, os.path.join(self.repo, "tools"))
+        for name in ("edge", "guard", "shared"):
+            shutil.copytree(os.path.join(src, "demos", name), os.path.join(self.repo, "demos", name))
+        for name in ("index.html", "pacifai-tabs.json"):
+            shutil.copy(os.path.join(src, "demos", name), os.path.join(self.repo, "demos", name))
+        self.env = dict(os.environ, HOME=self.home)
+
+    def run_tool(self, name, *args):
+        """(exit status, output) of tools/<name>.py run from the copy, with the temporary home."""
+        run = subprocess.run([sys.executable, "-I", "-B", os.path.join(self.repo, "tools", name + ".py"), *args],
+                             env=self.env, cwd=self.top, capture_output=True, text=True, timeout=300)
+        return run.returncode, run.stdout + run.stderr
+
+    def snapshot(self, top):
+        """Every file under `top` with its content, and every folder and link."""
+        tree = {}
+        for folder, dirs, files in os.walk(top):
+            for name in dirs + files:
+                path = os.path.join(folder, name)
+                if os.path.islink(path) or os.path.isdir(path):
+                    tree[path] = os.readlink(path) if os.path.islink(path) else "/"
+                else:
+                    with open(path, "rb") as f:
+                        tree[path] = f.read()
+        return tree
+
+    @staticmethod
+    def write(path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def test_refused_folders_are_left_as_they_are(self):
+        """Exit status 2, and nothing anywhere changes, for --out or --into the home directory or a
+        folder above it, the repository or a folder above it, a folder in the repository holding its
+        sources (demos/, demos/shared/, demos/edge/, tools/), someone's folder of other files, and
+        a link to the home directory."""
+        foreign = os.path.join(self.home, "site")
+        self.write(os.path.join(foreign, "notes.txt"), "mine")
+        self.write(os.path.join(foreign, "edge", "keep.txt"), "mine too")
+        os.symlink(self.home, os.path.join(self.top, "to-home"))
+        before = self.snapshot(self.top)
+        for path in (self.home, self.top, self.repo, os.path.dirname(self.repo), os.path.join(self.repo, "demos"),
+                     os.path.join(self.repo, "demos", "shared"), os.path.join(self.repo, "demos", "edge"),
+                     os.path.join(self.repo, "tools"), foreign, os.path.join(self.top, "to-home")):
+            for tool, option in (("demo_bundle", "--out"), ("demo_publish", "--into")):
+                status, out = self.run_tool(tool, option, path)
+                self.assertEqual(status, 2, f"{tool} {option} {path}: {out}")
+                self.assertIn("refusing", out)
+        self.assertEqual(self.snapshot(self.top), before)
+
+    def test_bundle_replaces_only_what_it_wrote(self):
+        """A run into a new folder (the default, demos/dist) lists what it writes in OUT/.demo_bundle,
+        and the next run replaces those entries and nothing else: a file put beside them stays; an
+        entry in the way that the list does not name is refused (exit 1) and kept.  A folder written
+        before the list existed is recognised by the site.js header in all it holds, and refused if
+        it holds anything else."""
+        dist = os.path.join(self.repo, "demos", "dist")
+        self.assertEqual(self.run_tool("demo_bundle")[0], 0)
+        listed = lambda: sorted(n for n in open(os.path.join(dist, ".demo_bundle")).read().splitlines()
+                                if n and not n.startswith("#"))
+        self.assertEqual(listed(), ["cds_link-edge-demo.html", "cds_link-guard-demo.html", "edge", "guard", "index.html"])
+        self.assertEqual(sorted(os.listdir(dist)), sorted(listed() + [".demo_bundle"]))
+        self.write(os.path.join(dist, "README.txt"), "not the tool's")
+        self.assertEqual(self.run_tool("demo_bundle")[0], 0)
+        self.assertEqual(open(os.path.join(dist, "README.txt")).read(), "not the tool's")
+        shutil.rmtree(os.path.join(dist, "guard"))
+        self.write(os.path.join(dist, ".demo_bundle"), "".join(n + "\n" for n in listed() if n != "guard"))
+        self.write(os.path.join(dist, "guard", "precious.txt"), "someone's")
+        status, out = self.run_tool("demo_bundle")
+        self.assertEqual(status, 1, out)
+        self.assertIn("guard: folder REFUSED", out)
+        self.assertEqual(os.listdir(os.path.join(dist, "guard")), ["precious.txt"])
+        legacy = os.path.join(self.home, "legacy")
+        self.assertEqual(self.run_tool("demo_bundle", "--out", legacy)[0], 0)
+        os.remove(os.path.join(legacy, ".demo_bundle"))
+        self.assertEqual(self.run_tool("demo_bundle", "--out", legacy)[0], 0)
+        os.remove(os.path.join(legacy, ".demo_bundle"))
+        self.write(os.path.join(legacy, "other.html"), "<p>someone's page</p>")
+        before = self.snapshot(legacy)
+        self.assertEqual(self.run_tool("demo_bundle", "--out", legacy)[0], 2)
+        self.assertEqual(self.snapshot(legacy), before)
+
+    def test_publish_replaces_only_its_own_folder(self):
+        """demo_publish.py fills a new or an empty folder, marks its index.html, and replaces the folder
+        on the next run; once something else is put in it, the folder is refused and left as it is.
+        A folder written before the mark existed is recognised by the site.js header inlined in its
+        landing page."""
+        into = os.path.join(self.home, "site-checkout", "public", "demos")
+        mark = "<!-- written by tools/demo_publish.py, which replaces this folder when it runs again -->"
+        self.assertEqual(self.run_tool("demo_publish", "--into", into)[0], 0)
+        self.assertEqual(sorted(os.listdir(into)), ["edge", "guard", "index.html"])
+        self.assertIn(mark, open(os.path.join(into, "index.html")).read())
+        self.assertEqual(self.run_tool("demo_publish", "--into", into)[0], 0)
+        self.write(os.path.join(into, "extra.txt"), "someone's")
+        before = self.snapshot(into)
+        status, out = self.run_tool("demo_publish", "--into", into)
+        self.assertEqual(status, 2, out)
+        self.assertIn("extra.txt", out)
+        self.assertEqual(self.snapshot(into), before)
+        os.remove(os.path.join(into, "extra.txt"))
+        page = os.path.join(into, "index.html")
+        self.write(page, open(page).read().replace(mark + "\n", ""))
+        self.assertEqual(self.run_tool("demo_publish", "--into", into)[0], 0)
+        empty = os.path.join(self.home, "empty")
+        os.makedirs(empty)
+        self.assertEqual(self.run_tool("demo_publish", "--into", empty)[0], 0)
 
 
 # ===========================================================================

@@ -87,7 +87,11 @@ enum {
 
     /*
      * TLP_QUEUE_BYTES   Each queue of inner TLPs inside a guard (towards the tunnel, held by
-     *                   the governor, towards the local side).
+     *                   the governor, towards the local side).  Where credit goes back as the
+     *                   local side takes TLPs, the queue towards it never holds more than the
+     *                   window.  At an accelerator guard under a guarded policy credit goes back
+     *                   as TLPs arrive (PROTOCOL-guard.md 5.3), and this is how far the
+     *                   accelerator may fall behind before inbound TLPs are lost.
      *   Range:   a power of two, at least RX_WINDOW_BYTES + TLP_BYTES_MAX.
      *   Present: 1 MiB.
      */
@@ -218,18 +222,47 @@ enum {
     READABLE_TLP_CHARGE_BYTES    = 3,
 
     /*
-     * Sealed records, provisional format SEAL-0 (PROTOCOL-guard.md 6.2).  Every record is
-     * one memory write of SEAL_RECORD_BYTES:
+     * Sealed records, provisional format SEAL-1 (PROTOCOL-guard.md 6.2).  Every record is
+     * one memory write of SEAL_RECORD_BYTES, at a 4 KiB-aligned place in the sealed window:
      *     run id (32) || sequence number (8) || encrypted [ offset (8) || length (4) || data || zeros ] || tag (16)
+     * encrypted under the key of the record's epoch (SEAL_EPOCH_SHIFT below).
      */
     SEAL_RECORD_BYTES  = TLP_PAYLOAD_BYTES_MAX,                                   /* 4096 */
     SEAL_CLEAR_BYTES   = 32 + 8,                                                  /* also the AEAD's associated data */
     SEAL_INNER_BYTES   = SEAL_RECORD_BYTES - SEAL_CLEAR_BYTES - CELL_TAG_BYTES,   /* 4040 */
     SEAL_INNER_HEADER  = 8 + 4,
-    SEAL_DATA_MAX      = SEAL_INNER_BYTES - SEAL_INNER_HEADER                     /* 4028 */
+    SEAL_DATA_MAX      = SEAL_INNER_BYTES - SEAL_INNER_HEADER,                    /* 4028 */
+    SEAL_RECORD_AES_BLOCKS = (SEAL_INNER_BYTES + 15) / 16 + 1,    /* 254: GCM's counter blocks, and one for the tag */
+
+    /*
+     * SEAL_EPOCH_SHIFT   A run's records are not all sealed under one key: a run never has to
+     *                    end, and one AES-GCM key must stay within 2^34.5 blocks (the figure of
+     *                    GRACE_ERAS_* above), which one key would pass after about 390 GB of
+     *                    records, some six seconds of sealed output at Gen5 x16.  Firmware writes
+     *                    the run's seal root (kdf10_seal_key, SEAL_KEY in SPEC/REGISTERS.md); the
+     *                    datapath derives the key of epoch e = sequence >> SEAL_EPOCH_SHIFT as
+     *                        key_e  = AES-256(root, B(e, 0)) || AES-256(root, B(e, 1))
+     *                        B(e, i) = "SEAL-1" (6) || 0 (1) || i (1) || e (8, big-endian)
+     *                    AES-256 in counter mode, because the datapath has AES (every cell goes
+     *                    through it) and no SHA-256.  The root keys nothing else, so no block it
+     *                    encrypts is a GCM counter block.  The nonce is the salt and the sequence
+     *                    number, as before: unique within the run, so within each epoch's key.
+     *   Range:   2^SEAL_EPOCH_SHIFT x SEAL_RECORD_AES_BLOCKS at most 2^34.5.
+     *   Present: 24: 16.8 million records an epoch (69 GB, about a second at Gen5 x16), 2^32.0
+     *            blocks under each key.
+     */
+    SEAL_EPOCH_SHIFT = 24
 };
 
+/* 2^34.5, rounded down: the most blocks one AES-GCM key may encrypt (RFC 8446 5.5). */
+#define AES_GCM_KEY_BLOCKS_MAX UINT64_C(24296003999)
+
 _Static_assert(SEAL_DATA_MAX == 4028 && SEAL_DATA_MAX % 4 == 0, "a sealed record carries whole words");
+_Static_assert((UINT64_C(1) << SEAL_EPOCH_SHIFT) * SEAL_RECORD_AES_BLOCKS <= AES_GCM_KEY_BLOCKS_MAX,
+               "one epoch's records stay within one AES-GCM key's limit");
+
+/* The label that begins each block an epoch key is derived from: B(e, i) above. */
+#define SEAL_EPOCH_LABEL "SEAL-1"
 
 /* ------------------------------------------------------------------------ */
 /* 6. Alarms (PROTOCOL-guard.md section 7; SPEC/REGISTERS.md, ALARMS).      */

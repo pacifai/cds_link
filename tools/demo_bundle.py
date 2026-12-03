@@ -25,7 +25,14 @@ demos/pacifai-tabs.json) to every site.js: the header lists them first, and the 
 
 The page may reference files in its own directory and in demos/shared only; anything else is an error.
 The single file is refused (not written) if inlined text contains "</script", "<!--" or "</style".
-Standard library only.  Exit status 1 if anything was refused or missing.
+
+A run replaces what it wrote in OUT before, and nothing else.  OUT must be a new or empty folder, or one
+this tool wrote: it keeps a list of what it wrote there in OUT/.demo_bundle, written before each entry,
+and refuses to replace an entry it did not write.  The home directory, the repository and any folder
+above either are refused outright.  (A folder written before the list existed is recognised by the
+site.js header below, which every page and folder it writes carries.)
+Standard library only.  Exit status 1 if anything was refused or missing, 2 for a command line or an
+OUT it will not use.
 """
 
 import json
@@ -77,9 +84,12 @@ def js_string(value):
 EXTRA_TABS = []
 
 
+SIGNATURE = "/* site.js -- written by tools/demo_bundle.py */"     # the first line of every site.js written here
+
+
 def site_js(brand, links):
     before = (", before: %s" % js_string(EXTRA_TABS)) if EXTRA_TABS else ""
-    return ("/* site.js -- written by tools/demo_bundle.py */\n"
+    return (SIGNATURE + "\n"
             "CDSDemo.site = { brand: %s, links: { home: %s, edge: %s, guard: %s }%s };\n"
             % (js_string(brand), js_string(links.get("home")), js_string(links.get("edge")), js_string(links.get("guard")),
                before))
@@ -106,6 +116,89 @@ def write(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
+
+
+# What this tool may replace.  It deletes folders and overwrites files in OUT, so it does that only to
+# what it wrote there; tools/demo_publish.py uses refuse_folder too.
+MARKER = ".demo_bundle"
+MARKER_HEADER = "# written by tools/demo_bundle.py: the entries of this folder it wrote, which its next run replaces\n"
+
+
+def at_or_above(folder, path):
+    """True if the real path `folder` is the real path `path` or a folder above it."""
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def refuse_folder(path, what):
+    """Why a tool must not replace anything in `path`, or None: the filesystem's root, the home
+    directory, the repository, or a folder above the home directory or the repository."""
+    real = os.path.realpath(path)
+    if real == os.path.dirname(real) or at_or_above(real, os.path.realpath(os.path.expanduser("~"))):
+        return "%s is the home directory or a folder above it" % what
+    if at_or_above(real, os.path.realpath(ROOT)):
+        return "%s is the repository or a folder above it" % what
+    return None
+
+
+def legacy_entries(folder):
+    """The entries of `folder` if every one is what this tool writes, a page or a folder carrying the
+    site.js header (as in a folder written before the marker existed); otherwise None."""
+    entries = set(os.listdir(folder))
+    for name in entries:
+        path = os.path.join(folder, name)
+        if os.path.islink(path):
+            return None
+        if os.path.isdir(path):
+            site = os.path.join(path, "shared", "site.js")
+            if not (os.path.isfile(site) and read(site).startswith(SIGNATURE)):
+                return None
+        elif not (re.match(r"^(index|cds_link-[a-z][a-z0-9-]*-demo)\.html$", name) and SIGNATURE in read(path)):
+            return None
+    return entries
+
+
+class Output:
+    """OUT, and the entries of it this tool wrote, listed in OUT/.demo_bundle.  An entry is listed, and
+    the list read back, before the entry is removed or written: a run cut short leaves nothing it wrote
+    unlisted, and only a listed entry is ever replaced."""
+
+    def __init__(self, path):
+        self.path, self.marker, self.mine = path, os.path.join(path, MARKER), set()
+
+    def listed(self):
+        return {line.strip() for line in read(self.marker).splitlines() if line.strip() and not line.startswith("#")}
+
+    def refusal(self):
+        """Why OUT must not be used, or None (and then self.mine is what may be replaced)."""
+        why = refuse_folder(self.path, "OUT")
+        if why or not os.path.exists(self.path):
+            return why
+        if not os.path.isdir(self.path) or os.path.islink(self.path):
+            return "OUT is not a folder"
+        if os.path.isfile(self.marker) and not os.path.islink(self.marker):
+            self.mine = self.listed()
+            return None
+        entries = legacy_entries(self.path)
+        if entries is None:
+            return "OUT holds files this tool did not write (it has no %s list): name a new or empty folder" % MARKER
+        self.mine = entries
+        return None
+
+    def claim(self, name):
+        """Make way for the entry `name` and return its path: refused if something this tool did not
+        write is in the way; otherwise listed, and then the old entry, its own, removed."""
+        path = os.path.join(self.path, name)
+        if os.path.lexists(path) and name not in self.mine:
+            raise Refused("%s is in the way, and this tool did not write it" % shown(path))
+        self.mine.add(name)
+        write(self.marker, MARKER_HEADER + "".join(n + "\n" for n in sorted(self.mine)))
+        if name not in self.listed():
+            raise Refused("%s does not list %s after writing it" % (shown(self.marker), name))
+        if os.path.islink(path) or os.path.isfile(path):
+            os.remove(path)
+        elif os.path.isdir(path):
+            shutil.rmtree(path)
+        return path
 
 
 def guard_inline(kind, name, text):
@@ -149,10 +242,8 @@ def check_folder(html_path, folder):
     return problems
 
 
-def bundle_folder(name, page_dir, out, site_text):
-    folder = os.path.join(out, name)
-    if os.path.isdir(folder):
-        shutil.rmtree(folder)
+def bundle_folder(name, page_dir, output, site_text):
+    folder = output.claim(name)
     html = read(os.path.join(page_dir, "index.html"))
     copies = {}
 
@@ -218,19 +309,20 @@ def inline_page(html, page_dir, site_text, data_dir=None, ids=()):
     return html
 
 
-def bundle_single(name, page_dir, out, site_text):
+def bundle_single(name, page_dir, output, site_text):
+    path = output.claim("cds_link-%s-demo.html" % name)    # the old page goes even if this one is refused
     data = os.path.join(page_dir, "data")
     ids = scenario_ids(os.path.join(data, "index.js"))
     html = inline_page(read(os.path.join(page_dir, "index.html")), page_dir, site_text, data, ids)
-    path = os.path.join(out, "cds_link-%s-demo.html" % name)
     write(path, html)
     return path, len(ids)
 
 
-def bundle_landing(out, brand, built):
+def bundle_landing(output, brand, built):
     source = os.path.join(DEMOS, "index.html")
     if not os.path.isfile(source):
         return None
+    path = output.claim("index.html")
     html = read(source)
 
     def unbuilt(match):
@@ -250,7 +342,6 @@ def bundle_landing(out, brand, built):
     html = re.sub(r'<a class="cds-demo-link" data-demo="[a-z0-9-]+" href="[^"]*">.*?</a>', hide, html, flags=re.S)
     html = inline_page(html, DEMOS, site_js(brand, {}))
     html = re.sub("\x00DEMOLINK([0-9]+)\x00", lambda m: kept[int(m.group(1))], html)
-    path = os.path.join(out, "index.html")
     write(path, html)
     return path
 
@@ -303,6 +394,11 @@ def main(argv):
             return 2
     if not demos:
         demos = [("edge", os.path.join(DEMOS, "edge")), ("guard", os.path.join(DEMOS, "guard"))]
+    output = Output(out)
+    why = output.refusal()
+    if why:
+        print("demo_bundle: refusing --out %s: %s" % (shown(out), why))
+        return 2
 
     def ready(page_dir):
         return os.path.isfile(os.path.join(page_dir, "index.html")) and os.path.isfile(os.path.join(page_dir, "data", "index.js"))
@@ -331,23 +427,20 @@ def main(argv):
             continue
         site_text = site_js(brand, folder_links)
         try:
-            folder = bundle_folder(name, page_dir, out, site_text)
+            folder = bundle_folder(name, page_dir, output, site_text)
             built.append(name)
             print("demo_bundle: %s: wrote %s/" % (name, shown(folder)))
         except Refused as why:
             failures += 1
             print("demo_bundle: %s: folder REFUSED: %s" % (name, why))
-        single = os.path.join(out, "cds_link-%s-demo.html" % name)
         try:
-            path, count = bundle_single(name, page_dir, out, site_js(brand, single_links))
+            path, count = bundle_single(name, page_dir, output, site_js(brand, single_links))
             print("demo_bundle: %s: wrote %s (%d traces, %.0f kB)" % (name, shown(path), count, os.path.getsize(path) / 1000.0))
         except Refused as why:
             failures += 1
-            if os.path.isfile(single):
-                os.remove(single)
             print("demo_bundle: %s: single file REFUSED: %s" % (name, why))
     try:
-        landing = bundle_landing(out, brand, built)
+        landing = bundle_landing(output, brand, built)
         if landing:
             print("demo_bundle: wrote %s" % shown(landing))
     except Refused as why:

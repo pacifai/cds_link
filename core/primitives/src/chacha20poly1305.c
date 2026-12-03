@@ -114,7 +114,10 @@ bool chacha20poly1305_open(const uint8_t key[AEAD_KEY_BYTES], const uint8_t nonc
                            const uint8_t tag[AEAD_TAG_BYTES], uint8_t *plaintext)
 {
     if ((uint64_t)length > AEAD_MESSAGE_BYTES_MAX) {
-        return false;                       /* longer than RFC 8439 allows (P_MAX) */
+        if (plaintext != ciphertext) {      /* longer than RFC 8439 allows (P_MAX): refused like a bad tag */
+            memset(plaintext, 0, length);
+        }
+        return false;
     }
     uint8_t expected[AEAD_TAG_BYTES];
     compute_tag(key, nonce, aad, aad_len, ciphertext, length, expected);

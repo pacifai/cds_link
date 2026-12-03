@@ -85,7 +85,10 @@ static void test_build_and_parse(void)
     CHECK_EQ(tlp_build_mrd(tlp, 0, 0, 0x1000, 1025), 0);
 }
 
-/** A refusal answers the request it refuses: same requester and tag, no data, status Unsupported Request. */
+/**
+ * A refusal answers the request it refuses: same requester, 10-bit tag, traffic class and attributes,
+ * no data, status Unsupported Request.
+ */
 static void test_refusal(void)
 {
     tlp_info_t request, info;
@@ -100,6 +103,27 @@ static void test_refusal(void)
     CHECK_EQ(info.tag, 0x78);
     CHECK_EQ(refusal[6] >> 5, 1);                         /* completion status: Unsupported Request */
     CHECK_EQ(load_u16_be(refusal + 4), 0x0100);           /* the completer */
+    CHECK_EQ(refusal[1], 0);
+    CHECK_EQ(refusal[2] & 0x30, 0);
+
+    /* Every combination of T9, T8, traffic class and the three attribute bits comes back as it went. */
+    for (unsigned v = 0; v < 256; v++) {
+        unsigned tag = (v & 3) << 8 | 0xAB, tc = (v >> 2) & 7, attr = (v >> 5) & 7;
+        n = tlp_build_mrd(tlp, 0x0456, 0xAB, 0x1000, 1);
+        tlp[1] = (uint8_t)((tag >> 9 & 1) << 7 | tc << 4 | (tag >> 8 & 1) << 3 | (attr >> 2) << 2);
+        tlp[2] = (uint8_t)(tlp[2] | (attr & 3) << 4);
+        CHECK(tlp_parse(tlp, n, &request));
+        CHECK_EQ(request.tag, tag);
+        CHECK_EQ(request.traffic_class, tc);
+        CHECK_EQ(request.attributes, attr);
+        tlp_build_refusal(refusal, 0x0100, &request);
+        CHECK(tlp_parse(refusal, 12, &info));
+        CHECK_EQ(info.tag, tag);                          /* a requester using 10-bit tags can match it */
+        CHECK_EQ(info.traffic_class, tc);
+        CHECK_EQ(info.attributes, attr);
+        CHECK_EQ(refusal[1] & 0x03, 0);                   /* LN and TH clear */
+        CHECK_EQ(refusal[2] & 0xC3, 0);                   /* no digest, not poisoned, no data */
+    }
 }
 
 /** tlp_parse insists on the exact length, and sorts every kind the policy tells apart. */
@@ -119,7 +143,11 @@ static void test_parse_kinds_and_lengths(void)
         { 0x04, TLP_CFG, true },   { 0x44, TLP_CFG, true },  { 0x05, TLP_CFG, true },
         { 0x0A, TLP_CPL, false },  { 0x4A, TLP_CPL, false }, { 0x0B, TLP_CPL, false },
         { 0x30, TLP_MSG, false },  { 0x34, TLP_MSG, false }, { 0x73, TLP_MSG, false },
-        { 0x4C, TLP_OTHER, false },                                                          /* FetchAdd */
+        { 0x4C, TLP_ATOMIC, true }, { 0x6C, TLP_ATOMIC, true },                              /* FetchAdd, 32 and 64-bit address */
+        { 0x4D, TLP_ATOMIC, true }, { 0x4E, TLP_ATOMIC, true },                              /* Swap, CAS */
+        { 0x5B, TLP_ATOMIC, true }, { 0x7B, TLP_ATOMIC, true },                              /* DMWr */
+        { 0x0C, TLP_OTHER, false }, { 0x1B, TLP_OTHER, false },                              /* the same types without data */
+        { 0x5F, TLP_OTHER, false },
     };
     for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; i++) {
         memset(tlp, 0, sizeof tlp);
@@ -129,6 +157,16 @@ static void test_parse_kinds_and_lengths(void)
         CHECK_MSG(info.kind == kinds[i].kind, "byte 0x%02x sorted as %d", kinds[i].byte0, (int)info.kind);
         CHECK_EQ(info.non_posted, kinds[i].non_posted);
     }
+
+    /* An atomic carries an address, read from the header as a memory request's is. */
+    memset(tlp, 0, sizeof tlp);
+    tlp[0] = 0x6E;                                        /* CAS, 64-bit address */
+    tlp[3] = 4;                                           /* two 64-bit operands */
+    store_u64_be(tlp + 8, UINT64_C(0x0000004512345678));
+    CHECK(tlp_parse(tlp, tlp_total_bytes(tlp), &info));
+    CHECK_EQ(info.kind, TLP_ATOMIC);
+    CHECK_EQ(info.payload_bytes, 16);
+    CHECK(info.address == UINT64_C(0x0000004512345678));
 }
 
 static const test_case_t tests[] = {

@@ -17,7 +17,7 @@ cds_link/
 │   │   ├── include/, src/   one header and one source per module
 │   │   ├── tests/           one test program per module, the benchmark, the vector generators
 │   │   │   └── vectors/     expected values from the Python references and NIST ACVP
-│   │   └── third_party/     vendored libraries (Monocypher, RFC 6234, pq-crystals Kyber, XKCP)
+│   │   └── third_party/     vendored libraries (Monocypher, RFC 6234, pq-crystals Kyber, XKCP): most primitives, by default
 │   └── include/, src/       exchange (the era exchange), session (identities), schedule (the once-per-era steps)
 ├── edge/                    the edge link's C peer, `cdslink`: one end of the link
 │   ├── main.c               the command line, the input thread, the engine loop
@@ -41,11 +41,11 @@ cds_link/
 
 - [SPEC/PROTOCOL-edge.md](../SPEC/PROTOCOL-edge.md): where the link runs and which of its channels is limited, how the limits of an enclave's links add up to its budget, a persisted packet counter that orders everything, one independent key exchange per direction, key frames in fixed rows of every block, eras that keep their length in seconds at any rate, and the C peer's separation of transmit, receive and key work.
 - [SPEC/PROTOCOL-guard.md](../SPEC/PROTOCOL-guard.md): sealed cells of one size at one per cell time, runs keyed from two fresh nonces, the same per-direction exchange, the hand-over of keys by an epoch bit, the datapath's own key limit, and the accelerator guard's policy.
-- [core/primitives](../core/primitives): the low-level algorithms (hashing, the two AEADs, X25519, ML-KEM-768 and -1024, Reed-Solomon, the key derivations), each read against its specification and tested against the Python references, independent vectors and the vendored libraries.
+- [core/primitives](../core/primitives): the low-level algorithms (hashing, the two AEADs, X25519, ML-KEM-768 and -1024, Reed-Solomon, the key derivations), each read against its specification and tested against the Python references, independent vectors and the vendored libraries.  By default the hashes, ChaCha20-Poly1305, X25519 and ML-KEM-768 come from those libraries and the rest from the in-house code; `BACKEND=src` builds everything from the in-house code.
 - [core](../core): what the two links' key management has in common.
 - [edge](../edge): one end of the edge link as one program, `cdslink`: the fixed-rate, encrypted, erasure-coded transmit thread, the receive thread, and the engine that runs the per-direction key exchange, with lock-free mailboxes between them.
 - [guard](../guard): the guard's datapath model and control plane, and `softguard`, which runs them as a program.
-- [ref](../ref_python): the Python references.  They are what the C tests check against: [`gen_vectors.py`](../core/primitives/tests/gen_vectors.py) and [`gen_vectors_v10.py`](../core/primitives/tests/gen_vectors_v10.py) read them, and [`edge/tests/interop.sh`](../edge/tests/interop.sh) runs the C peer against `pipe_tool.py`.
+- [ref_python](../ref_python): the Python references.  They are what the C tests check against: [`gen_vectors.py`](../core/primitives/tests/gen_vectors.py) and [`gen_vectors_v10.py`](../core/primitives/tests/gen_vectors_v10.py) read them, and [`edge/tests/interop.sh`](../edge/tests/interop.sh) runs the C peer against `pipe_tool.py`.
 - [formal](../formal): machine-checked proofs of what PROTOCOL-edge.md and PROTOCOL-guard.md claim, with the models' assumptions and their findings.
 
 Each directory's README lists its own files.
@@ -57,14 +57,14 @@ Every target is available from the repository's top directory; `make help` lists
 | Target | What it does |
 |---|---|
 | `make` | builds `core/primitives/libcdscrypto.a`, `edge/cdslink`, `guard/softguard/softguard` and `tools/guard_keygen` |
-| `make test` | every suite: the 13 [primitives](../core/primitives) test programs, the 11 [edge](../edge/tests) unit-test programs, the 6 [guard](../guard) test programs, then the edge link's end-to-end tests (two real peers over loopback: an adversarial relay, the move of the data rows onto era keys, restarts of either end, replay of an earlier run, the persisted counters) |
+| `make test` | every suite: the 14 [primitives](../core/primitives) test programs (and the 7 whose code differs between backends again against the in-house code), the 11 [edge](../edge/tests) unit-test programs, the 6 [guard](../guard) test programs, then the edge link's end-to-end tests (two real peers over loopback: an adversarial relay, the move of the data rows onto era keys, restarts of either end, replay of an earlier run, the persisted counters) |
 | `make unit` | the same without the end-to-end tests: no network, no real-time priority needed |
-| `make longtest` | the primitives tests over far more inputs (about a minute) |
-| `make crosscheck`, `make libtest` | the in-house primitives against the vendored third-party libraries, and the whole primitives suite run against those libraries |
-| `make asan` | the sanitizer builds of all three suites, and of the guard's threat suite |
+| `make longtest` | the primitives tests over far more inputs (about three minutes) |
+| `make crosscheck`, `make srctest` | the in-house primitives against the vendored third-party libraries; the whole primitives suite run against the in-house code (`BACKEND=src`), where the default build takes most primitives from those libraries |
+| `make asan` | AddressSanitizer and UndefinedBehaviorSanitizer builds of all three suites (the primitives with the vendored code too), and of the guard's threat suite |
 | `make bench` | microseconds per primitive operation |
-| `make vectors` | regenerates the Python-derived test vectors of both links from [`ref`](../ref_python) (`ACVP=DIR` adds NIST's ML-KEM-1024 vectors) |
-| `make proofs` | builds the Lean 4 proofs of both links in [formal](../formal) and prints the axioms behind each of the 128 main theorems (needs Lean 4.36.0 through elan; about 10 seconds) |
+| `make vectors` | regenerates the Python-derived test vectors of both links from [`ref_python`](../ref_python) (`ACVP=DIR` adds NIST's ML-KEM-1024 vectors) |
+| `make proofs` | builds the Lean 4 proofs of both links in [formal](../formal) and prints the axioms behind each of the 150 main theorems, 105 of the edge link and 45 of the guard (needs Lean 4.36.0 through elan; about 10 seconds) |
 
 The edge link:
 
@@ -85,7 +85,7 @@ The guard:
 | Target | What it does |
 |---|---|
 | `make guard` | its six test programs: the wire format, TLPs, the datapath model, the governor, keys, and two whole guards joined in one process (about 15 seconds, no privileges, no network) |
-| `make guard-threats` | its threat suite: 30 scenarios on a guard pair, each with a stated outcome (about a minute; `THREATS_ARGS="Dropping Replaying"` picks scenarios by name) |
+| `make guard-threats` | its threat suite: 31 scenarios on a guard pair, each with a stated outcome (about a minute; `THREATS_ARGS="Dropping Replaying"` picks scenarios by name) |
 | `make guard-demo` | two `softguard` processes over a local TCP port: TLPs cross both ways byte for byte, and the Python reference opens the records the C guard sealed (a few seconds; the last step needs `cryptography` and `kyber-py`) |
 | `make rcalc` | the guard's budgets: throughput ratio against a plain link, cell time, how much one key seals per era, what the cap means |
 | `make guard-bench` | how fast the guard is: the cipher per cell (against OpenSSL's hardware AES when its headers are found, by `pkg-config` or in MacPorts' or Homebrew's) and the engines that implies, one era's key exchange, the whole model, memory; then the datapath's work per cell, R measured on the model, latency in cell times by load (about two minutes; `BENCH_ARGS=--quick` for seconds; see [guard/README.md](../guard/README.md)) |

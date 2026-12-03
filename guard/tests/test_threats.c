@@ -763,81 +763,118 @@ static verdict_t recording_now_decrypting_later(void)
     return PASS;
 }
 
+/*
+ * A copy of the accelerator guard's whole state, and every cell key it holds or can derive: for the host's
+ * cells, its two receive slots and the keys in the host's later CTs that answer key pairs it kept; for the
+ * accelerator's, its two transmit slots.  The copy has no part of the guard's source of randomness.
+ */
+enum { COPY_KEYS_MAX = 16, COPY_ERAS = 8 };
+static struct {
+    guard_t  copy;
+    uint8_t  keys[2][COPY_KEYS_MAX][32], salts[2][COPY_KEYS_MAX][4];
+    unsigned count[2], derived, opened[2][COPY_ERAS];
+    uint64_t at, last[2], switches_at[2], switches[2];
+} breakin;
+
+static void breakin_slot(int d, const key_slot_t *slot)
+{
+    if (slot->valid && breakin.count[d] < COPY_KEYS_MAX) {
+        for (unsigned w = 0; w < 8; w++) {
+            store_u32_be(breakin.keys[d][breakin.count[d]] + 4 * w, slot->key.round_keys[w]);
+        }
+        memcpy(breakin.salts[d][breakin.count[d]++], slot->salt, 4);
+    }
+}
+
+/* Every cell sent after the copy is tried with every key the copy has by then. */
+static unsigned hook_breakin(pair_t *p, int from, const uint8_t cell[CELL_WIRE_BYTES], uint8_t out[WIRE_OUT_MAX][CELL_WIRE_BYTES])
+{
+    const lane_t *lane = &p->g[from]->dp.tx;
+    cell_plain_t  plain;
+    ctrl_msg_t    msg;
+    unsigned      flags = 0;
+    memcpy(out[0], cell, CELL_WIRE_BYTES);
+    if (!lane->cur.valid || lane->position == 0 || !cell_flags(cell, &flags) || (flags & CELL_FLAG_HELLO)) {
+        return 1;
+    }
+    if (from == HOST && peek(HOST, cell, &plain) && plain.type == CELL_CTRL && ctrl_from_cell(&plain, &msg)
+        && msg.type == CTRL_CT) {
+        /* The CT names the key pair it answers (payload: its era, then j, then the CT). */
+        for (unsigned i = 0; i < KEEP_DK + 1; i++) {
+            uint8_t ss[32];
+            if (breakin.copy.fw.schedule.dks[i].used && breakin.copy.fw.schedule.dks[i].j == load_u64_be(msg.payload + 8)
+                && breakin.count[0] < COPY_KEYS_MAX
+                && exchange_decaps(MODE_PQ1024, &breakin.copy.fw.schedule.dks[i].dk, msg.payload + 16,
+                                   &breakin.copy.fw.id.ex, ss)) {
+                kdf10_cell_key(breakin.copy.fw.root_rx, ss, breakin.keys[0][breakin.count[0]],
+                               breakin.salts[0][breakin.count[0]]);
+                breakin.count[0]++;
+                breakin.derived++;
+            }
+        }
+    }
+    int      d   = from == HOST ? 0 : 1;
+    uint64_t era = (p->ticks - breakin.at) / ERA;
+    for (unsigned k = 0; k < breakin.count[d]; k++) {
+        if (opens(cell, breakin.keys[d][k], breakin.salts[d][k], lane->position - 1)) {
+            breakin.last[d]     = p->ticks;
+            breakin.switches[d] = p->g[from]->dp.n.tx_key_switches - breakin.switches_at[d];
+            breakin.opened[d][era < COPY_ERAS ? era : COPY_ERAS - 1]++;
+            break;
+        }
+    }
+    return 1;
+}
+
 static verdict_t breaking_into_a_guard(void)
 {
-    static guard_t copy;
-    static uint8_t later[CELL_WIRE_BYTES], ct_object[CT_OBJ_MAX_BYTES];
-    cell_plain_t   plain;
-    ctrl_msg_t     msg;
-    flow_t         h2a, a2h;
-    uint8_t        key[32], salt[4], ss[32];
-    unsigned       tried = 0, opened = 0, decapsulated = 0;
-    uint64_t       keys_at_ct = 0, later_position = 0;
-    bool           have_ct = false, have_cell = false;
+    flow_t  h2a, a2h;
+    uint8_t key[32], salt[4];
+    char    eras[2][64];
     start(22);
     flow_init(&h2a, 1);
     flow_init(&a2h, 2);
-    run_with_traffic(&h2a, &a2h, 2 * ERA);
-    memcpy(&copy, P.g[ACC], sizeof copy);                   /* the accelerator guard's whole state, copied */
+    run_with_traffic(&h2a, &a2h, 2 * ERA + ERA / 3);
+    memset(&breakin, 0, sizeof breakin);
+    memcpy(&breakin.copy, P.g[ACC], sizeof breakin.copy);  /* the accelerator guard's whole state, copied */
+    breakin_slot(0, &breakin.copy.dp.rx.cur);
+    breakin_slot(0, &breakin.copy.dp.rx.next);
+    breakin_slot(1, &breakin.copy.dp.tx.cur);
+    breakin_slot(1, &breakin.copy.dp.tx.next);
+    breakin.at             = P.ticks;
+    breakin.switches_at[0] = P.g[HOST]->dp.n.tx_key_switches;
+    breakin.switches_at[1] = P.g[ACC]->dp.n.tx_key_switches;
 
-    /* Three eras on, a data cell of the host's, and the CT that carried its key. */
-    for (unsigned t = 0; t < 6 * ERA; t++) {
-        static uint8_t cell[CELL_WIRE_BYTES];
-        flow_send(&h2a, HOST, 2);
-        if (dp_tx_cell(&P.g[HOST]->dp, cell)) {
-            if (t >= 3 * ERA && !have_cell && peek(HOST, cell, &plain)) {
-                if (!have_ct && plain.type == CELL_CTRL && ctrl_from_cell(&plain, &msg) && msg.type == CTRL_CT) {
-                    memcpy(ct_object, msg.payload + 8, msg.length - 8);
-                    have_ct      = true;
-                    keys_at_ct   = P.g[HOST]->fw.events[FW_KEY_TX];
-                } else if (have_ct && plain.type == CELL_DATA && P.g[HOST]->fw.events[FW_KEY_TX] == keys_at_ct + 1) {
-                    memcpy(later, cell, sizeof later);      /* a data cell under the key that CT carried */
-                    later_position = P.g[HOST]->dp.tx.position - 1;
-                    live_key(HOST, key, salt);
-                    have_cell = true;
-                }
-            }
-            dp_rx_cell(&P.g[ACC]->dp, cell);
-        }
-        if (dp_tx_cell(&P.g[ACC]->dp, cell)) {
-            dp_rx_cell(&P.g[HOST]->dp, cell);
-        }
-        fw_step(&P.g[HOST]->fw);
-        fw_step(&P.g[ACC]->fw);
-        flow_receive(&h2a, ACC);
-    }
-    EXPECT(have_cell && have_ct);
-    EXPECT(opens(later, key, salt, later_position));               /* the live key opens it */
+    /* Every cell of both directions for eight eras, era by era, until the copy stops opening them. */
+    P.hook[HOST] = P.hook[ACC] = hook_breakin;
+    run_with_traffic(&h2a, &a2h, COPY_ERAS * ERA);
+    P.hook[HOST] = P.hook[ACC] = NULL;
+    live_key(HOST, key, salt);
 
-    /* Everything in the copy: the keys in its slots, and what its decapsulation keys make of later CTs. */
-    const key_slot_t *slots[4] = { &copy.dp.rx.cur, &copy.dp.rx.next, &copy.dp.tx.cur, &copy.dp.tx.next };
-    for (unsigned i = 0; i < 4; i++) {
-        if (slots[i]->valid) {
-            uint8_t k[32];
-            for (unsigned w = 0; w < 8; w++) {
-                store_u32_be(k + 4 * w, slots[i]->key.round_keys[w]);
-            }
-            tried++;
-            opened += opens(later, k, slots[i]->salt, later_position);
+    double after[2];
+    for (int d = 0; d < 2; d++) {
+        after[d] = (double)(breakin.last[d] - breakin.at) / ERA;
+        int at = 0;
+        for (unsigned e = 0; e < COPY_ERAS; e++) {
+            at += snprintf(eras[d] + at, sizeof eras[d] - (size_t)at, e == 0 ? "%u" : ", %u", breakin.opened[d][e]);
         }
     }
-    for (unsigned i = 0; i < KEEP_DK + 1; i++) {
-        if (copy.fw.schedule.dks[i].used) {
-            uint8_t k[32], s[4];
-            tried++;
-            if (exchange_decaps(MODE_PQ1024, &copy.fw.schedule.dks[i].dk, ct_object + 8, &copy.fw.id.ex, ss)) {
-                decapsulated++;
-                kdf10_cell_key(copy.fw.root_rx, ss, k, s);
-                opened += opens(later, k, s, later_position);
-            }
-        }
-    }
-    EXPECT(tried >= 5 && opened == 0);
-    EXPECT(!memory_holds(&copy, sizeof copy, key));
-    snprintf(detail, sizeof detail, "the accelerator guard's whole state copied at era 2 (long-term secrets, roots, "
-             "%u key slots and decapsulation keys); three eras later none of them opens a data cell: the cell's key "
-             "came from a key pair made after the copy (%u of the copy's decapsulation keys accept the later CT and "
-             "yield a different key)", tried, decapsulated);
+    EXPECT(breakin.opened[0][0] > 0 && breakin.opened[1][0] > 0);                /* the copy did hold live keys */
+    EXPECT(breakin.last[0] - breakin.at < 3 * ERA && breakin.switches[0] <= 2);   /* fewer than three eras */
+    EXPECT(breakin.last[1] - breakin.at < 2 * ERA && breakin.switches[1] <= 1);   /* fewer than two */
+    EXPECT(breakin.derived >= 1);
+    EXPECT(!memory_holds(&breakin.copy, sizeof breakin.copy, key));
+    EXPECT(h2a.delivered > 100 && a2h.delivered > 100 && h2a.wrong + a2h.wrong == 0);
+    snprintf(detail, sizeof detail, "the accelerator guard's whole state copied a third of the way into an era "
+             "(long-term secrets, roots, key slots, the key pairs it keeps; not its source of randomness), and every "
+             "cell of the next %d eras tried with every key the copy holds or derives.  The host's cells, era by era: "
+             "%s opened, the last %.2f eras after the copy (%llu key changes).  The host encapsulates each next key "
+             "to the newest key pair it has from the guard, so the copy derives keys from later CTs (%u) until the "
+             "host answers a key pair made after the copy: under three eras.  The accelerator's cells: %s, the last "
+             "%.2f eras after (%llu key change): its next key was made already, the one after from randomness the "
+             "copy does not have: under two eras.  The host's last key is in none of the copy's memory",
+             COPY_ERAS, eras[0], after[0], (unsigned long long)breakin.switches[0], breakin.derived, eras[1], after[1],
+             (unsigned long long)breakin.switches[1]);
     return PASS;
 }
 
@@ -1451,6 +1488,113 @@ static verdict_t tampering_with_sealed_records(void)
     return PASS;
 }
 
+/*
+ * An accelerator that signals by when it takes TLPs from its guard: it takes them only in the cell times
+ * whose secret bit is 1.  What the host sees, one entry per cell time:
+ *
+ *   refusals   it sends one read per cell time that the allow-list refuses, and counts the refusals that
+ *              arrive;
+ *   credit     it keeps its guard's queue full of permitted 4 KiB writes, and notes whether its guard
+ *              takes one more.
+ *
+ * Were refusals made, or credit returned, as the accelerator takes TLPs, the host would read the bits
+ * off either.  They are made and returned as TLPs arrive (PROTOCOL-guard.md 5.3, 6.4).
+ */
+enum { SIGNAL_BITS = 1000, SIGNAL_FILL = 300, SIGNAL_LAGS = 8 };
+
+static void taking_view(bool credit, const uint8_t *secret, uint8_t *view, uint64_t *lost)
+{
+    tlp_info_t info;
+    start_guarded(credit ? 45 : 44);                        /* the same run for every secret: same nonces, same clock */
+    if (credit) {
+        for (unsigned t = 0; t < SIGNAL_FILL; t++) {        /* the accelerator takes nothing yet */
+            while (dp_push_tlp(&P.g[HOST]->dp, tlp, test_mwr(tlp, BAR, 1024, t))) {
+            }
+            pair_tick(&P);
+        }
+    }
+    for (unsigned t = 0; t < SIGNAL_BITS + SIGNAL_LAGS; t++) {
+        bool bit = t < SIGNAL_BITS && secret[t] != 0;
+        if (!credit) {
+            EXPECT(dp_push_tlp(&P.g[HOST]->dp, tlp, tlp_build_mrd(tlp, 0x0100, (uint8_t)t, 0x1000, 1)));
+        }
+        if (bit && credit) {
+            (void)dp_pop_tlp(&P.g[ACC]->dp, got);          /* one write */
+        }
+        while (bit && !credit && dp_pop_tlp(&P.g[ACC]->dp, got) != 0) {
+        }
+        pair_tick(&P);
+        if (credit) {
+            view[t] = dp_push_tlp(&P.g[HOST]->dp, tlp, test_mwr(tlp, BAR, 1024, t));
+        } else {
+            size_t n;
+            view[t] = 0;
+            while ((n = dp_pop_tlp(&P.g[HOST]->dp, got)) != 0) {
+                view[t] += n == 12 && tlp_parse(got, n, &info) && info.kind == TLP_CPL && (got[6] >> 5) == 1;
+            }
+        }
+    }
+    EXPECT(P.g[ACC]->dp.n.readable_tlps == 0 && P.g[ACC]->dp.n.tlps_in == 0);         /* the accelerator sent nothing */
+    EXPECT(ends(HOST) + ends(ACC) == 0);
+    *lost = P.g[ACC]->dp.n.inbound_dropped;
+}
+
+/* The most bits of the secret the host's view matches, at the best of SIGNAL_LAGS lags. */
+static unsigned recovered(const uint8_t *secret, const uint8_t *view)
+{
+    unsigned best = 0;
+    for (unsigned lag = 0; lag < SIGNAL_LAGS; lag++) {
+        unsigned agree = 0;
+        for (unsigned t = 0; t < SIGNAL_BITS; t++) {
+            agree += (secret[t] != 0) == (view[t + lag] != 0);
+        }
+        best = agree > best ? agree : best;
+    }
+    return best;
+}
+
+static verdict_t signalling_by_when_tlps_are_taken(void)
+{
+    static uint8_t secret[SIGNAL_BITS], inverse[SIGNAL_BITS], view[2][SIGNAL_BITS + SIGNAL_LAGS];
+    unsigned       bits[2], inverse_bits[2], differ[2], seen[2] = { 0, 0 };
+    uint64_t       lost[2];
+    test_rng_t     rng;
+    test_rng_seed(&rng, "secret", 46);
+    test_rng_bytes(&rng, secret, sizeof secret);
+    for (unsigned t = 0; t < SIGNAL_BITS; t++) {
+        secret[t] &= 1;
+        inverse[t] = secret[t] ^ 1;
+    }
+    for (int c = 0; c < 2; c++) {                           /* refusals, then credit */
+        taking_view(c == 1, secret, view[0], &lost[c]);
+        taking_view(c == 1, inverse, view[1], &lost[c]);
+        bits[c]         = recovered(secret, view[0]);
+        inverse_bits[c] = recovered(inverse, view[1]);
+        differ[c]       = 0;
+        for (unsigned t = 0; t < SIGNAL_BITS + SIGNAL_LAGS; t++) {
+            differ[c] += view[0][t] != view[1][t];
+            seen[c]   += view[0][t];
+        }
+    }
+    EXPECT(differ[0] == 0 && differ[1] == 0);               /* the host sees the same whatever the bits */
+    for (int c = 0; c < 2; c++) {                           /* chance, for the secret and for its inverse alike */
+        EXPECT(bits[c] < SIGNAL_BITS * 6 / 10 && inverse_bits[c] < SIGNAL_BITS * 6 / 10);
+    }
+    EXPECT(seen[0] >= SIGNAL_BITS && seen[1] >= SIGNAL_BITS * 9 / 10);              /* answered; writes keep moving */
+    EXPECT(lost[1] > 0);
+    snprintf(detail, sizeof detail, "an accelerator takes TLPs from its guard only in the cell times whose secret bit "
+             "is 1, %d bits, sending nothing; then again with every bit inverted.  Refusals: the host sends one "
+             "refused read per cell time and gets %u refusals, at the same cell times both times (%u differences); "
+             "read at the best of %d lags they match %u bits of the secret and %u of its inverse: chance.  Credit: the "
+             "host keeps its guard's queue full of permitted 4 KiB writes; its guard takes %u, at the same cell times "
+             "both times (%u differences): %u and %u bits.  Refusals are made, and credit returned, as TLPs arrive, "
+             "never as the accelerator takes them.  The price: %llu writes the accelerator had no room for were lost "
+             "at its guard",
+             SIGNAL_BITS, seen[0], differ[0], SIGNAL_LAGS, bits[0], inverse_bits[0], seen[1], differ[1], bits[1],
+             inverse_bits[1], (unsigned long long)lost[1]);
+    return PASS;
+}
+
 /* ------------------------------------------------------------------------ */
 /* Everything at once                                                       */
 /* ------------------------------------------------------------------------ */
@@ -1563,6 +1707,7 @@ static const struct {
     { "Host reads protected memory",                host_reads_protected_memory, true },
     { "Accelerator floods readable output",         accelerator_floods_readable_output, true },
     { "Signalling through sealed traffic",          signalling_through_sealed_traffic, true },
+    { "Signalling by when TLPs are taken",          signalling_by_when_tlps_are_taken, true },
     { "Tampering with sealed records",              tampering_with_sealed_records, true },
 };
 

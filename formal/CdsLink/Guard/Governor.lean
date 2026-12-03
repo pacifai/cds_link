@@ -11,17 +11,19 @@ released from its head.  A sealed record passes, up to `maxS` of them per interv
 is backed up, when a limit is reached, or when the next readable TLP does not fit, and the model
 allows every such choice.  In the C, `refill` is `readable_bytes_per_era /
 release_intervals_per_era − RELEASE_PATTERN_CHARGE_BYTES` (`csr.c` `csr_policy_load`), and
-`interval_cells` is `era_cells / release_intervals_per_era` rounded down.  When that division is
-not exact, an era holds more than `release_intervals_per_era` intervals, so the bucket gains more
-than `readable_bytes_per_era` in an era.  The bounds here count intervals, not eras.
+`interval_cells` is `era_cells / release_intervals_per_era` rounded up, so an era holds at most
+`release_intervals_per_era` intervals (`Params.intervals_per_era_le`).  Until the review of
+2026-12-03 it was rounded down, and when the division was not exact an era could hold up to about
+twice as many intervals, so the bucket gained more than `readable_bytes_per_era` in an era.  The
+bounds here count intervals, not eras.
 
-* `released_in_order`: the items released so far, followed by the items still waiting, are
-  exactly the items submitted, in order.
+* `released_in_order`: within a run, the items released so far, followed by the items still
+  waiting, are exactly the items submitted, in order.
 * `charged_le`: the total charged since power-on, plus the current bucket, is at most the bucket
-  at power-on plus `refill` for each interval.  If the bucket started at or below `burst`, it
-  never exceeds `burst`.
-* `window_bound`: between any two moments, at most `burst + k · refill` bytes are charged, where
-  `k` is the number of intervals between them.
+  at power-on plus `refill` for each interval, restarts included.  If the bucket started at or
+  below `burst`, it never exceeds `burst`.
+* `window_bound`: between any two moments, restarts included, at most `burst + k · refill` bytes
+  are charged, where `k` is the number of intervals between them.
 * `view_round_trip`, `view_length`: what the host can see of one interval's release is the order
   of the sealed records and readable TLPs, and the bytes of the readable TLPs.  All of it can be
   recovered exactly from a string of `5 + Σ (|t| + 3)` bytes.  The string holds two bytes for the
@@ -37,21 +39,30 @@ the threat suite `test_threats.c`).  Their contents are ciphertext.  On this bas
 assumes that sealed records are indistinguishable: they are all the same item, `Item.sealed`.
 A readable TLP is self-delimiting: its length follows from its first four bytes (`tlp_total_bytes`).
 
-Restarts.  `gov_restart` empties the queue but keeps the bucket and the release clock.  `fw.c`
-loads the same policy in every run, and loading it again changes neither the bucket nor the
-clock.  The model has no restart step.  A restart only drops queued items, so it charges
-nothing, shows the host nothing, and leaves the bucket and the interval count unchanged.  The
-invariant behind `charged_le`, `window_bound` and `views_le` mentions nothing else (`Rel2.paid`,
-`Rel2.bucket`, `Rel2.views`).  `released_in_order` applies only to a stretch without a
-restart, since the items a restart drops are neither released nor still queued.
+Restarts.  `gov_restart`, which `dp_restart` calls when a run ends, empties the queue but keeps
+the bucket and the release clock, and so does the step `Step.restart`.  `fw.c` loads the same
+policy in every run, and loading it again changes neither the bucket nor the clock.  A restart
+charges nothing and releases nothing; `dp_restart` also empties `to_tunnel`, so what leaves for
+the tunnel is at most what was released.  So `charged_le`, `window_bound` and `views_le` hold
+with restarts at any point: their invariant (`Rel2`) is about the bucket, the clock and the
+view, which a restart leaves alone.  `released_in_order` is about one run: a restart drops the
+queued items, which are then neither released nor waiting, and starts the record of the run
+again.
 
-Not modelled: the inbound side (`gov_inbound`, `restore`), and the refusals that the guard sends,
-in place of the accelerator, for requests that the allow-list refuses.  Those refusals go to the
-tunnel without passing through the queue; `gov_inbound` notes that each one is fixed by the
-request and the policy.  Nor is a second, different policy loaded within a run modelled.
-`csr_policy_load` accepts one: it replaces `refill`, `burst` and the interval, and only ever
-lowers the bucket.  Here `Cfg` is fixed, so the bounds hold for a stretch of time under one
-policy.
+What the model leaves out about restarts: the sealed records are alike only if their addresses
+are.  Until 2026-12-03 a record's place in the window was fixed when it was sealed, and
+`gov_restart` kept the record position (`seal_position`), so the records of the next run started
+after the places of the held records the restart dropped, which showed the host how many were
+held (the review's restart leak, up to about 8 bits per forced restart).  A record now takes its
+place when it is released (`gov_tick`), so a dropped record takes none.  The model has no
+addresses, so these theorems do not show that; `test_places_after_restart` in
+`guard/tests/test_governor.c` checks it.
+
+The inbound side (`gov_inbound`: the allow-list, the refusals that the guard sends in place of
+the accelerator, and the credit returned to the far guard) is modelled in `Inbound.lean`.  Not
+modelled: `restore`, and a second, different policy loaded within a run.  `csr_policy_load`
+accepts one: it replaces `refill`, `burst` and the interval, and only ever lowers the bucket.
+Here `Cfg` is fixed, so the bounds hold for a stretch of time under one policy.
 -/
 
 namespace CdsLink.Guard.Governor
@@ -258,12 +269,12 @@ theorem view_length (v : View) : (encode v).length = 5 + charge (toItems v) := b
 structure Gov where
   tok       : Nat          -- the bucket (`tokens`)
   queue     : List Item    -- the held items, oldest first (`held`)
-  submitted : List Item    -- ghost: everything submitted, in order
-  released  : List Item    -- ghost: everything released, in order
-  charged   : Nat          -- ghost: total bytes charged to the bucket
-  intervals : Nat          -- ghost: the number of release intervals so far
-  viewed    : Nat          -- ghost: total bytes of view shown to the host, summing the length of
-                           -- `encode` of each interval's view
+  submitted : List Item    -- ghost: everything submitted in this run, in order
+  released  : List Item    -- ghost: everything released in this run, in order
+  charged   : Nat          -- ghost: total bytes charged to the bucket since power-on
+  intervals : Nat          -- ghost: the number of release intervals since power-on
+  viewed    : Nat          -- ghost: total bytes of view shown to the host since power-on, summing
+                           -- the length of `encode` of each interval's view
 
 /-- The policy: `burst_bytes`, the refill per interval, and the per-interval limits. -/
 structure Cfg where
@@ -283,6 +294,10 @@ inductive Step (c : Cfg) : Gov → Gov → Prop
       Step c g { g with tok := tok', queue := rest, released := g.released ++ out,
                         charged := g.charged + charge out, intervals := g.intervals + 1,
                         viewed := g.viewed + (encode (ofItems out)).length }
+  /-- A restart (`gov_restart`, which `dp_restart` calls when a run ends): the held items are
+  dropped, and the bucket and the release clock are kept.  A new run begins, so the ghost record
+  of what was submitted and released starts again. -/
+  | restart (g : Gov) : Step c g { g with queue := [], submitted := [], released := [] }
 
 inductive Reach (c : Cfg) (g0 : Gov) : Gov → Prop
   | init : Reach c g0 g0
@@ -294,10 +309,9 @@ def start (tok0 : Nat) : Gov :=
   { tok := tok0, queue := [], submitted := [], released := [], charged := 0, intervals := 0,
     viewed := 0 }
 
-/-- What holds between any state `g0` and every later state `g` reached from it. -/
+/-- What holds between any state `g0` and every later state `g` reached from it, restarts
+included: the accounting of the bucket, the clock and the view. -/
 structure Rel2 (c : Cfg) (g0 g : Gov) : Prop where
-  order  : g.released ++ g.queue = g0.released ++ g0.queue ++ (g.submitted.drop g0.submitted.length)
-  subm   : g0.submitted <+: g.submitted
   paid   : g.charged + g.tok ≤ g0.charged + g0.tok + (g.intervals - g0.intervals) * c.refill
   ints   : g0.intervals ≤ g.intervals
   chg    : g0.charged ≤ g.charged
@@ -307,25 +321,17 @@ structure Rel2 (c : Cfg) (g0 g : Gov) : Prop where
   views  : g.viewed + g0.charged + 5 * g0.intervals = g0.viewed + g.charged + 5 * g.intervals
 
 theorem rel2_refl (c : Cfg) (g : Gov) : Rel2 c g g :=
-  ⟨by simp, List.prefix_refl _, by simp, Nat.le_refl _, Nat.le_refl _, id, by omega⟩
+  ⟨by simp, Nat.le_refl _, Nat.le_refl _, id, by omega⟩
 
 theorem rel2_step {c : Cfg} {g0 g g' : Gov} (h : Rel2 c g0 g) (hs : Step c g g') : Rel2 c g0 g' := by
   cases hs with
-  | submit items =>
-    refine ⟨?_, ?_, h.paid, h.ints, h.chg, h.bucket, h.views⟩
-    · simp only
-      obtain ⟨u, hu⟩ := h.subm
-      rw [← List.append_assoc, h.order, ← hu, List.append_assoc]
-      simp
-    · exact h.subm.trans (List.prefix_append _ _)
+  | submit items => exact ⟨h.paid, h.ints, h.chg, h.bucket, h.views⟩
   | interval out rest tok' hr =>
-    have hsplit := hr.split
     have hpay := hr.pays
     have hmin : min c.burst (g.tok + c.refill) ≤ g.tok + c.refill := Nat.min_le_right _ _
     have hview : (encode (ofItems out)).length = 5 + charge out := by
       rw [view_length, toItems_ofItems]
-    refine ⟨?_, h.subm, ?_, ?_, ?_, ?_, ?_⟩
-    · simp only; rw [List.append_assoc, ← hsplit]; exact h.order
+    refine ⟨?_, ?_, ?_, ?_, ?_⟩
     · simp only
       have hp := h.paid
       have hi := h.ints
@@ -338,30 +344,41 @@ theorem rel2_step {c : Cfg} {g0 g g' : Gov} (h : Rel2 c g0 g) (hs : Step c g g')
       have : tok' ≤ min c.burst (g.tok + c.refill) := by omega
       exact Nat.le_trans this (Nat.min_le_left _ _)
     · simp only; have := h.views; omega
+  | restart => exact ⟨h.paid, h.ints, h.chg, h.bucket, h.views⟩
 
 theorem rel2_reach {c : Cfg} {g0 g : Gov} (h : Reach c g0 g) : Rel2 c g0 g := by
   induction h with
   | init => exact rel2_refl c g0
   | step _ hs ih => exact rel2_step ih hs
 
-/-- **Order is kept**: the items released, followed by the items still queued, are exactly the
-items submitted, in order. -/
+/-- Within a run, what was released followed by what is queued is what was submitted. -/
+theorem order_step {c : Cfg} {g g' : Gov} (h : g.released ++ g.queue = g.submitted)
+    (hs : Step c g g') : g'.released ++ g'.queue = g'.submitted := by
+  cases hs with
+  | submit items => simp only; rw [← List.append_assoc, h]
+  | interval out rest tok' hr => simp only; rw [List.append_assoc, ← hr.split, h]
+  | restart => rfl
+
+/-- **Order is kept**: the items released in this run, followed by the items still queued, are
+exactly the items submitted in this run, in order.  A restart drops what is queued and starts a
+new run. -/
 theorem released_in_order {c : Cfg} {tok0 : Nat} {g : Gov} (h : Reach c (start tok0) g) :
     g.released ++ g.queue = g.submitted := by
-  have := (rel2_reach h).order
-  simpa [start] using this
+  induction h with
+  | init => rfl
+  | step _ hs ih => exact order_step ih hs
 
-/-- **The bound since power-on**: the bytes charged so far, plus the bucket, are at most `tok0`
-plus `refill` for each interval.  If the bucket started at or below `burst`, it is still at or
-below `burst`. -/
+/-- **The bound since power-on**, restarts included: the bytes charged so far, plus the bucket,
+are at most `tok0` plus `refill` for each interval.  If the bucket started at or below `burst`, it
+is still at or below `burst`. -/
 theorem charged_le {c : Cfg} {tok0 : Nat} {g : Gov} (h : Reach c (start tok0) g) :
     g.charged + g.tok ≤ tok0 + g.intervals * c.refill ∧ (tok0 ≤ c.burst → g.tok ≤ c.burst) := by
   have h2 := rel2_reach h
   exact ⟨by simpa [start] using h2.paid, h2.bucket⟩
 
 /-- **The bound over any window**: if the bucket started at or below `burst`, then between a
-reachable state `g1` and any later `g2`, at most `burst + k · refill` bytes are charged, where
-`k` is the number of intervals between them. -/
+reachable state `g1` and any later `g2`, restarts included, at most `burst + k · refill` bytes
+are charged, where `k` is the number of intervals between them. -/
 theorem window_bound {c : Cfg} {tok0 : Nat} (hb : tok0 ≤ c.burst) {g1 g2 : Gov}
     (h1 : Reach c (start tok0) g1) (h12 : Reach c g1 g2) :
     g2.charged - g1.charged ≤ c.burst + (g2.intervals - g1.intervals) * c.refill := by

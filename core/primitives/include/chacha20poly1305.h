@@ -38,8 +38,8 @@ enum {
 };
 
 /* Longest message (RFC 8439 2.8, P_MAX = 2^38 - 64): beyond it the 32-bit block
- * counter would wrap onto block 0, the Poly1305 key.  seal refuses (zero tag),
- * open returns false. */
+ * counter would wrap onto block 0, the Poly1305 key.  seal refuses (an all-zero
+ * ciphertext and tag), and open fails as it does for a wrong tag. */
 #define AEAD_MESSAGE_BYTES_MAX UINT64_C(274877906880)
 
 /**
@@ -71,9 +71,10 @@ void chacha20poly1305_seal(const uint8_t key[AEAD_KEY_BYTES], const uint8_t nonc
  * @param length      bytes of ciphertext (and of plaintext)
  * @param tag         the received tag
  * @param plaintext   receives `length` bytes on success; may equal
- *                    `ciphertext`.  On failure it is zeroed (if distinct from
- *                    the ciphertext), so that nothing unauthenticated can be
- *                    read from it by mistake.
+ *                    `ciphertext`.  On failure nothing is decrypted: a
+ *                    separate buffer is zeroed, and one equal to `ciphertext`
+ *                    keeps the ciphertext, so that nothing unauthenticated
+ *                    can be read from it by mistake.
  * @return true if the tag matched and `plaintext` is valid; false otherwise
  */
 bool chacha20poly1305_open(const uint8_t key[AEAD_KEY_BYTES], const uint8_t nonce[AEAD_NONCE_BYTES],

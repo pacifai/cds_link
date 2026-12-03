@@ -1,12 +1,13 @@
 /*
  * bench.c -- microseconds per operation for the parts of a packet's path,
- * in the units of the micro-benchmark tables of Overview.pptx (repository root)
- * (processor time per 1,024-byte packet).
+ * in the units of the micro-benchmark tables of docs/Overview.pptx
+ * (processor time per 1,024-byte packet).  The time is read from the
+ * monotonic clock, so it is processor time only on an otherwise idle machine.
  *
  * Forward-channel sizes: 976-byte symbols (1024 - 32 header - 16 tag),
  * k = 16, r = 6.  Each figure is the median of several runs of a loop.
- * Build and run with `make bench` (`make bench BACKEND=lib` for the third-party
- * libraries).
+ * Build and run with `make bench`, which measures the default backend (the
+ * third-party libraries), or `make bench BACKEND=src` for the in-house code.
  */
 
 #define _DEFAULT_SOURCE   /* clock_gettime and CLOCK_MONOTONIC under -std=c11 on Linux */
@@ -24,7 +25,7 @@
 #include "sha256.h"
 #include "x25519.h"
 
-/* The Makefile names the library linked in (src/ or, with BACKEND=lib, the third-party libraries). */
+/* The Makefile names the library linked in (the third-party libraries or, with BACKEND=src, src/). */
 #ifndef CRYPTO_BACKEND
 #define CRYPTO_BACKEND "unknown (not built by the Makefile)"
 #endif

@@ -10,6 +10,7 @@ leave at that rate.  It also checks each link's two rates against PROTOCOL-edge.
     python3 tools/link_budget.py --hold-days 365 enclave:250:2000 enclave:250:2000
                                                           the same against a budget: the weights in a year
     python3 tools/link_budget.py --weights-gb 400 ...     another size of weights (default 1000: 1 TB)
+    python3 tools/link_budget.py --rtt 0.1 ...            the timing check across a path with that round trip
 
 A link is ROLE:PPS[:PEER_PPS][:trusted], the options this enclave's end of it is started
 with (cdslink --role ROLE --pps PPS --peer-pps PEER_PPS).  The enclave sends the backward channel
@@ -37,9 +38,11 @@ PROTOCOL-edge.md 5.6, which are not built.  The model (PROTOCOL-edge.md, "An enc
   the rates     two checks on each link's pair of rates, in quantum-safe mode:
                   the floor (3.1): the eras of the two ends must stay within a factor of two of
                   each other, or the key exchange does not keep up and data waits;
-                  the timing (4.1): (KEEP_DK - 1) x era > era + the two carousel cycles, for
-                  both ends.  Where it fails the link still runs, down to the floor, but an
-                  outage of the other channel can cost an era of data ("measured only").
+                  the timing (4.1): (KEEP_DK - 1) x era > era + the two carousel cycles + the
+                  round trip (--rtt, default 0: a local network), for both ends.  Where it fails
+                  the link still runs, down to the floor, but an outage of the other channel can
+                  cost an era of data ("measured only"); the line then says from which rate of
+                  either channel, the other's kept, it would hold.
 
 The exit status is 1 when a link is below its floor or the sum is over the budget, 2 for a
 command line it cannot read, and 0 otherwise.
@@ -109,19 +112,49 @@ def lowest_rate(ch, other, other_pps):
     return math.ceil(cycle_blocks(ch) * ch.block / other_era)
 
 
-Rates = namedtuple("Rates", "verdict at_floor ratio spare slow lowest")
+def exact(seconds):
+    """A time in seconds as an exact fraction: 0.1 is a tenth, not the binary float nearest it."""
+    return Fraction(str(seconds)) if isinstance(seconds, float) else Fraction(seconds)
 
 
-def check_rates(fwd_pps, bwd_pps):
-    """The two checks on a link's pair of rates.
+def timing_spare(fwd_pps, bwd_pps, rtt=0):
+    """Seconds the timing of PROTOCOL-edge.md 4.1 has to spare, in exact arithmetic, at the end with
+    the shorter era (the one it binds):  (KEEP_DK - 1) x era > era + the carousel cycle sent + the
+    carousel cycle received + the round trip, so the spare is (KEEP_DK - 2) x era - both cycles - rtt.
+    Across a path the EK crosses it one way and the CT the other, so the round trip comes out of the
+    room to spare; on a local network it is about 0.  Negative: the timing fails by that much."""
+    era = min(Fraction(era_blocks(FORWARD, fwd_pps) * FORWARD.block, fwd_pps),
+              Fraction(era_blocks(BACKWARD, bwd_pps) * BACKWARD.block, bwd_pps))
+    cycles = (Fraction(cycle_blocks(FORWARD) * FORWARD.block, fwd_pps)
+              + Fraction(cycle_blocks(BACKWARD) * BACKWARD.block, bwd_pps))
+    return (KEEP_DK - 2) * era - cycles - exact(rtt)
 
-    verdict   "holds": both checks pass.  "measured": the eras are within a factor of two, but
-              the timing of 4.1 fails.  "fails": the slower channel is below its floor.
-    at_floor  the eras are within a factor of two with no margin
-    ratio     the longer era over the shorter
-    spare     seconds the timing of 4.1 has to spare at the end with the shorter era (negative:
-              it fails by that much)
-    slow      the channel with the longer era, and `lowest` its floor beside the other's rate
+
+def timing_lowest(ch, fwd_pps, bwd_pps, rtt=0):
+    """The lowest whole rate of `ch`, at or above its rate here and with the other channel's rate
+    kept, at which the timing of 4.1 holds; None if none up to four times its preset rate does."""
+    start = fwd_pps if ch is FORWARD else bwd_pps
+    for pps in range(start, max(4 * ch.preset_pps, 2 * start) + 1):
+        if timing_spare(*((pps, bwd_pps) if ch is FORWARD else (fwd_pps, pps)), rtt) > 0:
+            return pps
+    return None
+
+
+Rates = namedtuple("Rates", "verdict at_floor ratio spare slow lowest holds_from")
+
+
+def check_rates(fwd_pps, bwd_pps, rtt=0):
+    """The two checks on a link's pair of rates, the timing across a path of round trip `rtt` seconds.
+
+    verdict     "holds": both checks pass.  "measured": the eras are within a factor of two, but
+                the timing of 4.1 fails.  "fails": the slower channel is below its floor.
+    at_floor    the eras are within a factor of two with no margin
+    ratio       the longer era over the shorter
+    spare       seconds the timing of 4.1 has to spare at the end with the shorter era (negative:
+                it fails by that much)
+    slow        the channel with the longer era, and `lowest` its floor beside the other's rate
+    holds_from  for "measured": (forward, backward), the lowest rate of each channel, the other's
+                kept, at which the timing would hold (timing_lowest; None where none does)
     """
     era_f, era_b = era_seconds(FORWARD, fwd_pps), era_seconds(BACKWARD, bwd_pps)
     if era_f >= era_b:
@@ -129,10 +162,12 @@ def check_rates(fwd_pps, bwd_pps):
     else:
         slow, slow_pps, lowest = BACKWARD, bwd_pps, lowest_rate(BACKWARD, FORWARD, fwd_pps)
     ratio = max(era_f, era_b) / min(era_f, era_b)
-    carousels = carousel_seconds(FORWARD, fwd_pps) + carousel_seconds(BACKWARD, bwd_pps)
-    spare = (KEEP_DK - 2) * min(era_f, era_b) - carousels      # (KEEP_DK - 1) x era > era + both cycles
+    spare = timing_spare(fwd_pps, bwd_pps, rtt)
     verdict = "fails" if slow_pps < lowest else "holds" if spare > 0 else "measured"
-    return Rates(verdict, verdict != "fails" and ratio > AT_THE_FLOOR, ratio, spare, slow, lowest)
+    holds_from = None
+    if verdict == "measured":
+        holds_from = (timing_lowest(FORWARD, fwd_pps, bwd_pps, rtt), timing_lowest(BACKWARD, fwd_pps, bwd_pps, rtt))
+    return Rates(verdict, verdict != "fails" and ratio > AT_THE_FLOOR, ratio, float(spare), slow, lowest, holds_from)
 
 
 def parse_link(text):
@@ -156,14 +191,14 @@ def parse_link(text):
 Row = namedtuple("Row", "link leaves pps wire goodput counts rates")
 
 
-def assess(link):
+def assess(link, rtt=0):
     """What the tables print for one link: the channel that leaves, its two figures in bytes a
-    second, what the link counts for, and the checks on its rates."""
+    second, what the link counts for, and the checks on its rates (the timing with round trip rtt)."""
     leaves = BACKWARD if link.role == "enclave" else FORWARD
     fwd_pps, bwd_pps = (link.peer_pps, link.pps) if link.role == "enclave" else (link.pps, link.peer_pps)
     on_wire, as_data = wire(leaves, link.pps), goodput(leaves, link.pps)
     return Row(link, leaves, link.pps, on_wire, as_data, as_data if link.trusted else on_wire,
-               check_rates(fwd_pps, bwd_pps))
+               check_rates(fwd_pps, bwd_pps, rtt))
 
 
 def how_long(seconds):
@@ -182,7 +217,14 @@ def kb(bytes_per_second):
 def rates_text(r):
     if r.verdict == "fails":
         return f"BELOW THE FLOOR of {r.lowest}"
-    text = f"holds, {r.spare:.2f} s to spare" if r.verdict == "holds" else f"measured only (4.1 short by {-r.spare:.2f} s)"
+    if r.verdict == "holds":
+        text = f"holds, {r.spare:.2f} s to spare"
+    else:
+        ways = [f"{name} at {pps}" for name, pps in zip(("forward", "backward"), r.holds_from) if pps is not None]
+        text = (f"measured only (4.1 short by {abs(r.spare):.2f} s; "
+                + (f"it holds with the {' or the '.join(ways)}" if ways
+                   else "no rate of one channel up to four times its preset makes it hold")
+                + ")")
     return text + (", at the floor" if r.at_floor else "")
 
 
@@ -218,16 +260,26 @@ def main(argv=None):
                     help="one enclave's links; with none, the presets and the floors")
     ap.add_argument("--weights-gb", type=float, default=1000, help="size of the weights in GB (default 1000)")
     ap.add_argument("--hold-days", type=float, help="days the enclave must hold out: sets the budget")
+    ap.add_argument("--rtt", metavar="SECONDS", default="0",
+                    help="round trip between the link's two ends, which the timing of 4.1 must also cover "
+                         "(default 0: a local network; 0.1 to 0.3 between continents)")
     args = ap.parse_args(argv)
     if args.weights_gb <= 0 or (args.hold_days is not None and args.hold_days <= 0):
         ap.error("--weights-gb and --hold-days are greater than 0")
+    try:
+        rtt = exact(args.rtt)
+    except (ValueError, ZeroDivisionError):
+        rtt = None
+    if rtt is None or rtt < 0:
+        ap.error(f"--rtt {args.rtt}: a round trip is 0 or more seconds")
     weights = args.weights_gb * 1e9
     try:
-        rows = [assess(parse_link(text)) for text in args.links or [text for _, text in REFERENCE]]
+        rows = [assess(parse_link(text), rtt) for text in args.links or [text for _, text in REFERENCE]]
     except ValueError as e:
         ap.error(str(e))
 
-    print(f"What leaves an enclave by its edge links (quantum-safe mode; weights of {args.weights_gb:g} GB)")
+    print(f"What leaves an enclave by its edge links (quantum-safe mode; weights of {args.weights_gb:g} GB"
+          + (f"; a round trip of {float(rtt):g} s" if rtt else "") + ")")
     if not args.links:
         print_rows(rows, weights, [f"{label}: {text}" for label, text in REFERENCE])
         print_notes(rows)
