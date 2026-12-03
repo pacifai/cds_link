@@ -561,8 +561,16 @@ def write_u64_file(path, value):
     filesystem that cannot flush a directory is not an error (PROTOCOL-edge.md 5.1, as in the C):
     the value is in place, and only a power loss soon after could bring back the old one."""
     tmp = f"{path}.tmp.{os.getpid()}"
+    # A new file, never one already there: not a symbolic link someone planted, which would turn this
+    # write into one wherever it points, nor a file of another writer.  One left by a run that died
+    # between creating and renaming it is removed once, then the creation tried again (as in the C).
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(tmp, flags, 0o600)
+    except FileExistsError:
+        os.unlink(tmp)
+        fd = os.open(tmp, flags, 0o600)
+    try:
         with os.fdopen(fd, "wb") as f:
             f.write(value.to_bytes(8, "big"))
             f.flush()

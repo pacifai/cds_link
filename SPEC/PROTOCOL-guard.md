@@ -466,7 +466,7 @@ Each is tested by a threat scenario ([section 9](#9-tests)).  Where a theorem pr
 | Speed | The cipher per cell (and the engines a guard needs), one era's exchange, the datapath's work per cell, R measured on the model and the payload throughput it gives at PCIe 5.0 and 6.0, latency in cell times by load | `tests/bench_guard.c`, `make guard-bench` |
 | Two processes | Two `softguard` programs over TCP carry TLPs both ways; the Python reference opens the records the C guard sealed | `tests/demo.sh`, `make guard-demo` |
 
-Of version 9's 24 threat scenarios, 20 carry over.  Seven of them have a new expected result, because damage is now detected rather than repaired or ignored: injecting, forging, corrupting, dropping, replaying, reordering and delaying.  Four have no counterpart (far-future counters, unknown run ids, key rows at public positions, loss detection).  Eleven are new.
+Of the 24 threat scenarios version 9 had when this suite was written, 20 carry over.  Seven of them have a new expected result, because damage is now detected rather than repaired or ignored: injecting, forging, corrupting, dropping, replaying, reordering and delaying.  Four have no counterpart (far-future counters, unknown run ids, key rows at public positions, loss detection).  Eleven are new.  The scenarios version 9 has gained since (25 in Python, 28 in C) are not mapped here.
 
 Not yet done: everything that needs hardware.
 
