@@ -5,12 +5,12 @@
  * column a mark gives the block's fate as the receiver decided it.  Packets that belong to no block of the
  * run (forgeries, copies, packets of an earlier run) go to a tray under the grid.
  *
- * The same grid has two views:
- *   wire    the page's opening view.  Every packet is one grey, as it is from outside; magenta is what the
- *           attacker did to it; the row under the grid is green where a block was delivered.
- *   inside  the X-ray.  What each packet carried and what the receiver did with it, the backward channel
- *           (Enclave to External) as a second grid, and the receiver's reasons for refusing.
- * In the wire view the pointer carries a lens (api.reveal) that shows the inside view of what lies under it.
+ * The grid is always drawn as the X-ray ("inside"): what each packet carried and what the receiver did with
+ * it.  The page's two views are the two directions, picked with a switch over the lanes:
+ *   fwd     External to Enclave, the page's opening view: the channel the attacks are on, with the attacker's
+ *           count, the tray and the receiver's reasons for refusing.
+ *   bwd     Enclave to External: the backward channel's grid alone.
+ * The "wire" style (every packet one grey, as from outside) is kept below but no view uses it.
  *
  * Every figure drawn comes from the trace: block and row counts from the rows, labels from the legend,
  * states from the recorded outcomes.  render(t) is a pure function of t.
@@ -26,8 +26,6 @@
   var KIND_TOKEN = { data: "k-data", key: "k-key", fill: "k-fill", repair: "k-repair" };
   var MARGIN = 38;        /* the left margin that names the rows of a grid; a narrow lane goes without */
   var MARGIN_FROM = 300;  /* the narrowest drawing that gets the margin */
-  var BESIDE_GAP = 28;    /* between the backward grid and the refusals beside it */
-  var BESIDE_MIN = 210;   /* the narrowest column the refusals may take beside that grid */
   var TITLE = 20;         /* a line of words over a grid or the tray */
 
   /* "dropped by the attacker" -> "Dropped by the attacker." */
@@ -86,15 +84,14 @@
 
   /* ---- Layout: a pure function of the host width, the trace's shape and the view ------------------- */
 
-  /* The forward grid, the attacker's count and the tray sit in the same place in both views, so switching
-     views recolours the picture without moving it; the inside view (full) adds the backward grid and the
-     refusals below. */
-  function layoutFor(w, S, full) {
+  /* One direction a view: the forward grid with the attacker's count, the tray and the refusals under it,
+     or the backward grid alone, its cells sized to its own (fewer) blocks. */
+  function layoutFor(w, S, ch) {
     var L = { regions: [], height: 0, size: 8, pitch: 10, margin: 0 };
     if (!S) return L;
     var margin = w >= MARGIN_FROM ? MARGIN : 0, gw = Math.max(1, w - margin);
     L.margin = margin;
-    var maxBlocks = Math.max(S.fwd.blocks, 1);
+    var maxBlocks = Math.max(S[ch].blocks, 1);
     var bands = 1, pitch = 0;
     for (bands = 1; bands <= 4; bands++) {
       pitch = Math.floor(gw / Math.ceil(maxBlocks / bands));
@@ -103,50 +100,37 @@
     pitch = Math.max(7, Math.min(16, pitch));
     L.size = pitch - (pitch >= 10 ? 2 : 1); L.pitch = pitch;
     var y = 0, AXIS = 13, SPLIT = Math.max(3, Math.round(pitch / 2));
-    var bwdTop = 0, bwdRight = -1;
+    var g = S[ch];
 
-    function channel(ch) {
-      var g = S[ch];
-      if (!g.blocks) return;
-      if (ch === "bwd") bwdTop = y;
+    if (g.blocks) {
       L.regions.push({ type: "title", ch: ch, y: y, x0: margin, w: gw });
       y += TITLE;
-      var chBands = 1;
-      while (chBands < bands && Math.floor(gw / Math.ceil(g.blocks / chBands)) < Math.min(9, pitch)) chBands++;
-      var per = Math.ceil(g.blocks / chBands);
-      var p = ch === "fwd" ? pitch : Math.max(7, Math.min(pitch, Math.floor(gw / per)));
-      var sz = p - (p >= 10 ? 2 : 1);
-      for (var b = 0; b < chBands; b++) {
+      var per = Math.ceil(g.blocks / bands), sz = pitch - (pitch >= 10 ? 2 : 1);
+      for (var b = 0; b < bands; b++) {
         var from = b * per, to = Math.min(g.blocks, from + per);
         if (from >= to) break;
-        var gridH = g.m * p + (g.m > g.k ? SPLIT : 0);
-        L.regions.push({ type: "grid", ch: ch, y: y, x0: margin, from: from, to: to, pitch: p, size: sz, split: SPLIT,
-                         m: g.m, k: g.k, keys: g.keys, fateY: y + gridH + 2, axisY: y + gridH + p + 4 });
-        y += gridH + p + 4 + AXIS + 6;
+        var gridH = g.m * pitch + (g.m > g.k ? SPLIT : 0);
+        L.regions.push({ type: "grid", ch: ch, y: y, x0: margin, from: from, to: to, pitch: pitch, size: sz, split: SPLIT,
+                         m: g.m, k: g.k, keys: g.keys, fateY: y + gridH + 2, axisY: y + gridH + pitch + 4 });
+        y += gridH + pitch + 4 + AXIS + 6;
       }
-      if (ch === "bwd" && chBands === 1) bwdRight = margin + per * p;
       y += 4;
     }
-
-    channel("fwd");
-    /* how much of the traffic a listening attacker could read: one line, where a lane records it */
-    if (S.spy) { L.regions.push({ type: "spy", y: y, x0: margin, w: gw }); y += TITLE + 4; }
-    /* the tray: its size comes from the trace (the larger tray of the two lanes), so both lanes agree */
-    if (S.tray > 0) {
-      var tp = Math.max(7, Math.min(pitch, 10)), tper = Math.max(1, Math.floor(gw / tp)), trows = Math.ceil(S.tray / tper);
-      L.regions.push({ type: "tray", y: y, x0: margin, w: gw, pitch: tp, size: tp - 1, per: tper, rows: trows });
-      y += TITLE + trows * tp + 12;
-    }
-    if (full) {
-      channel("bwd");
-      /* the refusals by reason: beside the backward grid when that leaves them a column, below it otherwise */
+    if (ch === "fwd") {
+      /* how much of the traffic a listening attacker could read: one line, where a lane records it */
+      if (S.spy) { L.regions.push({ type: "spy", y: y, x0: margin, w: gw }); y += TITLE + 4; }
+      /* the tray: its size comes from the trace (the larger tray of the two lanes), so both lanes agree */
+      if (S.tray > 0) {
+        var tp = Math.max(7, Math.min(pitch, 10)), tper = Math.max(1, Math.floor(gw / tp)), trows = Math.ceil(S.tray / tper);
+        L.regions.push({ type: "tray", y: y, x0: margin, w: gw, pitch: tp, size: tp - 1, per: tper, rows: trows });
+        y += TITLE + trows * tp + 12;
+      }
+      /* the refusals by reason: a heading line, then the reasons wrapped to the width (about 6.3 px a
+         character at 12 px) */
       if (S.refusals) {
-        var beside = bwdRight >= 0 && w - bwdRight - BESIDE_GAP >= BESIDE_MIN;
-        var ex = beside ? bwdRight + BESIDE_GAP : margin, ew = w - ex, ey = beside ? bwdTop : y;
-        /* a heading line, then the reasons wrapped to the column (about 6.3 px a character at 12 px) */
-        var lines = 1 + Math.max(1, Math.ceil((S.reasonChars + 4) * 6.3 / Math.max(ew, 1)));
-        L.regions.push({ type: "reasons", y: ey, x0: ex, w: ew, lines: lines });
-        y = Math.max(y, ey + lines * 16 + 8);
+        var lines = 1 + Math.max(1, Math.ceil((S.reasonChars + 4) * 6.3 / Math.max(gw, 1)));
+        L.regions.push({ type: "reasons", y: y, x0: margin, w: gw, lines: lines });
+        y += lines * 16 + 8;
       }
     }
     L.height = Math.max(40, y - 6);
@@ -156,7 +140,7 @@
   /* ---- The lane view ------------------------------------------------------------------------------ */
 
   function createLane(host, api) {
-    var trace = null, lane = null, view = "wire", S = null, C = null, layout = null;
+    var trace = null, lane = null, view = "fwd", S = null, C = null, layout = null;   /* view: the direction shown */
     var cells = { fwd: [], bwd: [] };   /* cells[ch][blk * m + idx] = { row, kind, ... } */
     var fates = { fwd: [], bwd: [] };   /* fates[ch][blk] = row index */
     var touchedAt = { fwd: [], bwd: [] };
@@ -167,7 +151,7 @@
     var focusKey = null, hoverKey = null;
     var captionMargin = null;
 
-    var grid = api.canvas(host, { height: function (w) { layout = layoutFor(w, S, view === INSIDE); return layout.height; } });
+    var grid = api.canvas(host, { height: function (w) { layout = layoutFor(w, S, view); return layout.height; } });
 
     function cellAt(ch, blk, idx) {
       var g = S[ch];
@@ -285,20 +269,20 @@
       leave: function () { setHover(null); },
       items: function () {
         if (!layout || !lane) return [];
-        var n = api.upto(lane, api.t), list = [], g = S.fwd;
+        var n = api.upto(lane, api.t), list = [], g = S[view];
         for (var blk = 0; blk < g.blocks; blk++) {
-          var R = regionFor("fwd", blk);
+          var R = regionFor(view, blk);
           if (!R) continue;
           for (var idx = 0; idx < g.m; idx++) {
-            var c = cellAt("fwd", blk, idx);
+            var c = cellAt(view, blk, idx);
             if (!c || (c.row >= n && c.sendRow >= n)) continue;
             var p = cellXY(R, blk, idx);
-            list.push({ x: p.x + R.size / 2, y: p.y, dy: R.size / 2, text: describeCell("fwd", blk, idx, n), key: "fwd:" + blk + ":" + idx });
+            list.push({ x: p.x + R.size / 2, y: p.y, dy: R.size / 2, text: describeCell(view, blk, idx, n), key: view + ":" + blk + ":" + idx });
           }
         }
         return list;
       },
-      row: function () { return S ? S.fwd.m : 1; },
+      row: function () { return S ? S[view].m : 1; },
       focusItem: function (item) { focusKey = item ? item.key : null; api.redraw(); }
     });
 
@@ -373,12 +357,10 @@
       if (!S) return;
       captionMargin = !!(layout && layout.margin > 0);
       if (captionMargin) { api.info(""); return; }
-      api.info(view === INSIDE
-        ? "Each column is a block, sent left to right: key rows on top, then data, then repair below the gap. The last row is what became of the block."
-        : "Each column is a block, sent left to right: data on top, repair below the gap. The last row is what became of the block.");
+      api.info("Each column is a block, sent left to right: key rows on top, then data, then repair below the gap. The last row is what became of the block.");
     }
 
-    /* ---- Drawing.  style is "wire" or "inside": the view on the page, or the inside view under the lens ---- */
+    /* ---- Drawing.  style is "wire" or "inside"; the page draws only "inside" ---- */
 
     function cornerMark(ctx, x, y, s, colour) {
       var d = Math.max(3, Math.round(s * 0.45));
@@ -476,18 +458,16 @@
       }
     }
 
-    /* what does not change with the view or under the lens: the era changes, the block numbers, the row names */
+    /* what does not change with the moment: the era changes, the block numbers, the row names */
     function drawFrame(ctx, R) {
-      if (view === INSIDE) {
-        eraMarks.forEach(function (e) {
-          if (R.ch !== "fwd" || e.blk < R.from || e.blk >= R.to) return;
-          var x = R.x0 + (e.blk - R.from) * R.pitch - 1.5;
-          ctx.strokeStyle = api.color("k-key"); ctx.lineWidth = 1.5;
-          ctx.setLineDash([3, 2]);
-          ctx.beginPath(); ctx.moveTo(x, R.y - 4); ctx.lineTo(x, R.fateY + R.pitch); ctx.stroke();
-          ctx.setLineDash([]);
-        });
-      }
+      eraMarks.forEach(function (e) {
+        if (R.ch !== "fwd" || e.blk < R.from || e.blk >= R.to) return;
+        var x = R.x0 + (e.blk - R.from) * R.pitch - 1.5;
+        ctx.strokeStyle = api.color("k-key"); ctx.lineWidth = 1.5;
+        ctx.setLineDash([3, 2]);
+        ctx.beginPath(); ctx.moveTo(x, R.y - 4); ctx.lineTo(x, R.fateY + R.pitch); ctx.stroke();
+        ctx.setLineDash([]);
+      });
       ctx.fillStyle = api.color("ink-2");
       ctx.font = api.font(10, 400, "mono");
       ctx.textBaseline = "top";
@@ -499,8 +479,7 @@
         ctx.textAlign = "left";
         ctx.fillText(api.fmt(b), R.x0 + (b - R.from) * R.pitch, R.axisY);
       }
-      /* the margin names the bands of rows and the row of block marks; from outside the key rows are data
-         rows like the others */
+      /* the margin names the bands of rows and the row of block marks */
       if (!R.x0) return;
       ctx.font = api.font(10.5, 500, "body");
       ctx.textBaseline = "middle"; ctx.textAlign = "right";
@@ -511,27 +490,21 @@
         var bottom = R.y + (to - 1) * R.pitch + (to - 1 >= R.k ? R.split : 0) + R.size;
         ctx.fillText(word, x, (top + bottom) / 2 + 0.5);
       }
-      if (view === INSIDE) {
-        band(0, R.keys, R.keys > 1 ? "keys" : "key");
-        band(R.keys, R.k, "data");
-      } else band(0, R.k, "data");
+      band(0, R.keys, R.keys > 1 ? "keys" : "key");
+      band(R.keys, R.k, "data");
       band(R.k, R.m, "repair");
       ctx.fillText("block", x, R.fateY + R.size / 2 + 0.5);
     }
 
-    /* "External to Enclave  48 blocks of 22 packets, sent left to right" */
+    /* "48 blocks of 22 packets, sent left to right": the direction is named by the switch over the lanes */
     function drawTitle(ctx, R) {
-      var g = S[R.ch], name = api.label(trace, "ch", R.ch);
+      var g = S[R.ch], x = R.x0;
       ctx.textBaseline = "top"; ctx.textAlign = "left";
-      ctx.fillStyle = api.color("ink");
-      ctx.font = api.font(12, 600, "body");
-      ctx.fillText(name, R.x0, R.y + 1);
-      var x = R.x0 + ctx.measureText(name).width + 10;
       ctx.font = api.font(12, 400, "body");
       ctx.fillStyle = api.color("ink-2");
-      var mark = view === INSIDE && R.ch === "fwd" && eraMarks.length ? eraMarks[0].label : "";
+      var mark = R.ch === "fwd" && eraMarks.length ? eraMarks[0].label : "";
       var markW = mark ? ctx.measureText(mark).width + 26 : 0;
-      var words = [api.fmt(g.blocks) + " blocks of " + api.fmt(g.m) + " packets" + (R.ch === "fwd" ? ", sent left to right" : ""),
+      var words = [api.fmt(g.blocks) + " blocks of " + api.fmt(g.m) + " packets, sent left to right",
                    api.fmt(g.blocks) + " blocks of " + api.fmt(g.m) + " packets", api.fmt(g.blocks) + " blocks", ""];
       var text = "";
       for (var i = 0; i < words.length; i++) {
@@ -650,38 +623,38 @@
       if (!lane || !layout || !S) return;
       var n = api.upto(lane, t), ctx = grid.ctx;
       grid.clear();
-      paint(ctx, n, view);
-      /* under the lens, the same picture as the inside view draws it */
-      if (view !== INSIDE) api.reveal(grid, function (box) { paint(ctx, n, INSIDE, box); });
+      paint(ctx, n, INSIDE);
     }
 
     return {
       load: load,
-      setView: function (id) { view = id || "wire"; setCaption(); },
+      setView: function (id) { view = id === "bwd" ? "bwd" : "fwd"; focusKey = null; hoverKey = null; setCaption(); },
       resize: function () {
-        layout = layoutFor(grid.width, S, view === INSIDE);
+        layout = layoutFor(grid.width, S, view);
         if (S && (layout.margin > 0) !== captionMargin) setCaption();
       },
       render: render
     };
   }
 
-  /* ---- Legends: only what occurs in the scenario on screen --------------------------------------- */
+  /* ---- Legends: only what occurs in the scenario and direction on screen -------------------------- */
 
-  function occursIn(trace) {
-    if (trace._edgeOccurs) return trace._edgeOccurs;
+  function occursIn(trace, ch) {
+    trace._edgeOccurs = trace._edgeOccurs || {};
+    if (trace._edgeOccurs[ch]) return trace._edgeOccurs[ch];
     var o = { kind: {}, wire: {}, rx: {}, fate: {}, spy: {}, trayRx: {}, taken: false };
     trace.lanes.forEach(function (lane) {
-      var f = lane.events.fields, ix = {};
+      var f = lane.events.fields, ix = {}, chIx = f.indexOf("ch");
       ["kind", "wire", "rx", "fate", "spy"].forEach(function (k) { ix[k] = f.indexOf(k); });
       lane.events.rows.forEach(function (r) {
+        if (r[chIx] !== ch) return;
         for (var k in ix) if (ix[k] >= 0 && r[ix[k]] !== null) o[k][r[ix[k]]] = 1;
         if (r[ix.fate] !== null) return;
         if (TRAY[r[ix.wire]] && r[ix.rx] !== null) o.trayRx[r[ix.rx]] = 1;
         if ((TRAY[r[ix.wire]] || r[ix.wire] === "altered") && r[ix.rx] === "accepted") o.taken = true;
       });
     });
-    trace._edgeOccurs = o;
+    trace._edgeOccurs[ch] = o;
     return o;
   }
 
@@ -689,24 +662,9 @@
   function anyRefused(o) { for (var k in REFUSED) if (o.rx[k]) return true; return false; }
   function list(words) { return words.join(", ").replace(/, ([^,]*)$/, " or $1"); }
 
-  /* the opening view: grey is traffic, magenta is the attacker, the row under the grid is the result */
-  function wireLegend(trace) {
-    var o = occursIn(trace), items = [{ shape: "filled", token: "sealed", label: "sealed packet" }], marked = [];
-    if (o.wire.dropped) items.push({ shape: "hollow", token: "attack", label: "dropped by the attacker" });
-    if (o.wire.altered) marked.push("altered");
-    if (hasTray(o)) marked.push("added");
-    if (marked.length) items.push({ shape: "crossed", token: "attack", label: list(marked) + " by the attacker" });
-    if (o.taken) items.push({ shape: "ringed", token: "attack", label: "the attacker's, accepted" });
-    if (o.wire.delayed) items.push({ shape: "corner", token: "attack", label: "held back by the attacker" });
-    if (o.spy.opened) items.push({ shape: "filled", token: "attack", label: "read by the attacker" });
-    if (o.fate.complete || o.fate.rebuilt) items.push({ shape: "filled", token: "good", label: "block delivered" });
-    if (o.fate.lost) items.push({ shape: "crossed", token: "bad", label: "block lost" });
-    return items;
-  }
-
-  /* the X-ray: what a packet carried, what the receiver did with it, what became of its block */
-  function insideLegend(trace) {
-    var o = occursIn(trace), items = [], touched = [];
+  /* the X-ray of one direction: what a packet carried, what the receiver did with it, what became of its block */
+  function insideLegend(trace, ch) {
+    var o = occursIn(trace, ch), items = [], touched = [];
     ["data", "key", "fill", "repair"].forEach(function (k) {
       if (o.kind[k]) items.push({ shape: "filled", token: KIND_TOKEN[k], edge: k === "repair" ? "k-repair-edge" : null, field: "kind", id: k });
     });
@@ -726,17 +684,18 @@
     return items;
   }
 
+  /* the two directions are the page's views, both drawn as the X-ray */
   CDSDemo.start({
     demo: "edge",
-    view: "wire",
-    lens: INSIDE,
+    view: "fwd",
+    viewsLabel: "Direction",
     views: [
-      { id: "wire", label: "On the wire",
-        note: "The traffic from outside: every packet sealed and alike. Magenta marks what the attacker did; the row under the grid shows whether each block was delivered.",
-        legend: wireLegend },
-      { id: INSIDE, label: "X-ray",
-        note: "What each packet carried, and what the receiver did with it.",
-        legend: insideLegend }
+      { id: "fwd", label: "External → Enclave",
+        note: "Into the enclave, where the attacks are: what each packet carried, and what the receiver did with it.",
+        legend: function (trace) { return insideLegend(trace, "fwd"); } },
+      { id: "bwd", label: "Enclave → External",
+        note: "Out of the enclave: the backward channel, with its own blocks and key rows. None of the recorded attacks touch it.",
+        legend: function (trace) { return insideLegend(trace, "bwd"); } }
     ],
     createLane: createLane,
     commands: ["make -C edge/tests demo-data", "python3 tools/demo_check.py demos/edge"]

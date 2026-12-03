@@ -5,12 +5,9 @@
  * added cells in a direction, a second track for those (placed at the cell time they arrived).  The margin
  * names each track and gives the cell time a line starts at.
  *
- * The same tape has two views:
- *   wire    the page's opening view.  Every sealed cell is one grey, as it is from outside, and a HELLO
- *           (sent in the clear) is gold; magenta is what the attacker did, a red cross a cell the receiver
- *           refused, and the band carries the scenario's markers as short flags.
- *   inside  the X-ray.  What each cell carried, the runs as a band over each line, key and run changes.
- * In the wire view the pointer carries a lens (api.reveal) that shows the inside view of what lies under it.
+ * The page shows the tape one way, the X-ray ("inside"): what each cell carried, the runs as a band over
+ * each line, key and run changes.  The "wire" style (every sealed cell one grey, as from outside) is kept
+ * below but no view uses it.
  *
  * Under the tape, when the scenario has them: the host's requests or the accelerator's writes (a strip of
  * marks in the wire view, a table in the inside view), and the governor's budget as step charts.
@@ -50,7 +47,7 @@
   }
 
   function createLane(host, api) {
-    var trace = null, lane = null, view = "wire";
+    var trace = null, lane = null, view = INSIDE;
     var C = {};
     var cells = [];                 /* { row, dir, track, x, ... } */
     var order = [];                 /* indices of cells in keyboard order */
@@ -709,8 +706,6 @@
       var ctx = tape.ctx, n = api.upto(lane, t);
       tape.clear();
       paint(ctx, t, n, view);
-      /* under the lens, the same tape as the inside view draws it */
-      if (view !== INSIDE) api.reveal(tape, function (box) { paint(ctx, t, n, INSIDE, box); });
       renderStrip(n);
       renderLedger(n);
       renderCharts(t);
@@ -718,7 +713,7 @@
 
     return {
       load: function (newTrace, newLane) { index(newTrace, newLane); },
-      setView: function (id) { view = id || "wire"; if (trace) { showPanels(); setCaption(); } },
+      setView: function (id) { view = id || INSIDE; if (trace) { showPanels(); setCaption(); } },
       resize: function () { layout = place(tape.width); },
       render: render
     };
@@ -740,22 +735,6 @@
     });
     trace._guardOccurs = o;
     return o;
-  }
-
-  function list(words) { return words.join(", ").replace(/, ([^,]*)$/, " or $1"); }
-
-  /* the opening view: grey is sealed traffic, gold a HELLO, magenta the attacker, a red cross a refusal */
-  function wireLegend(trace) {
-    var o = occursIn(trace), words = [];
-    var items = [
-      { shape: "filled", token: "sealed", label: "sealed cell" },
-      { shape: "filled", token: "k-key", label: "HELLO (starts a run)" }
-    ];
-    if (o.wire.dropped) items.push({ shape: "hollow", token: "attack", label: "dropped by the attacker" });
-    Object.keys(WIRE_WORD).forEach(function (w) { if (o.wire[w]) words.push(WIRE_WORD[w]); });
-    if (words.length) items.push({ shape: o.attackRefused ? "crossed" : "filled", token: "attack", label: list(words) + " by the attacker" });
-    if (o.refusedPlain) items.push({ shape: "crossed", token: "bad", label: "refused by the receiver" });
-    return items;
   }
 
   /* the X-ray: what a cell carried and what became of it; the marks a scenario does not use are left out */
@@ -782,12 +761,8 @@
 
   CDSDemo.start({
     demo: "guard",
-    view: "wire",
-    lens: INSIDE,
+    view: INSIDE,
     views: [
-      { id: "wire", label: "On the wire",
-        note: "The traffic from outside: one cell each way in every cell time, all alike except a HELLO. Magenta marks what the attacker did, a red cross a cell the receiver refused.",
-        legend: wireLegend },
       { id: INSIDE, label: "X-ray",
         note: "What each cell carried, and what the receiver did with it. The band over a line is a run: one session with its own keys.",
         legend: insideLegend }

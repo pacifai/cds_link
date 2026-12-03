@@ -1215,14 +1215,15 @@
       d.lensButton.addEventListener("click", function () { setView(S.view === S.lensView ? S.baseView : S.lensView); });
       row.appendChild(d.lensButton);
     } else if (views.length > 1) {
-      var seg = h("div", { class: "cds-seg cds-views", role: "group", "aria-label": "View" });
+      /* opts.viewsLabel names the switch for screen readers when its views are not views ("Direction") */
+      var seg = h("div", { class: "cds-seg cds-views", role: "group", "aria-label": S.opts.viewsLabel || "View" });
       d.viewButtons = views.map(function (view) {
         var b = h("button", { type: "button", id: "cds-view-" + view.id, "aria-pressed": "false", text: view.label });
         b.addEventListener("click", function () { setView(view.id); });
         seg.appendChild(b);
         return b;
       });
-      d.viewInfo = infoButton("cds-view-info", "About the views");
+      d.viewInfo = infoButton("cds-view-info", "About the " + (S.opts.viewsLabel || "View").toLowerCase() + "s");
       d.viewInfo.set(views.filter(function (v) { return v.note; }).map(function (v) { return v.label + ". " + v.note; }).join("\n\n"));
       row.appendChild(h("div", { class: "cds-btn-group" }, [seg, d.viewInfo.el]));
     } else if (views.length === 1 && views[0].note) {

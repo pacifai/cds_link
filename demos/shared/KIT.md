@@ -119,6 +119,7 @@ CDSDemo.start({
 | `createLane` | function             | none                                   | Called once per lane, at start, with an empty host and that lane's `api`. |
 | `view`       | string               | `views[0].id`                          | The first view.  The choice then persists across scenarios. |
 | `lens`       | string               | none                                   | The id of the view the lens shows.  The bar then holds one button for it (`#cds-lens`, labelled with that view's `label`) in place of a view switch.  Without it, two or more views get a segmented switch. |
+| `viewsLabel` | string               | `"View"`                               | What the segmented switch is called for screen readers, and in its "i" ("About the …s").  The edge demo's views are its two directions, so it passes `"Direction"`. |
 | `data`       | string               | `"data/"`                              | Prefix of the trace files.  Keep the default. |
 | `current`    | string or `null`     | `demo`                                 | Masthead mark.  The fixture passes `null`. |
 | `commands`   | array of string      | `["make demo-data", "make demo-check"]`| Shell lines shown in the provenance. |
