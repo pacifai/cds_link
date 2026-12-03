@@ -69,7 +69,7 @@ Each guarantee below holds in the C model and is checked by a scenario of the th
 - Sealed output shows the host nothing but how many records leave in each release interval.  The sizes, addresses, headers and order of the accelerator's writes are hidden, and the cap is charged for the count (`Governor.views_le`).
 - Sealed records that the host altered, spliced or invented are not restored to the accelerator.
 
-**Against a guard's own firmware failing.**  The datapath enforces the key-use limit and the rule against data under `K0` by itself, with the firmware hung (`KeySwitch.cells_per_key_le`).  Keys change only to a key the receiver holds (`KeySwitch.switch_only_to_held_key`).
+**Against a guard's own firmware failing.**  The datapath enforces the key-use limit and the rule against data under `K0` by itself, with the firmware hung (`KeySwitch.handover_cells_per_key_le`).  Keys change only to a key the receiver holds (`KeySwitch.switch_only_to_held_key`).
 
 ## What changed from the edge link, and what was given up
 

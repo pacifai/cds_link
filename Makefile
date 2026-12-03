@@ -1,7 +1,7 @@
 # Makefile -- every build and test target in this repository, from one place.
 #
 #   make help        this list
-#   make             build everything: core/primitives/libcrypto.a, edge/cdslink (the edge link),
+#   make             build everything: core/primitives/libcdscrypto.a, edge/cdslink (the edge link),
 #                    guard/softguard/softguard (the guard) and tools/guard_keygen
 #
 # Both links
@@ -14,7 +14,11 @@
 #                    the guard's threat suite
 #   make longtest    the primitives tests over far more inputs (about a minute)
 #   make crosscheck  core/primitives/src against the vendored third-party libraries
-#   make libtest     the primitives suite against the third-party libraries (BACKEND=lib)
+#   make srctest     the primitives suite against the in-house code (BACKEND=src)
+#
+# The primitives are taken by default from the vendored third-party libraries (BACKEND=lib), with the
+# modules they have no counterpart for from core/primitives/src.  BACKEND=src, added to any target
+# (`make BACKEND=src test`), builds and tests everything with the in-house code instead.
 #   make bench       microseconds per primitive operation
 #   make vectors     regenerate core/primitives/tests/vectors/*.h from the Python reference in ref/:
 #                    the edge link's (secure_link.py), then the guard's (guard_ref.py; ACVP=DIR adds
@@ -115,8 +119,8 @@ longtest:
 crosscheck:
 	$(MAKE) -C $(PRIM) crosscheck
 
-libtest:
-	$(MAKE) -C $(PRIM) test BACKEND=lib
+srctest:
+	$(MAKE) -C $(PRIM) test BACKEND=src
 
 asan:
 	$(call run_in,$(PRIM) $(LINK_TESTS) $(GUARD),asan)
@@ -180,5 +184,5 @@ clean:
 	$(MAKE) -C $(LINK) clean
 	$(MAKE) -C $(GUARD) clean
 
-.PHONY: all help test unit link longtest crosscheck libtest asan tsan interop scale threats guard guard-threats \
+.PHONY: all help test unit link longtest crosscheck srctest asan tsan interop scale threats guard guard-threats \
         guard-demo guard-bench rcalc proofs demo-data demo-check demos bench bench-link budget vectors clean

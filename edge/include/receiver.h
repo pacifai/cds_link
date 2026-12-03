@@ -97,7 +97,7 @@ typedef struct {
     uint64_t          last_keyed_era;  /* the newest era a packet of the current run opened under an era key */
     bool              have_keyed_era;
     uint64_t          alarmed_era;     /* the era the stall alarm last fired in (UINT64_MAX: none) */
-    uint64_t          stall_seen;      /* `seen` when a packet last opened under an era key, a run was adopted,
+    uint64_t          stall_seen;      /* `seen` when a new packet last opened under an era key, a run was adopted,
                                           or the alarm fired: the stall clock, in packets          */
     uint64_t          idle_polls;      /* recv() timeouts since the last datagram: the silence clock */
     uint64_t          silence_polls;   /* timeouts that make STALL_ERAS eras of the peer's channel */

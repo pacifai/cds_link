@@ -1,11 +1,12 @@
 import CdsLink
 /-!
-Prints the axioms every main theorem depends on.  Run from `formal/`:
+Prints the axioms that each main theorem depends on.  Run it from `formal/`:
 
     ~/.elan/bin/lake env lean scripts/axioms.lean
 
-Expected: nothing beyond `propext`, `Classical.choice` and `Quot.sound` (Lean's three
-standard axioms); no `sorryAx`, no `Lean.ofReduceBool` (which `native_decide` would add).
+Expected output: nothing beyond `propext`, `Classical.choice` and `Quot.sound`, Lean's three
+standard axioms.  In particular there is no `sorryAx`, and no `Lean.ofReduceBool`, which
+`native_decide` would add.
 -/
 
 open CdsLink
@@ -22,6 +23,8 @@ open CdsLink
 #print axioms cycle_blocks_table
 #print axioms repeats_table
 #print axioms two_passes
+#print axioms late_snapshot_two_passes
+#print axioms late_snapshot_every_fragment_twice
 #print axioms late_snapshot_slack
 #print axioms keep_dk_margin
 #print axioms carousel_lengths
@@ -56,6 +59,11 @@ open CdsLink
 #print axioms Replay.first_trial_allowed
 #print axioms Replay.lockout_alarms
 #print axioms Replay.stall_threshold
+#print axioms Replay.dstep_life
+#print axioms Replay.lockout_alarms_in_receiver
+#print axioms Replay.rollback_lockout_alarms
+#print axioms Replay.replays_cannot_silence
+#print axioms Replay.old_rule_replay_silences_alarm
 
 #print axioms KeySchedule.dk_available
 #print axioms KeySchedule.dk_sound
@@ -138,7 +146,11 @@ open CdsLink.Guard
 #print axioms KeySwitch.switch_only_to_held_key
 #print axioms KeySwitch.first_cell_finds_its_key
 #print axioms KeySwitch.lanes_agree
+#print axioms KeySwitch.armed_nodup
+#print axioms KeySwitch.cells_since_arm_le
 #print axioms KeySwitch.cells_per_key_le
+#print axioms KeySwitch.rearm_exceeds
+#print axioms KeySwitch.handover_cells_per_key_le
 #print axioms Nonce.seals_nodup
 #print axioms Nonce.seals_nodup_of_fresh
 #print axioms Nonce.replayed_hello_new_keys

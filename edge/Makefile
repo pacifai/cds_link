@@ -18,8 +18,10 @@ ifeq ($(DEBUG),1)
 CFLAGS += -DDEBUG
 endif
 
-# The crypto primitives are built by their own Makefile into this archive.
-LIBCRYPTO = ../core/primitives/libcrypto.a
+# The crypto primitives are built by their own Makefile into this archive: by default from the
+# vendored third-party libraries, with BACKEND=src from the in-house code (../core/primitives/backend.mk).
+include ../core/primitives/backend.mk
+LIBCRYPTO = ../core/primitives/libcdscrypto.a
 
 HEADERS  = $(wildcard include/*.h) $(wildcard ../core/include/*.h)
 
@@ -39,7 +41,7 @@ cdslink: $(SOURCES) $(HEADERS) $(LIBCRYPTO)
 
 # Build (or rebuild) the crypto library from its own directory.
 $(LIBCRYPTO): force
-	$(MAKE) -C ../core/primitives
+	$(MAKE) -C ../core/primitives BACKEND=$(BACKEND)
 force:
 
 test:

@@ -170,7 +170,7 @@ One AES-GCM key should not protect more than about 2^34.5 blocks, the figure TLS
 | PCIe 6.0 x16 | 28.7 million | 2^32.8 | 3.3× | 2 |
 | PCIe 7.0 x16 | 57.5 million | 2^33.8 | 1.7× | 0 |
 
-([tools/rcalc.py](../tools/rcalc.py) prints this table for any width and era.)  The *grace* is how many further eras a key may serve when its successor is late.  The datapath holds the limit itself: a lane that has sealed or opened (1 + grace) eras of cells under one key wipes it, whatever firmware does.  `K0` is held to a tighter one: eras are short while a guard still sends under `K0` ([section 4.3](#43-eras-and-the-hand-over-of-keys)), and a run that has no era key after one full era's worth of cells is abandoned.
+([tools/rcalc.py](../tools/rcalc.py) prints this table for any width and era.)  The *grace* is how many further eras a key may serve when its successor is late.  The datapath holds the limit itself: a lane wipes its key once it has sealed or opened (1 + grace) eras of cells since that key was armed, however late firmware acts.  Firmware arms each key only once, since every new key is numbered above the earlier ones, so this bounds the cells under any one key ([`formal/`](../formal), `KeySwitch.handover_cells_per_key_le`, for the sending lane).  `K0` is held to a tighter one: eras are short while a guard still sends under `K0` ([section 4.3](#43-eras-and-the-hand-over-of-keys)), and a run that has no era key after one full era's worth of cells is abandoned.
 
 ## 3. The era exchange
 
@@ -419,7 +419,7 @@ Each is tested by a threat scenario ([section 9](#9-tests)).  Where a theorem pr
 - An accelerator that varies the sizes, addresses, headers and order of its sealed writes shows the host the same thing as one that does not.
 - A host that alters, splices or invents sealed records gets none of them restored.
 
-**Against a guard's own firmware failing.**  A key is not used past its limit (`KeySwitch.cells_per_key_le`, `Params.grace_fits_usage_limit`) and no data is sealed under `K0`, with the control plane hung.
+**Against a guard's own firmware failing.**  A key is not used past its limit (`KeySwitch.handover_cells_per_key_le`, `Params.grace_fits_usage_limit`) and no data is sealed under `K0`, with the control plane hung.
 
 **What this does not cover.**  A guard whose firmware is malicious holds the long-term secrets and is outside the model.  Side channels of the accelerator that do not pass through PCIe (power, timing of sealed traffic within the count per interval, sideband pins) are outside this protocol; the sidebands are a hardware matter.  And the guarded profile bounds readable output only if the accelerator's software sends bulk data through the sealed window: defining that with a vendor is the largest open item.
 

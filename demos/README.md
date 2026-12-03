@@ -136,13 +136,17 @@ demos/
 │                      KIT.md     reference for page authors
 │                      fixture/   a test page with synthetic data (never bundled)
 ├── edge/            index.html, edge.js (draws the block grid, from outside and inside), data/ (the recordings)
-└── guard/           index.html, guard.js and guard.css (draw the cell tape from outside and inside, the
-                     budget chart and the requests and writes), data/ (the recordings)
+├── guard/           index.html, guard.js and guard.css (draw the cell tape from outside and inside, the
+│                    budget chart and the requests and writes), data/ (the recordings)
+├── gallery/         the demos as Markdown pages with screenshots, for browsing on GitHub (generated:
+│                    python3 demos/gallery/make_gallery.py after make demo-data)
+└── pacifai-tabs.json   the site tabs demo_publish.py and the gallery put around the demos
 
 edge/tests/demo_record.c    records the edge demo  (make -C edge/tests demo-data)
 guard/tests/demo_record.c   records the guard demo (make -C guard demo-data)
 tools/demo_check.py         validates the recordings
 tools/demo_bundle.py        builds demos/dist
+tools/demo_publish.py       bundles the demos into another site
 ```
 
 - **To restyle both demos**, edit the token block at the top of `shared/demo.css`.

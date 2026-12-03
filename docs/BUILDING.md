@@ -34,7 +34,8 @@ cds_link/
 │   ├── CdsLink/             one file per group of properties; Guard/ holds the guard's
 │   └── scripts/             the axioms check and the K0 key-row demonstration
 ├── demos/                   the two replay demos: the kit, the pages and the recorded traces
-├── tools/                   link_budget.py, rcalc.py, guard_keygen.c, tlp.py, demo_check.py, demo_bundle.py
+├── tools/                   link_budget.py, rcalc.py, guard_keygen.c, tlp.py, demo_check.py, demo_bundle.py,
+│                            demo_publish.py
 └── secure_cds_C.xcodeproj   the Xcode project: the folders above, and schemes that run `make`
 ```
 
@@ -55,7 +56,7 @@ Every target is available from the repository's top directory; `make help` lists
 
 | Target | What it does |
 |---|---|
-| `make` | builds `core/primitives/libcrypto.a`, `edge/cdslink`, `guard/softguard/softguard` and `tools/guard_keygen` |
+| `make` | builds `core/primitives/libcdscrypto.a`, `edge/cdslink`, `guard/softguard/softguard` and `tools/guard_keygen` |
 | `make test` | every suite: the 13 [primitives](../core/primitives) test programs, the 11 [edge](../edge/tests) unit-test programs, the 6 [guard](../guard) test programs, then the edge link's end-to-end tests (two real peers over loopback: an adversarial relay, the move of the data rows onto era keys, restarts of either end, replay of an earlier run, the persisted counters) |
 | `make unit` | the same without the end-to-end tests: no network, no real-time priority needed |
 | `make longtest` | the primitives tests over far more inputs (about a minute) |
@@ -101,5 +102,5 @@ In Xcode, open `cds_link.xcworkspace`: the schemes `all`, `test`, `guard` and `p
 
 - **Hardware.**  The guard has no RTL in this repository; `guard/model` is what RTL would be checked against.
 
-# Note
-Much of this code is Claude generated from author designs.  The edge link, the primitives it uses and its proofs have also been manually checked by the author; the guard, its proofs and the version-10 additions under `core/` are new and have not been yet.
+---
+*Much of this code is Claude generated from the author's designs.  The edge link, the primitives it uses and its proofs have also been manually checked by the author; the guard, its proofs and the version-10 additions under `core/` are new and have not been checked yet.*

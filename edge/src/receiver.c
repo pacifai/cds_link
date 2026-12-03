@@ -74,7 +74,7 @@ static int open_receiving_socket(uint16_t port)
 /**
  * Takes every era key the engine has delivered for the current run into the
  * table.  A key's arrival changes no alarm state: the stall clock restarts
- * only when a packet opens under an era key, so a holder of K0 feeding
+ * only when a new packet opens under an era key, so a holder of K0 feeding
  * ciphertexts that decapsulate to useless keys cannot keep it quiet.
  */
 static void drain_keys(receiver_t *receiver)
@@ -440,7 +440,6 @@ static void process_packet(receiver_t *receiver, const uint8_t *bytes, size_t si
                 receiver->last_keyed_era = era;
                 receiver->have_keyed_era = true;
             }
-            receiver->stall_seen = receiver->seen;    /* a packet under an era key: the stall clock restarts */
         } else {
             if (index < channel->k) {
                 receiver->stats.bootstrap_packets++;
@@ -464,6 +463,12 @@ static void process_packet(receiver_t *receiver, const uint8_t *bytes, size_t si
     case RX_LATE:     receiver->stats.late++;     return;
     case RX_REPEATED: receiver->stats.repeated++; return;
     case RX_DRAIN_FIRST:                          return;   /* not reached: the loop above */
+    }
+    if (under_era_key) {
+        /* A new packet under an era key: the stall clock restarts.  Only a new one: a repeat, which
+         * an attacker can replay at will while the window waits on its block, proves nothing
+         * (PROTOCOL-edge.md 5.6). */
+        receiver->stall_seen = receiver->seen;
     }
     if (!key_row && !under_era_key) {
         rx_window_mark_k0(&receiver->window, block_id, index);   /* this block carries no data (4.2) */

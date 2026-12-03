@@ -1,6 +1,7 @@
-# Secure link (fixed-rate, encrypted, erasure-coded)
+# edge
+## The edge link's C peer: fixed-rate, encrypted, erasure-coded
 
-This folder is one end of the link as one program, `cdslink`.  Each end sends one channel and receives the other: the **external** sends the forward channel and receives the backward one, the **enclave** the reverse.  It implements the protocol in [`../SPEC/PROTOCOL-edge.md`](../SPEC/PROTOCOL-edge.md), shared byte for byte with the Python reference in [`../ref`](../ref).
+This folder is one end of the edge link as one program, `cdslink`.  Each end sends one channel and receives the other: the **external** sends the forward channel and receives the backward one, the **enclave** the reverse.  It implements the protocol in [`../SPEC/PROTOCOL-edge.md`](../SPEC/PROTOCOL-edge.md), shared byte for byte with the Python reference in [`../ref`](../ref).
 
 Its main use joins a weight enclave, a subnet that holds model weights, to an agents subnet whose agents send it requests: the enclave runs the enclave role, the agents subnet's gateway the external role.  The two are usually on one local network and may be across a wide-area one; the link is made to cross the open Internet, and the same link joins data centers over the Internet or some other networking infrastructure.  The backward channel, which leaves the enclave, is held to a low rate that bounds what can leak out through the link; it carries the model's answers, shared by every agent.  The forward channel enters the enclave and can be much faster, or, when the external holds weights too (another data center), is turned down to its floor of about 1 Mbit/s (PROTOCOL-edge.md, "Where the link runs").
 
@@ -46,9 +47,8 @@ edge/
 ├── include/         one header per module, plus constants.h, ring.h, platform.h, util.h
 ├── src/             one source per module
 │   └── platform/    common.c, sender_linux.c, sender_mac.c
-└── tests/           unit tests (test_*.c, one per module), test_link.c (end to end),
-                     test_scale.c (throughput and latency), interop.sh (against the Python);
-                     see tests/README.md
+└── tests/           unit and end-to-end tests, interop with the Python, the threat suite, the sweep,
+                     the per-packet benchmark and the demo recorder; see tests/README.md
 ```
 
 | File | Role in the link |
@@ -80,12 +80,13 @@ make test       # the tests in tests/ (see the README there)
 make clean
 ```
 
-`make` builds the crypto primitives in [`../core/primitives`](../core/primitives) first, then links `libcrypto.a`.  The repository root's Makefile runs every suite together (`make help` there).
+`make` builds the crypto primitives in [`../core/primitives`](../core/primitives) first, then links `libcdscrypto.a`.  The repository root's Makefile runs every suite together (`make help` there).
 
 ```sh
-./cdslink --role enclave|external --key-file F --psk-share-file F --listen PORT --dest IP:PORT --pps N
-          [--mode pq] [--cpu N] [--counter-file F] [--high-water-file F]
-          [--exit-after-eof] < input > output
+./cdslink --role enclave|external (--key-file F --psk-share-file F | --secret PHRASE)
+          --listen PORT --dest IP:PORT --pps N
+          [--mode pq] [--cpu N] [--counter-file F] [--high-water-file F] [--exit-after-eof]
+          [--peer-pps N] [--insecure-k0-data] < input > output
 ```
 
 | Option | Meaning |
@@ -97,12 +98,12 @@ make clean
 | `--insecure-k0-data` | testing only: send data under `K0`, for a peer with no partner (the single-peer timing tests) |
 | `--listen PORT` | the UDP port to receive on |
 | `--dest IP:PORT` | where the other end receives |
-| `--pps N` | packets per second on the channel this end sends (presets: 2,000 forward, 500 backward).  On a channel that leaves an enclave this is the exfiltration bound, set by the leak that is acceptable; on one that enters, by what the hosts sustain.  The lowest are 220 forward and 250 backward (see "Across the network").  Eras are sized from the rate (the preset's length in seconds, longer at low rates), so the other end must be given the same number as `--peer-pps` |
+| `--pps N` | packets per second on the channel this end sends (presets: 2,000 forward, 500 backward).  On a channel that leaves an enclave this is the exfiltration bound, set by the leak that is acceptable; on one that enters, by what the hosts sustain.  The floors are 220 forward and 125 to 250 backward, depending on the forward rate (see "Across the network").  Eras are sized from the rate (the preset's length in seconds, longer at low rates), so the other end must be given the same number as `--peer-pps` |
+| `--peer-pps N` | the other end's packet rate, which must equal that end's `--pps`: it sets the era length of the channel this end receives and times the silence alarm; default: the preset of the channel it receives (2,000 forward, 500 backward) |
 | `--mode pq` | the exchange: X25519 with ML-KEM-768, the quantum-safe mode.  It is the default, so the option can be left out.  `classical` (X25519 alone) is deprecated and switched off: the program refuses it unless it was built with `CLASSICAL_MODE` on ([`include/constants.h`](include/constants.h) section 8), as the tests build it |
 | `--cpu N` | the core for the transmit thread (Linux; chosen automatically if absent) |
 | `--counter-file F` | persists this end's packet counter across restarts |
 | `--high-water-file F` | persists the highest counter accepted from the peer |
-| `--peer-pps N` | the other end's packet rate, which must equal that end's `--pps`: it sets the era length of the channel this end receives and times the silence alarm; default: the preset of the channel it sends (2,000 forward, 500 backward) |
 | `--exit-after-eof` | exit once standard input has ended and everything fed has been sent |
 
 Standard input goes out on the channel this role sends; what is recovered from the channel it receives comes out on standard output.  Ctrl-C or `kill` ends the run cleanly.  On Linux the transmit thread's real-time priority and locked memory usually need root, `CAP_SYS_NICE` and `CAP_IPC_LOCK`, or matching `ulimit`s; on macOS an ordinary user can have both.
@@ -128,7 +129,7 @@ Between a weight enclave and its agents subnet the path is usually one local net
 - **An enclave's budget.**  The limit belongs to the enclave, or the data center, not to a link: bounds add over its links.  Each link counts for what its leaving channel puts on the wire, 128 kB a second at the backward preset, or for its application data, 51 kB a second, where its sender is trusted hardware (PROTOCOL-edge.md, "An enclave's budget"; both proved under stated assumptions, [`../formal/`](../formal) `Exfil.lean`).  [`../tools/link_budget.py`](../tools/link_budget.py) adds an enclave's links up, sets the sum against a budget, and checks each link's pair of rates:
 
   ```sh
-  # a data center, which holds weights at both ends of a link: the enclave on two links and the external on one; its 1 TB must take a year to leave
+  # a data center on three links (the enclave on two, the external on one) whose 1 TB of weights must hold out a year
   python3 ../tools/link_budget.py --hold-days 365 enclave:250:2000 enclave:250:2000 external:220:500
   ```
 

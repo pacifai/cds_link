@@ -980,10 +980,14 @@ class Peer:
         # packet -- including K0 when the link has fallen back (PROTOCOL-edge.md 4.2 step 6).
         for g in [g for g in self._rx_keys if g < era - cfg.keep_eras + 1]:
             del self._rx_keys[g]
+        # Only a packet not already held counts as progress: a repeat, which an attacker can replay
+        # at will while the block it belongs to is still awaited, restarts no clock (5.6).
+        fresh = index not in sess.blocks.get(block_id, ())
         if index >= self.rkey_rows:
             if key_is_era:
                 self.rx["max_used_gen"] = max(self.rx["max_used_gen"], era)
-                self._key_time = now                       # a packet under an era key: the stall clock restarts
+                if fresh:
+                    self._key_time = now                   # a new packet under an era key: the stall clock restarts
             else:
                 self.rx["bootstrap_pkts"] += 1
         phi = now - counter * cfg.interval
@@ -1075,7 +1079,7 @@ class Peer:
                     for g in [g for g in self._rx_keys if g < num - self.rcfg.keep_eras + 1]:
                         del self._rx_keys[g]
                     self.rx["eras_keyed"] += 1
-                    # The stall clock restarts only when a packet opens under an era key (process),
+                    # The stall clock restarts only when a new packet opens under an era key (process),
                     # not here: a holder of K0 could feed ciphertexts that yield useless keys.
         for key in [k_ for k_ in self._reasm if k_[1] < num - 3]:
             del self._reasm[key]

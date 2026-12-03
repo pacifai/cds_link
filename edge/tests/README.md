@@ -1,6 +1,6 @@
-# Tests for the secure link
+# Tests for the edge link
 
-Eleven unit-test programs (one of them built twice), one end-to-end program of twelve tests, an interop script, a throughput and latency sweep, a per-packet benchmark, a threat suite and the recorder of the edge replay demo.  All of them can also be run from the repository root (`make test`, `make unit`, `make link`, `make interop`, `make scale`, `make bench-link`, `make threats`, `make asan`, `make tsan`; see `make help` there).
+Eleven unit-test programs from ten sources (`test_modes.c` is built twice), one end-to-end program of twelve tests, an interop script, a throughput and latency sweep, a per-packet benchmark, a threat suite and the recorder of the edge replay demo.  All of them can also be run from the repository root (`make test`, `make unit`, `make link`, `make interop`, `make scale`, `make bench-link`, `make threats`, `make asan`, `make tsan`; see `make help` there).
 
 ## Layout
 
@@ -16,7 +16,7 @@ tests/
 ├── test_threats.c  the threat suite: one scenario per adversary capability
 ├── bench_link.c    processor time per packet and per era's key exchange (a measurement)
 ├── demo_record.c   records the scenarios of the edge replay demo (demos/edge/data)
-├── link_sim.h      both ends of the link in one process, for the three above
+├── link_sim.h      both ends of the link in one process, for test_threats, bench_link and demo_record
 └── interop.sh      the C peer against the Python reference in ../../ref
 ```
 
@@ -115,9 +115,9 @@ make scale SCALE_ARGS="--pps-list 1000,2000 --seconds 10 --load 0.5 --batch-ms 0
 
 ## Threat suite (`make threats`)
 
-[`test_threats.c`](test_threats.c) is the C counterpart of `ref/link_tests.py threats`: the same 24 scenarios, one per capability of the adversary in the [threat model](../../ref/README.md#threat-model).  It runs quantum-safe mode; `make CLASSICAL=1 threats` runs classical mode.  Each is reported **PASS** (the protocol held), **GAP** (a documented weakness, shown on every run) or **FAIL** (unexpected), with the evidence on the same line; the exit status is non-zero only for a FAIL.  Expect no FAIL and no GAP in quantum-safe mode; a classical run shows two GAPs (a quantum adversary with the PSK, passive and active), as in the Python.  It takes about 15 seconds and is not part of `make test`.
+[`test_threats.c`](test_threats.c) is the C counterpart of `ref/link_tests.py threats`: the same 25 scenarios, one per capability of the adversary in the [threat model](../../ref/README.md#threat-model).  It runs quantum-safe mode; `make CLASSICAL=1 threats` runs classical mode.  Each is reported **PASS** (the protocol held), **GAP** (a documented weakness, shown on every run) or **FAIL** (unexpected), with the evidence on the same line; the exit status is non-zero only for a FAIL.  Expect no FAIL and no GAP in quantum-safe mode; a classical run shows two GAPs (a quantum adversary with the PSK, passive and active), as in the Python.  It takes about 15 seconds and is not part of `make test`.
 
-**Offline scenarios (22).**  Both ends of the link run in the test process, built from the program's own sources: [`link_sim.h`](link_sim.h), shared with the per-packet benchmark, `#include`s `peer.c`, `sender.c` and `receiver.c`, so it can call their per-packet functions (`prepare`, `process_packet`, `publish_era`, `drain_keys`) with no sockets and no threads.  A simulator plays the network.  It takes each packet the transmit side prepares, passes it through an adversary and on to the other end's receive path, and steps each end's engine every simulated millisecond.  Forward and backward packets go 4:1, the ratio of the presets' rates.  Channels, eras and every other constant are the presets of `constants.h`.  Inside `receiver.c`, delivered bytes go to a buffer per end and every AEAD open is counted, so a scenario can show that a packet was dropped before any cryptography.  These scenarios are deterministic apart from the key material:
+**Offline scenarios (23).**  Both ends of the link run in the test process, built from the program's own sources: [`link_sim.h`](link_sim.h), shared with the per-packet benchmark, `#include`s `peer.c`, `sender.c` and `receiver.c`, so it can call their per-packet functions (`prepare`, `process_packet`, `publish_era`, `drain_keys`) with no sockets and no threads.  A simulator plays the network.  It takes each packet the transmit side prepares, passes it through an adversary and on to the other end's receive path, and steps each end's engine every simulated millisecond.  Forward and backward packets go 4:1, the ratio of the presets' rates.  Channels, eras and every other constant are the presets of `constants.h`.  Inside `receiver.c`, delivered bytes go to a buffer per end and every AEAD open is counted, so a scenario can show that a packet was dropped before any cryptography.  These scenarios are deterministic apart from the key material:
 
 | Scenario | What a pass shows |
 |---|---|
@@ -136,6 +136,7 @@ make scale SCALE_ARGS="--pps-list 1000,2000 --seconds 10 --load 0.5 --batch-ms 0
 | key rows at public positions | with the era key held, destroying every key row is repaired and keys keep coming; without it, destroying key rows and repairs starves the receiver and raises the stall alarm, and it recovers once the drops stop |
 | loss detection | a half-delivered block is given up after `LOSS_TIMEOUT_BLOCKS` blocks' worth of later packets, not before, and nothing else is reported lost |
 | delaying the stream | blocks held back and released in bursts are all delivered |
+| replaying a packet the window waits on | one recorded data row of an incomplete block, replayed for two and a half stall intervals, is counted as a repeat each time and does not keep the stall alarm quiet: it fires twice |
 | a quantum adversary with the PSK (passive, active) | classical mode: GAP, the attacker reads and poses as either end.  Quantum-safe mode: without an ML-KEM identity key or the pair secret it can neither read nor key an era, though the same attempt with the real keys succeeds |
 
 Two scenarios test what the C does where it differs from the Python.  The C receiver has no clock in its data path.  So the Python's "time-based loss detection" is **loss detection** by later packets here, and the Python's "delaying the stream" also requires a delay alarm, which the C receiver does not have; here it checks delivery only.
@@ -154,7 +155,7 @@ make CLASSICAL=1 threats                     # classical mode: the two documente
 
 ## Per-packet benchmark (`make bench-link`)
 
-[`bench_link.c`](bench_link.c) is the C counterpart of `ref/link_tests.py bench`, and prints Table 3 (quantum-safe) of `Overview.pptx` in the slides' rows; `make CLASSICAL=1 bench-link` prints Table 1 (classical).  It uses the threat suite's in-process link ([`link_sim.h`](link_sim.h)): once both directions are under era keys, it times, per packet and per direction, the transmit thread's work for one tick (`count_sent_symbol` and `prepare`: coding and sealing the next packet, without the `send()` call), the receive path (`drain_keys` and `process_packet`) with nothing lost, and the receive path with 10 % of packets dropped at random, so that Reed–Solomon decoding rebuilds them.  The other direction keeps running between timed packets and the engines step every simulated millisecond, outside the timed regions.  Each figure is the median of 7 rounds of 1,200 (forward) or 800 (backward) packets.  The max packet rate is one million divided by the slower of sending and receiving with loss, as in the Python; the raw rate is that times the packet size.
+[`bench_link.c`](bench_link.c) is the C counterpart of `ref/link_tests.py bench`, and prints Table 3 (quantum-safe) of [`Overview.pptx`](../../docs/Overview.pptx) in the slides' rows; `make CLASSICAL=1 bench-link` prints Table 1 (classical).  It uses the threat suite's in-process link ([`link_sim.h`](link_sim.h)): once both directions are under era keys, it times, per packet and per direction, the transmit thread's work for one tick (`count_sent_symbol` and `prepare`: coding and sealing the next packet, without the `send()` call), the receive path (`drain_keys` and `process_packet`) with nothing lost, and the receive path with 10 % of packets dropped at random, so that Reed–Solomon decoding rebuilds them.  The other direction keeps running between timed packets and the engines step every simulated millisecond, outside the timed regions.  Each figure is the median of 7 rounds of 1,200 (forward) or 800 (backward) packets.  The max packet rate is one million divided by the slower of sending and receiving with loss, as in the Python; the raw rate is that times the packet size.
 
 Two differences from the Python's table are worth knowing.  The C does the era's key exchange on the main thread, so unlike in the Python it is not part of the per-packet figures; it is timed on its own (one key generation, encapsulation and decapsulation, both ends together).  And the in-house X25519 is slow, about 0.5 ms an operation against OpenSSL's tens of microseconds, so the classical key exchange takes milliseconds in C where the Python takes about 360 µs.  The notes under each table give the range over the rounds and the blocks the random loss cost against the number expected by chance (more than `r` of a block's `m` packets lost).  It takes a few seconds and needs no privileges; run it on an otherwise idle machine.
 
@@ -187,6 +188,8 @@ make asan       # unit tests under AddressSanitizer + UndefinedBehaviorSanitizer
 make tsan       # stream and ring under ThreadSanitizer
 make scale      # the throughput and latency sweep (a measurement)
 make threats    # the threat suite
+make bench-link # the per-packet benchmark (a measurement)
+make demo-data  # record the edge replay demo
 make clean
 ```
 

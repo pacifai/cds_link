@@ -245,6 +245,39 @@ def accepted_baseline(mode, seed, msg, ticks=300):
 
 
 # ----------------------------------------------------------------------------- threat scenarios
+def replay_awaited_packet(mode):
+    """Scenario 23: an attacker drops everything and replays one recorded data row of the block the
+    receiver is waiting on (short of k symbols, nothing later received).  The replay is not late, so
+    it opens under the era key every time, but only a packet the receiver had not already received
+    restarts the stall clock, so the alarm still comes once per stall interval (PROTOCOL-edge.md 5.6)."""
+    with VirtualClock() as clock:
+        sim = Sim(mode, seed=31, clock=clock)
+        enc, ext = sim.enclave, sim.external
+        alarms = []
+        enc.on_alarm = lambda kind, detail: alarms.append(kind)
+        sim.key_up()
+        cfg, rows = ext.scfg, ext.key_rows
+        for _ in range(10 * cfg.m * cfg.era_blocks):
+            if ext._counter % cfg.m == 0 and ext._counter // cfg.m // cfg.era_blocks in enc._rx_keys:
+                break                                   # a block boundary in an era keyed at both ends
+            sim.fwd(1)
+        sim.fwd(rows)                                   # the next block's key rows...
+        accepted0, k0_0 = enc.rx["accepted"], enc.rx["bootstrap_pkts"]
+        recorded = sim.fwd(1)[0]                        # ...and its first data row; then nothing gets through
+        keyed = enc.rx["accepted"] == accepted0 + 1 and enc.rx["bootstrap_pkts"] == k0_0
+        stall_s = enc.rcfg.stall_eras * enc.rcfg.era_blocks * enc.rcfg.m * enc.rcfg.interval
+        late0, t0, n = enc.rx["late"], clock.now, 0
+        while clock.now - t0 < 2.5 * stall_s:
+            clock.advance(cfg.interval)
+            enc.process(recorded); n += 1
+        opened = enc.rx["late"] == late0 and enc.rx["accepted"] == accepted0 + 1 + n
+        n_alarms = alarms.count("stall")
+    ok = keyed and opened and n_alarms == 2
+    return ("Replaying a packet the window waits on", "PASS" if ok else "FAIL",
+            f"everything dropped but one recorded data row of a block short of k, replayed {n} times over 2.5 stall "
+            f"intervals: every replay opened under the era key, none restarted the stall clock, stall alarm x{n_alarms}")
+
+
 def scenario_results(mode):
     R = []
 
@@ -815,6 +848,10 @@ def scenario_results(mode):
             "forged; and even with its frames handed straight to the reassemblers, its CT gives the enclave a different "
             "era key and the external, which took its substituted EK, seals data it cannot read (it can with the "
             "enclave's keys, so the attempt was otherwise right): reading, injecting or altering needs an identity key")
+
+    # 23. Replaying a packet the window waits on, to keep the stall alarm quiet --------
+    name, status, ev = replay_awaited_packet(mode)
+    rec(name, status, ev)
     return R
 
 

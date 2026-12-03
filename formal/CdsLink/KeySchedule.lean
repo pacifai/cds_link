@@ -1,46 +1,57 @@
+import CdsLink.Params
+
 /-!
 # The key schedule (PROTOCOL-edge.md 2, 4.1, 4.2; `schedule.c`, `era.c`, `receiver.c`, `sender.c`)
 
-* `dk_available`: the `dk` table of `KEEP_DK + 1 = 4` slots indexed by `era mod 4`,
-  filled ahead of the transmit era and retired by `engine_retire`, still holds `dk_j`
-  at every own era from `j` to `j + KEEP_DK - 1`.  `dk_sound`: era `j`'s key pair only
-  ever sits in slot `j mod 4`.  That slot can also hold an era four or more away, so a
+* `dk_available`: the `dk` table has `KEEP_DK + 1 = 4` slots, indexed by `era mod 4`.  It is
+  filled ahead of the transmit era, and its entries are retired by `engine_retire`.  It still
+  holds `dk_j` at every own era from `j` to `j + KEEP_DK - 1`.  `dk_sound`: the key pair of era
+  `j` only ever sits in slot `j mod 4`.  That slot can also hold an era four or more away, so a
   lookup must check the era tag, as `schedule_on_peer_ct` does (`dks[i].j == j`).
-* `eraKey_sound`, `eraKey_retired`: the receive side's table of `KEEP_ERAS = 4` era
-  keys returns only the key of the era asked for, and after an authenticated packet of
-  era `e` holds no key of an era `≤ e - 4` (forward secrecy by the peer's counter).
-* `key_choice_exact`: the receiver's rule "key row: `K0`; else `K_g` if held, else
-  `K0`" opens exactly what the sender sealed, except a row whose era key the receiver
-  lacks (counted `not_ready`).
-* `no_app_under_K0`: the sender never puts application data in a key row or in a row
-  sealed under `K0` (without `--insecure-k0-data`).
+* `eraKey_sound`, `eraKey_retired`: the receiver's table of `KEEP_ERAS = 4` era keys returns
+  only the key of the era asked for.  After an authenticated packet of era `e`, the table holds
+  no key of an era `≤ e - 4` (forward secrecy by the peer's counter).
+* `key_choice_exact`: the receiver's rule is "`K0` for a key row; otherwise `K_g` if held, and
+  `K0` if not".  It opens exactly what the sender sealed, except a row whose era key the
+  receiver lacks (such a row is counted as `not_ready`).
+* `no_app_under_K0`: unless `--insecure-k0-data` is set, the sender never puts application data
+  in a key row or in a row sealed under `K0`.
+
+Assumptions:
+
+* A key pair's contents are a function of its era (one pair is generated per era), so a table
+  slot is modelled by the era whose key it holds.
+* The `dk` table is modelled from the run's first era onwards.  The transmit thread may enter
+  its next era at any time (`tick`), and preparation runs at most one era ahead of it.
+* `key_choice_exact` assumes that the receiver holds an era key only for eras the sender
+  prepared.  A genuine `CT` gives this, by the AEAD and `Symbolic.era_secret_agrees`.
 -/
 
 namespace CdsLink.KeySchedule
 
 /-! ## Own decapsulation keys (`schedule_t.dks`, `core/src/schedule.c`) -/
 
-/-- The `dk` table: slot `i` holds the era whose key pair sits there, if any.  A key's
-contents are a function of its era (it is generated once per era), so the tag is all
-that matters. -/
+/-- The `dk` table, in which slot `i` holds the era whose key pair sits there, if any.  A key's
+contents are a function of its era (one is generated per era), so the era tag is all that
+matters. -/
 structure Dk where
   slot     : Nat → Option Nat    -- slots 0..3
   prepared : Nat                 -- `prepared_era`
   tx       : Nat                 -- `tx_era`
   base     : Nat                 -- the first era of this run
 
-/-- `KEEP_DK = 3` (`core/include/schedule.h`). -/
-def keepDk : Nat := 3
+-- `keepDk` is `KEEP_DK = 3`, defined once in `CdsLink.Params`.
 
 inductive DkStep : Dk → Dk → Prop
-  /-- `prepare_ahead` → `engine_prepare(prepared + 1)`, only while `prepared ≤ tx`. -/
+  /-- `prepare_ahead` prepares the next era with `engine_prepare(prepared + 1)`, and does so
+  only while `prepared ≤ tx`. -/
   | prepare (d : Dk) (h : d.prepared ≤ d.tx) :
       DkStep d { d with prepared := d.prepared + 1,
                         slot := fun i => if i = (d.prepared + 1) % (keepDk + 1) then some (d.prepared + 1)
                                          else d.slot i }
   /-- The transmit thread enters its next era. -/
   | tick (d : Dk) : DkStep d { d with tx := d.tx + 1 }
-  /-- `engine_retire(tx)`: wipe `dk_j` with `j + (KEEP_DK - 1) < tx`. -/
+  /-- `engine_retire(tx)`: wipe every `dk_j` with `j + (KEEP_DK - 1) < tx`. -/
   | retire (d : Dk) :
       DkStep d { d with slot := fun i => match d.slot i with
                                         | some j => if j + (keepDk - 1) < d.tx then none else some j
@@ -48,15 +59,22 @@ inductive DkStep : Dk → Dk → Prop
 
 def lookupDk (d : Dk) (j : Nat) : Prop := ∃ i, i < keepDk + 1 ∧ d.slot i = some j
 
+/-- The invariant of the `dk` table. -/
 structure DkInv (d : Dk) : Prop where
+  /-- A slot holds only an era that is congruent to the slot's index mod 4 and was prepared in
+  this run. -/
   tag    : ∀ i j, d.slot i = some j → j % (keepDk + 1) = i ∧ d.base ≤ j ∧ j ≤ d.prepared
+  /-- Every prepared era not yet due for retirement is in its slot. -/
   avail  : ∀ j, d.base ≤ j → j ≤ d.prepared → d.tx ≤ j + (keepDk - 1) → d.slot (j % (keepDk + 1)) = some j
+  /-- Preparing is at most one era ahead of transmitting. -/
   ahead  : d.prepared ≤ d.tx + 1
   base_le : d.base ≤ d.prepared
 
-/-- The run's first era prepared, transmit in it (`peer_start`). -/
+/-- The table at the start of a run (`peer_start`): the run's first era `e0` is prepared, and
+the transmit thread is in it. -/
 def dkInit (e0 : Nat) : Dk :=
-  ⟨fun i => if i = e0 % (keepDk + 1) then some e0 else none, e0, e0, e0⟩
+  { slot := fun i => if i = e0 % (keepDk + 1) then some e0 else none,
+    prepared := e0, tx := e0, base := e0 }
 
 theorem dkInv_init (e0 : Nat) : DkInv (dkInit e0) := by
   refine ⟨?_, ?_, ?_, ?_⟩
@@ -125,33 +143,35 @@ theorem dkInv_reach {e0 : Nat} {d : Dk} (h : DkReach (dkInit e0) d) : DkInv d :=
   | refl => exact dkInv_init e0
   | step _ hs ih => exact dkInv_step ih hs
 
-/-- **`dk_j` is held from own era `j` through `j + KEEP_DK - 1`** (once prepared),
-so a `CT` that arrives within `KEEP_DK - 1` own eras of `EK(j)` can be opened
-(PROTOCOL-edge.md 4.1, "Era lengths and `KEEP_DK`"; the timing side is
-`Params.keep_dk_margin`). -/
+/-- No step changes the run's first era. -/
+theorem base_eq {e0 : Nat} {d : Dk} (h : DkReach (dkInit e0) d) : d.base = e0 := by
+  induction h with
+  | refl => rfl
+  | step _ hs ih => cases hs <;> exact ih
+
+/-- **Once prepared, `dk_j` is held from own era `j` through own era `j + KEEP_DK - 1`**, so a
+`CT` that arrives within `KEEP_DK - 1` own eras of `EK(j)` can be opened (PROTOCOL-edge.md 4.1,
+"Era lengths and `KEEP_DK`").  The timing side is `Params.keep_dk_margin`. -/
 theorem dk_available {e0 : Nat} {d : Dk} (h : DkReach (dkInit e0) d) (j : Nat)
-    (hb : e0 ≤ j) (hp : j ≤ d.prepared) (ht : d.tx ≤ j + (keepDk - 1)) : lookupDk d j := by
-  have hd := dkInv_reach h
-  have hbase : d.base = e0 := by
-    clear hd hb hp ht
-    induction h with
-    | refl => rfl
-    | step _ hs ih => cases hs <;> exact ih
-  exact ⟨j % (keepDk + 1), Nat.mod_lt _ (by decide), hd.avail j (hbase ▸ hb) hp ht⟩
+    (hb : e0 ≤ j) (hp : j ≤ d.prepared) (ht : d.tx ≤ j + (keepDk - 1)) : lookupDk d j :=
+  ⟨j % (keepDk + 1), Nat.mod_lt _ (by decide),
+    (dkInv_reach h).avail j (base_eq h ▸ hb) hp ht⟩
 
 /-- **Each key pair sits in the slot of its era**: slot `i` holds only eras `j` with
-`j mod 4 = i` (`schedule_prepare` writes era `j` to slot `j mod 4`).  The slot of era `j`
-may still hold `j - 4` before `j` is prepared, so this is not by itself a sound lookup by
-slot index; the C's lookup, `schedule_on_peer_ct`, matches the stored era (`dks[i].j == j`). -/
+`j mod 4 = i` (`schedule_prepare` writes era `j` to slot `j mod 4`).  Before era `j` is
+prepared, its slot may still hold era `j - 4`, so this theorem alone does not make a lookup by
+slot index sound.  The C's lookup, `schedule_on_peer_ct`, matches the stored era
+(`dks[i].j == j`). -/
 theorem dk_sound {e0 : Nat} {d : Dk} (h : DkReach (dkInit e0) d) (i j : Nat)
     (hs : d.slot i = some j) : j % (keepDk + 1) = i :=
   ((dkInv_reach h).tag i j hs).1
 
 /-! ## Peer era keys at the receiver (`receiver_t.era_keys`)
 
-`store` is `receiver.c` `drain_keys`, which takes each key the engine derived from a `CT` into
-slot `era mod 4`; `retireKeys` is `retire_era_keys`, and `eraKey` is `era_key`.  The silence
-alarm also wipes every key (`forget_era_keys`); that is not modeled, and it only removes keys. -/
+`store` models `drain_keys` in `receiver.c`, which puts each key that the engine derived from a
+`CT` into slot `era mod 4`.  `retireKeys` models `retire_era_keys`, and `eraKey` models
+`era_key`.  The silence alarm also wipes every key (`forget_era_keys`).  That wipe is not
+modelled; it only removes keys. -/
 
 def keepEras : Nat := 4
 
@@ -167,7 +187,8 @@ def retireKeys (t : EraKeys) (e : Nat) : EraKeys :=
     | some g => if g + keepEras ≤ e then none else some g
     | none => none
 
-/-- `era_key(era)`: the slot's key only if its tag is that era. -/
+/-- `era_key(era)`, which returns the key in the era's slot only if the slot's tag is that era.
+Here `eraKey` returns whether there is such a key. -/
 def eraKey (t : EraKeys) (g : Nat) : Bool := t (g % keepEras) == some g
 
 theorem eraKey_sound (t : EraKeys) (g : Nat) (h : eraKey t g = true) : t (g % keepEras) = some g := by
@@ -176,9 +197,9 @@ theorem eraKey_sound (t : EraKeys) (g : Nat) (h : eraKey t g = true) : t (g % ke
 theorem eraKey_store (t : EraKeys) (g : Nat) : eraKey (store t g) g = true := by
   simp [eraKey, store]
 
-/-- **Forward secrecy by the peer's counter**: after an authenticated packet of era `e`
-(under an era key or `K0`: the receiver retires on every authenticated packet of the
-current run), no key of an era `g` with `g + 4 ≤ e` remains. -/
+/-- **Forward secrecy by the peer's counter**: after an authenticated packet of era `e`, no key
+of an era `g` with `g + 4 ≤ e` remains.  The packet may be sealed under an era key or under
+`K0`, because the receiver retires keys on every authenticated packet of the current run. -/
 theorem eraKey_retired (t : EraKeys) (e i g : Nat) (h : retireKeys t e i = some g) :
     e < g + keepEras := by
   simp only [retireKeys] at h
@@ -189,7 +210,7 @@ theorem eraKey_retired (t : EraKeys) (e i g : Nat) (h : retireKeys t e i = some 
   · cases h
 
 /-- Storing the key of era `g + 4` evicts the key of era `g`: the table holds at most one
-key per residue of the era mod 4. -/
+key for each residue of the era mod 4. -/
 theorem eraKey_evicts (t : EraKeys) (g : Nat) : eraKey (store t (g + keepEras)) g = false := by
   simp [eraKey, store, keepEras]
 
@@ -198,21 +219,22 @@ theorem eraKey_evicts (t : EraKeys) (g : Nat) : eraKey (store t (g + keepEras)) 
 inductive Key | k0 | era (g : Nat)
   deriving DecidableEq
 
-/-- The sender's key for a row (`sender.c` `prepare`, `begin_era`): key rows under `K0`;
-data rows and repairs under the era key if one was made for the era, that is, if a peer `EK`
-was held when the era was prepared (`era.c` `engine_prepare`: `have_next && next_era == era`);
-otherwise under `K0`. -/
+/-- The key under which the sender seals a row (`sender.c` `prepare`, `begin_era`).  Key rows
+are sealed under `K0`.  Data rows and repairs are sealed under the era key if one was made for
+the era, that is, if a peer `EK` was held when the era was prepared (`era.c` `engine_prepare`:
+`have_next && next_era == era`), and under `K0` otherwise. -/
 def senderKey (keyRows i g : Nat) (prepared : Nat → Bool) : Key :=
   if i < keyRows then .k0 else if prepared g then .era g else .k0
 
-/-- The receiver's choice (`receiver.c` `process_packet`). -/
+/-- The key the receiver chooses to open a row (`receiver.c` `process_packet`): `K0` for a key
+row; otherwise the era key if it holds one, and `K0` if not. -/
 def receiverKey (keyRows i g : Nat) (holds : Nat → Bool) : Key :=
   if i < keyRows then .k0 else if holds g then .era g else .k0
 
-/-- **The receiver's rule is exact.**  If the receiver holds an era key only for eras the
-sender prepared (a `CT(g)` exists only for a prepared era, and with the genuine `CT` both
-sides derive the same `K_g`, `Symbolic.era_secret_agrees`), it chooses the sender's key
-for every row except a data row or repair of a prepared era whose key it lacks. -/
+/-- **The receiver's rule is exact.**  Suppose the receiver holds an era key only for eras the
+sender prepared.  (A `CT(g)` exists only for a prepared era, and with the genuine `CT` both
+sides derive the same `K_g`, by `Symbolic.era_secret_agrees`.)  Then the receiver chooses the
+sender's key for every row except a data row or repair of a prepared era whose key it lacks. -/
 theorem key_choice_exact (keyRows i g : Nat) (prepared holds : Nat → Bool)
     (hsound : ∀ g, holds g = true → prepared g = true) :
     receiverKey keyRows i g holds = senderKey keyRows i g prepared ↔
@@ -228,13 +250,15 @@ theorem key_choice_exact (keyRows i g : Nat) (prepared holds : Nat → Bool)
 inductive Content | key | app | dummy
   deriving DecidableEq
 
-/-- A source row's content: key frames in key rows; stream data only in a keyed era,
-when the stream has some; otherwise a decoy. -/
+/-- What the sender puts in a source row.  A key row carries key frames.  Any other row carries
+stream data when the stream has some and the row is sealed under an era key (or under any key
+with `insecureK0`, which is `--insecure-k0-data`), and a decoy otherwise. -/
 def rowContent (keyRows i : Nat) (key : Key) (streamHasData insecureK0 : Bool) : Content :=
   if i < keyRows then .key
   else if (insecureK0 || key != .k0) && streamHasData then .app else .dummy
 
-/-- **No application data under `K0`, and none in a key row.** -/
+/-- **No application data under `K0`, and none in a key row.**  With `insecureK0` false, a row
+that carries application data is not a key row and is sealed under its era key `K_g`. -/
 theorem no_app_under_K0 (keyRows i g : Nat) (prepared : Nat → Bool) (streamHasData : Bool) :
     rowContent keyRows i (senderKey keyRows i g prepared) streamHasData false = .app →
       keyRows ≤ i ∧ senderKey keyRows i g prepared = .era g := by

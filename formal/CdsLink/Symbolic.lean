@@ -1,49 +1,58 @@
 /-!
 # The key derivations in a symbolic (Dolev–Yao) model (PROTOCOL-edge.md 2, 5.6, 8)
 
-Messages are terms; the attacker derives new terms only by the rules of `Derives`:
+Messages are terms, and the attacker can derive new terms only by the rules of `Derives`:
 
-* X25519: from a scalar `a` and a public key `g^b`, the shared value `g^(ab)`.  Nothing
-  else: no discrete logarithm and no Diffie–Hellman shortcut (the CDH assumption), and a
-  shared value is the same term from either side.
-* ML-KEM: encapsulating needs the public key and the coins; decapsulating needs the
-  decapsulation key.  The shared secret is learnt in no other way (IND-CCA).
-* SHA-256 and HKDF: a hash of known terms; no inversion or collision (a random oracle).
-* A *quantum* attacker additionally takes discrete logarithms: `g^a` gives `a`.
-  ML-KEM, the hashes and the symmetric secrets (PSK shares, the pair secret) are unaffected.
+* X25519: from a scalar `a` and a public key `g^b`, the attacker gets the shared value
+  `g^(ab)`, and nothing else.  It cannot take discrete logarithms and has no other way to
+  compute a Diffie–Hellman value (the CDH assumption).  A shared value is the same term
+  whichever side computes it.
+* ML-KEM: encapsulating needs the public key and the coins, and decapsulating needs the
+  decapsulation key.  The shared secret cannot be learnt in any other way (IND-CCA).
+* SHA-256 and HKDF: the attacker can hash known terms, but cannot invert a hash or find a
+  collision (a random oracle).
+* A *quantum* attacker can also take discrete logarithms: from `g^a` it gets `a`.  ML-KEM,
+  the hashes and the symmetric secrets (the PSK shares and the pair secret) are unaffected.
 
-`good S q` is a set of terms closed under every rule, given known atoms `S`
-(`derives_good`); a term outside it cannot be derived.  Each negative theorem below is then
-a computation (`not_derives rfl`); each positive one is an explicit derivation.
+Given the set `S` of atoms the attacker knows, `good S q` is a set of terms closed under
+every rule (`derives_good`), so a term outside it cannot be derived.  Each negative theorem
+below is then just a computation (`not_derives rfl`), and each positive one is an explicit
+derivation.
 
-Atoms in the scenarios:
+The atoms used in the scenarios (their names are defined in `Atom` below):
 
-| atom | what it is |
-|---|---|
-| 0 | the sender's X25519 identity secret `s_S` |
-| 1 | the receiver's X25519 identity secret `s_R` |
-| 2 | the receiver's ephemeral X25519 secret `dk_j` (its public half begins `EK(j)`) |
-| 3 | the sender's fresh X25519 secret (its public half begins `CT`) |
-| 4 | the receiver's ephemeral ML-KEM decapsulation key (its public half is in `EK`) |
-| 5 | the sender's ML-KEM coins for `kem_ee` |
-| 6, 7 | PSK shares `a` and `b` |
-| 8 | the attacker's own X25519 secret |
-| 9 | the attacker's own ML-KEM decapsulation key |
-| 10 | the pair secret, in both ends' quantum-safe key files |
-| 11 | the sender's static ML-KEM decapsulation key (quantum-safe key file) |
-| 12 | the receiver's static ML-KEM decapsulation key (quantum-safe key file) |
-| 13 | the sender's coins for `kem_es`, encapsulated to the receiver's static key (in `CT`) |
-| 14 | the receiver's coins for `kem_se`, encapsulated to the sender's static key (in `EK`) |
-| 15 | the attacker's own coins |
+| atom | name | what it is |
+|---|---|---|
+| 0 | `senderIdX` | the sender's X25519 identity secret `s_S` |
+| 1 | `receiverIdX` | the receiver's X25519 identity secret `s_R` |
+| 2 | `receiverEphX` | the receiver's ephemeral X25519 secret `dk_j` (its public half is the start of `EK(j)`) |
+| 3 | `senderFreshX` | the sender's fresh X25519 secret (its public half is the start of `CT`) |
+| 4 | `receiverEphKem` | the receiver's ephemeral ML-KEM decapsulation key (its public half is in `EK`) |
+| 5 | `senderCoinsEE` | the sender's ML-KEM coins for `kem_ee` |
+| 6, 7 | `pskA`, `pskB` | PSK shares `a` and `b` |
+| 8 | `attackerX` | the attacker's own X25519 secret |
+| 9 | `attackerKem` | the attacker's own ML-KEM decapsulation key |
+| 10 | `pairSecret` | the pair secret, in both ends' quantum-safe key files |
+| 11 | `senderStaticKem` | the sender's static ML-KEM decapsulation key (quantum-safe key file) |
+| 12 | `receiverStaticKem` | the receiver's static ML-KEM decapsulation key (quantum-safe key file) |
+| 13 | `senderCoinsES` | the sender's coins for `kem_es`, encapsulated to the receiver's static key (in `CT`) |
+| 14 | `receiverCoinsSE` | the receiver's coins for `kem_se`, encapsulated to the sender's static key (in `EK`) |
+| 15 | `attackerCoins` | the attacker's own coins |
 
-A quantum-safe key file holds atoms 0 (or 1), 10 and 11 (or 12), plus PSK share `a`.  Every
-theorem below except `one_share_no_psk` hands the attacker the *whole* PSK, which is more than
+An end's quantum-safe key file holds that end's X25519 identity secret, the pair secret, its
+static ML-KEM key and PSK share `a` (`senderKeyFile`, `receiverKeyFile`).  Every theorem below
+except `one_share_no_psk` hands the attacker the *whole* PSK (`wholePsk`), which is more than
 a key file gives.
 
+Assumptions: those of the symbolic model listed above (CDH for X25519, IND-CCA for ML-KEM,
+hashes as random oracles).  Also, the attacker's knowledge is `know`: everything on the wire
+(`wire`) plus the secret atoms it is handed.  A secret it is not handed, such as an ephemeral
+key, is taken to have been wiped or never to have left its end.
+
 The terms follow `core/primitives/src/kdf.c`: `psk` is `kdf_psk_from_shares`, `staticSS` is
-`kdf_pq_static_secret` (or the X25519 static secret alone), `root` is `kdf_root`, `K0` and `Kg`
-are `kdf_packet_key` (with an all-zero secret for `K0`), and `ssC` and `ssQ` are
-`kdf_era_secret`.
+`kdf_pq_static_secret` (or, in classical mode, the X25519 static secret alone), `root` is
+`kdf_root`, `K0` and `Kg` are `kdf_packet_key` (with an all-zero secret for `K0`), and `ssC`
+and `ssQ` are `kdf_era_secret`.
 -/
 
 namespace CdsLink.Symbolic
@@ -54,11 +63,11 @@ inductive Msg where
   | pub   : Nat → Msg              -- the X25519 public key of a scalar
   | dh    : Nat → Nat → Msg        -- an X25519 shared value, kept with the smaller atom first
   | kpk   : Nat → Msg              -- an ML-KEM encapsulation key
-  | kct   : Nat → Nat → Msg        -- an ML-KEM ciphertext: to key `a`, with coins `r`
-  | kss   : Nat → Nat → Msg        -- its shared secret
+  | kct   : Nat → Nat → Msg        -- an ML-KEM ciphertext to key `a` with coins `r`
+  | kss   : Nat → Nat → Msg        -- the shared secret of that ciphertext
   | hash  : List Msg → Msg         -- SHA-256 / HKDF of the listed inputs
 
-/-- `X25519(a, g^b)`, the same term from either side. -/
+/-- `X25519(a, g^b)`, built so that it is the same term from either side (`mkDH_comm`). -/
 def mkDH (a b : Nat) : Msg := if a ≤ b then .dh a b else .dh b a
 
 theorem mkDH_comm (a b : Nat) : mkDH a b = mkDH b a := by
@@ -67,6 +76,40 @@ theorem mkDH_comm (a b : Nat) : mkDH a b = mkDH b a := by
   · omega
   · exfalso; omega
 
+/-! ## The atoms -/
+
+namespace Atom
+abbrev senderIdX         : Nat := 0
+abbrev receiverIdX       : Nat := 1
+abbrev receiverEphX      : Nat := 2
+abbrev senderFreshX      : Nat := 3
+abbrev receiverEphKem    : Nat := 4
+abbrev senderCoinsEE     : Nat := 5
+abbrev pskA              : Nat := 6
+abbrev pskB              : Nat := 7
+abbrev attackerX         : Nat := 8
+abbrev attackerKem       : Nat := 9
+abbrev pairSecret        : Nat := 10
+abbrev senderStaticKem   : Nat := 11
+abbrev receiverStaticKem : Nat := 12
+abbrev senderCoinsES     : Nat := 13
+abbrev receiverCoinsSE   : Nat := 14
+abbrev attackerCoins     : Nat := 15
+end Atom
+
+open Atom
+
+/-- The secrets in the sender's quantum-safe key file. -/
+abbrev senderKeyFile : List Nat := [senderIdX, pairSecret, senderStaticKem, pskA]
+/-- The secrets in the receiver's quantum-safe key file. -/
+abbrev receiverKeyFile : List Nat := [receiverIdX, pairSecret, receiverStaticKem, pskA]
+/-- Both PSK shares. -/
+abbrev wholePsk : List Nat := [pskA, pskB]
+/-- The attacker's own secrets, used for the keys and ciphertexts it substitutes. -/
+abbrev attackerOwn : List Nat := [attackerX, attackerKem, attackerCoins]
+
+/-- What the attacker can do: `Derives q K m` says that from the terms `K` it can compute `m`,
+using a quantum computer if `q` is true. -/
 inductive Derives (q : Bool) (K : Msg → Prop) : Msg → Prop
   | know  {m}   : K m → Derives q K m
   | const (n)   : Derives q K (.const n)
@@ -77,14 +120,17 @@ inductive Derives (q : Bool) (K : Msg → Prop) : Msg → Prop
   | encSs {a r} : Derives q K (.kpk a) → Derives q K (.sec r) → Derives q K (.kss a r)
   | dec   {a r} : Derives q K (.sec a) → Derives q K (.kct a r) → Derives q K (.kss a r)
   | hash  (l : List Msg) : (∀ x ∈ l, Derives q K x) → Derives q K (.hash l)
-  /-- A quantum computer: the discrete logarithm. -/
+  /-- With a quantum computer: the discrete logarithm. -/
   | dlog  {a}   : q = true → Derives q K (.pub a) → Derives q K (.sec a)
 
-/-- X25519 scalars (the quantum attacker's discrete logarithm applies to these). -/
-def isDH (a : Nat) : Bool := a == 0 || a == 1 || a == 2 || a == 3 || a == 8
+/-- Whether atom `a` is an X25519 scalar.  The quantum attacker's discrete logarithm applies to
+these. -/
+def isDH (a : Nat) : Bool :=
+  a == senderIdX || a == receiverIdX || a == receiverEphX || a == senderFreshX || a == attackerX
 
 mutual
-/-- Terms the attacker may hold when it knows exactly the atoms `S`. -/
+/-- The terms the attacker may hold when the atoms it knows are exactly those in `S`, with a
+quantum computer if `q` is true. -/
 def good (S : Nat → Bool) (q : Bool) : Msg → Bool
   | .const _ => true
   | .sec a   => S a || (q && isDH a)
@@ -110,7 +156,8 @@ theorem good_mkDH (S : Nat → Bool) (q : Bool) (a b : Nat) :
   unfold mkDH
   split <;> simp [good] <;> cases S a <;> cases S b <;> simp
 
-/-- **The closure lemma**: everything derivable from good knowledge is good. -/
+/-- **The closure lemma**: if every term in `K` is good, then every term derivable from `K` is
+good. -/
 theorem derives_good {S : Nat → Bool} {q : Bool} {K : Msg → Prop}
     (hK : ∀ m, K m → good S q m = true) {m : Msg} (h : Derives q K m) : good S q m = true := by
   induction h with
@@ -160,16 +207,16 @@ def L_PQS : Nat := 105   -- "udp-link/v9 pq static"
 def RUN : Nat := 200     -- the sender's run_id (public)
 
 /-- The PSK from its two shares (`kdf_psk_from_shares`). -/
-def psk : Msg := .hash [.const L_PSK, .sec 6, .sec 7]
+def psk : Msg := .hash [.const L_PSK, .sec pskA, .sec pskB]
 
 /-- The X25519 static secret between the two identities. -/
-def staticX : Msg := mkDH 0 1
+def staticX : Msg := mkDH senderIdX receiverIdX
 
-/-- `static_ss`: classically the X25519 static secret; in quantum-safe mode that mixed
-with the pair secret (`kdf_pq_static_secret`). -/
+/-- `static_ss`: in classical mode, the X25519 static secret; in quantum-safe mode, the X25519
+static secret mixed with the pair secret (`kdf_pq_static_secret`). -/
 def staticSS : Bool → Msg
   | false => staticX
-  | true  => .hash [.const L_PQS, staticX, .sec 10]
+  | true  => .hash [.const L_PQS, staticX, .sec pairSecret]
 
 /-- `kdf_root`: HKDF with the run id as salt, over the PSK and `static_ss`. -/
 def root (pq : Bool) : Msg := .hash [.const L_ROOT, .const RUN, psk, staticSS pq]
@@ -178,55 +225,80 @@ def K0 (pq : Bool) : Msg := .hash [.const L_PK, .const ZERO32, root pq]
 /-- `kdf_packet_key` with the era secret `ss`. -/
 def Kg (pq : Bool) (ss : Msg) : Msg := .hash [.const L_PK, ss, root pq]
 
-/-- The era secret, classical, from its three X25519 terms (`kdf_era_secret`). -/
+/-- The classical era secret, from its three X25519 terms (`kdf_era_secret`). -/
 def ssC (ee es se : Msg) : Msg := .hash [.const L_ERA, ee, es, se]
-/-- The era secret, hybrid: the three X25519 terms and the three ML-KEM terms
+/-- The hybrid era secret, from the three X25519 terms and the three ML-KEM terms
 (`kdf_era_secret`). -/
 def ssQ (ee es se kee kes kse : Msg) : Msg := .hash [.const L_ERA, ee, es, se, kee, kes, kse]
 
-/-- The honest exchange as the sender computes it (`exchange_encaps`):
-`ee = X25519(fresh, EK)`, `es = X25519(fresh, receiver identity)`, `se = X25519(sender
-identity, EK)`; in quantum-safe mode also `kem_ee` encapsulated to the ephemeral key in `EK`,
-`kem_es` encapsulated to the receiver's static key, and `kem_se` decapsulated from the
-ciphertext in `EK` with the sender's static key. -/
+/-- The era secret of the honest exchange, as the sender computes it (`exchange_encaps`).  It
+uses `ee = X25519(fresh, EK)`, `es = X25519(fresh, receiver identity)` and
+`se = X25519(sender identity, EK)`.  In quantum-safe mode it also uses three ML-KEM secrets:
+`kem_ee`, encapsulated to the ephemeral key in `EK`; `kem_es`, encapsulated to the receiver's
+static key; and `kem_se`, decapsulated from the ciphertext in `EK` with the sender's static
+key. -/
 def senderSS : Bool → Msg
-  | false => ssC (mkDH 3 2) (mkDH 3 1) (mkDH 0 2)
-  | true  => ssQ (mkDH 3 2) (mkDH 3 1) (mkDH 0 2) (.kss 4 5) (.kss 12 13) (.kss 11 14)
+  | false => ssC (mkDH senderFreshX receiverEphX) (mkDH senderFreshX receiverIdX)
+                 (mkDH senderIdX receiverEphX)
+  | true  => ssQ (mkDH senderFreshX receiverEphX) (mkDH senderFreshX receiverIdX)
+                 (mkDH senderIdX receiverEphX) (.kss receiverEphKem senderCoinsEE)
+                 (.kss receiverStaticKem senderCoinsES) (.kss senderStaticKem receiverCoinsSE)
 
-/-- The same as the receiver computes it (`exchange_decaps`): `X25519(dk, fresh)`,
-`X25519(own identity, fresh)`, `X25519(dk, sender identity)`, and the decapsulations with
-the ephemeral and static ML-KEM keys plus the `kem_se` kept with `dk`. -/
+/-- The same era secret as the receiver computes it (`exchange_decaps`), from
+`X25519(dk, fresh)`, `X25519(own identity, fresh)` and `X25519(dk, sender identity)`.  In
+quantum-safe mode it adds the secrets it decapsulates with its ephemeral and static ML-KEM
+keys, and the `kem_se` it kept with `dk`. -/
 def receiverSS : Bool → Msg
-  | false => ssC (mkDH 2 3) (mkDH 1 3) (mkDH 2 0)
-  | true  => ssQ (mkDH 2 3) (mkDH 1 3) (mkDH 2 0) (.kss 4 5) (.kss 12 13) (.kss 11 14)
+  | false => ssC (mkDH receiverEphX senderFreshX) (mkDH receiverIdX senderFreshX)
+                 (mkDH receiverEphX senderIdX)
+  | true  => ssQ (mkDH receiverEphX senderFreshX) (mkDH receiverIdX senderFreshX)
+                 (mkDH receiverEphX senderIdX) (.kss receiverEphKem senderCoinsEE)
+                 (.kss receiverStaticKem senderCoinsES) (.kss senderStaticKem receiverCoinsSE)
 
 /-- **Correctness**: both ends derive the same era secret, hence the same `K_g`. -/
 theorem era_secret_agrees (pq : Bool) : senderSS pq = receiverSS pq := by
-  cases pq <;> simp [senderSS, receiverSS, mkDH_comm 3 2, mkDH_comm 3 1, mkDH_comm 0 2]
+  cases pq <;> simp [senderSS, receiverSS, mkDH_comm senderFreshX receiverEphX,
+    mkDH_comm senderFreshX receiverIdX, mkDH_comm senderIdX receiverEphX]
 
-/-- An attacker posing as the sender: it sends `CT` from its own fresh scalar 8 and coins 15.
-The receiver's era secret for it has `se = X25519(dk_j, sender identity)` and
-`kem_se` from its own `EK`, encapsulated to the real sender's static key. -/
+/-- The era secret the receiver derives when an attacker poses as the sender.  The attacker
+sends a `CT` built from its own fresh scalar (atom 8) and its own coins (atom 15).  The
+receiver's era secret for that `CT` has `se = X25519(dk_j, sender identity)`, and `kem_se`
+from the receiver's own `EK`, encapsulated to the real sender's static key. -/
 def forgedCTSS : Bool → Msg
-  | false => ssC (mkDH 2 8) (mkDH 1 8) (mkDH 2 0)
-  | true  => ssQ (mkDH 2 8) (mkDH 1 8) (mkDH 2 0) (.kss 4 15) (.kss 12 15) (.kss 11 14)
+  | false => ssC (mkDH receiverEphX attackerX) (mkDH receiverIdX attackerX)
+                 (mkDH receiverEphX senderIdX)
+  | true  => ssQ (mkDH receiverEphX attackerX) (mkDH receiverIdX attackerX)
+                 (mkDH receiverEphX senderIdX) (.kss receiverEphKem attackerCoins)
+                 (.kss receiverStaticKem attackerCoins) (.kss senderStaticKem receiverCoinsSE)
 
-/-- An attacker posing as the receiver: it substitutes its own `EK` (scalar 8, ML-KEM key 9,
-and an encapsulation to the sender's static key with its coins 15).  The sender's era secret
-then has `es = X25519(fresh, receiver identity)` and `kem_es` encapsulated to the real
+/-- The era secret the sender derives when an attacker poses as the receiver.  The attacker
+substitutes its own `EK`, made from its scalar (atom 8), its ML-KEM key (atom 9) and an
+encapsulation to the sender's static key with its coins (atom 15).  The sender's era secret
+then has `es = X25519(fresh, receiver identity)`, and `kem_es` encapsulated to the real
 receiver's static key. -/
 def substEKSS : Bool → Msg
-  | false => ssC (mkDH 3 8) (mkDH 3 1) (mkDH 0 8)
-  | true  => ssQ (mkDH 3 8) (mkDH 3 1) (mkDH 0 8) (.kss 9 5) (.kss 12 13) (.kss 11 15)
+  | false => ssC (mkDH senderFreshX attackerX) (mkDH senderFreshX receiverIdX)
+                 (mkDH senderIdX attackerX)
+  | true  => ssQ (mkDH senderFreshX attackerX) (mkDH senderFreshX receiverIdX)
+                 (mkDH senderIdX attackerX) (.kss attackerKem senderCoinsEE)
+                 (.kss receiverStaticKem senderCoinsES) (.kss senderStaticKem attackerCoins)
 
-/-- Everything on the wire, and the long-term public keys.  It includes public values an
-attacker may inject (its own `EK`, its encapsulations) and what the honest ends send in
-reply, so every negative result below holds even against an attacker that has seen them. -/
+/-- Everything on the wire, plus the long-term public keys.  The list includes the public
+values an attacker may inject (its own `EK` and its encapsulations) and what the honest ends
+send in reply.  So every negative result below holds even against an attacker that has seen
+all of these. -/
 def wire : List Msg :=
-  [.pub 0, .pub 1, .pub 2, .pub 3, .kpk 4, .kct 4 5, .kpk 11, .kpk 12, .kct 11 14, .kct 12 13,
+  [-- the honest exchange: public keys, and the ML-KEM keys and ciphertexts in `EK` and `CT`
+   .pub senderIdX, .pub receiverIdX, .pub receiverEphX, .pub senderFreshX,
+   .kpk receiverEphKem, .kct receiverEphKem senderCoinsEE, .kpk senderStaticKem,
+   .kpk receiverStaticKem, .kct senderStaticKem receiverCoinsSE,
+   .kct receiverStaticKem senderCoinsES,
+   -- public constants
    .const RUN, .const L_ERA, .const L_PSK, .const L_ROOT, .const L_PK, .const L_PQS, .const ZERO32,
-   -- the attacker's substituted EK and forged CT, and the sender's encapsulation to the former
-   .pub 8, .kpk 9, .kct 9 5, .kct 11 15, .kct 12 15, .kct 4 15]
+   -- the attacker's substituted EK and forged CT, and the sender's encapsulation to that EK
+   .pub attackerX, .kpk attackerKem, .kct attackerKem senderCoinsEE,
+   .kct senderStaticKem attackerCoins, .kct receiverStaticKem attackerCoins,
+   .kct receiverEphKem attackerCoins]
 
 /-- The attacker's knowledge: the wire, plus the secret atoms in `stolen`. -/
 def know (stolen : List Nat) (m : Msg) : Prop := m ∈ wire ∨ ∃ a ∈ stolen, m = .sec a
@@ -242,7 +314,7 @@ theorem know_good (stolen : List Nat) (q : Bool) :
   · exact hw m h
   · simp [good, S, ha]
 
-/-- To show a term underivable, it suffices that it is not `good`. -/
+/-- A term that is not `good` for the stolen atoms cannot be derived from `know stolen`. -/
 theorem not_derives {stolen : List Nat} {q : Bool} {m : Msg}
     (h : good (S stolen) q m = false) : ¬ Derives q (know stolen) m := by
   intro hd
@@ -258,7 +330,7 @@ theorem derives_wire {stolen : List Nat} {q : Bool} {m : Msg} (h : m ∈ wire) :
 theorem derives_stolen {stolen : List Nat} {q : Bool} {a : Nat} (h : a ∈ stolen) :
     Derives q (know stolen) (.sec a) := .know (Or.inr ⟨a, h, rfl⟩)
 
-theorem derives_psk {q : Bool} {K : Msg → Prop} (h6 : Derives q K (.sec 6)) (h7 : Derives q K (.sec 7)) :
+theorem derives_psk {q : Bool} {K : Msg → Prop} (h6 : Derives q K (.sec pskA)) (h7 : Derives q K (.sec pskB)) :
     Derives q K psk := by
   apply Derives.hash; intro x hx; simp at hx
   rcases hx with rfl | rfl | rfl
@@ -267,7 +339,7 @@ theorem derives_psk {q : Bool} {K : Msg → Prop} (h6 : Derives q K (.sec 6)) (h
   · exact h7
 
 theorem derives_root {q : Bool} {K : Msg → Prop} (pq : Bool) (hpsk : Derives q K psk)
-    (hsx : Derives q K staticX) (hpair : pq = true → Derives q K (.sec 10)) :
+    (hsx : Derives q K staticX) (hpair : pq = true → Derives q K (.sec pairSecret)) :
     Derives q K (root pq) := by
   have hss : Derives q K (staticSS pq) := by
     cases pq
@@ -300,148 +372,167 @@ theorem derives_Kg {q : Bool} {K : Msg → Prop} {pq : Bool} {ss : Msg} (hss : D
   · exact hss
   · exact hroot
 
-/-- The quantum attacker computes any X25519 shared value between public keys on the wire. -/
+/-- The quantum attacker can compute the X25519 shared value of any two public keys on the
+wire. -/
 theorem quantum_dh {stolen : List Nat} (a b : Nat) (ha : Msg.pub a ∈ wire) (hb : Msg.pub b ∈ wire) :
     Derives true (know stolen) (mkDH a b) :=
   .dh (.dlog rfl (derives_wire ha)) (derives_wire hb)
 
 /-! ## Results: classical attacker -/
 
-/-- **Forward secrecy.**  After the era, with its ephemeral secrets wiped, an attacker who
-learns *both* ends' complete key files and *both* PSK shares still cannot derive `K_g`, in
-either mode: `ee` needs the fresh secret or `dk_j`, and `kem_ee` the ephemeral ML-KEM key or
-the sender's coins. -/
+/-- **Forward secrecy.**  Once the era is over and its ephemeral secrets are wiped, an
+attacker who learns *both* ends' complete key files and *both* PSK shares still cannot derive
+`K_g`, in either mode.  This is because `ee` needs the fresh secret or `dk_j`, and `kem_ee`
+needs the ephemeral ML-KEM key or the sender's coins. -/
 theorem forward_secrecy (pq : Bool) :
-    ¬ Derives false (know [0, 1, 6, 7, 10, 11, 12]) (Kg pq (senderSS pq)) := by
+    ¬ Derives false (know (senderKeyFile ++ receiverKeyFile ++ wholePsk)) (Kg pq (senderSS pq)) := by
   apply not_derives; cases pq <;> rfl
 
-/-- **The receiver's key file does not let its holder pose as the sender.**  An attacker with
-the receiver's identity secrets (X25519, static ML-KEM, the pair secret), the whole PSK and
-its own fresh keys sends a forged `CT`; the receiver's era secret for it has
-`se = X25519(dk_j, sender identity)`, which needs `s_S` or `dk_j`, and in quantum-safe mode
-`kem_se`, which needs the sender's static ML-KEM key. -/
+/-- **The receiver's key file does not let its holder pose as the sender.**  Suppose an
+attacker with the receiver's key file (X25519 identity, static ML-KEM key and pair secret),
+the whole PSK and its own fresh keys sends a forged `CT`.  The receiver's era secret for that
+`CT` has `se = X25519(dk_j, sender identity)`, which needs `s_S` or `dk_j`.  In quantum-safe
+mode it also has `kem_se`, which needs the sender's static ML-KEM key or the receiver's
+ephemeral coins. -/
 theorem no_forged_era_from_receiver_keys (pq : Bool) :
-    ¬ Derives false (know [1, 6, 7, 8, 9, 10, 12, 15]) (Kg pq (forgedCTSS pq)) := by
+    ¬ Derives false (know (receiverKeyFile ++ wholePsk ++ attackerOwn)) (Kg pq (forgedCTSS pq)) := by
   apply not_derives; cases pq <;> rfl
 
-/-- ... although that attacker does hold `K0` (so a key row, or a `K0`-era row, is readable
-and forgeable by it: hence "no application data under `K0`"). -/
-theorem receiver_keys_give_K0 (pq : Bool) : Derives false (know [1, 6, 7, 10]) (K0 pq) := by
+/-- ... although that attacker does hold `K0`, so it can read and forge a key row or a row of
+a `K0` era.  Hence the rule "no application data under `K0`".  For `K0` it needs only the
+receiver's X25519 identity, the pair secret and the PSK. -/
+theorem receiver_keys_give_K0 (pq : Bool) :
+    Derives false (know [receiverIdX, pairSecret, pskA, pskB]) (K0 pq) := by
   apply derives_K0
   apply derives_root pq (derives_psk (derives_stolen (by simp)) (derives_stolen (by simp)))
-  · have := Derives.dh (q := false) (K := know [1, 6, 7, 10]) (derives_stolen (a := 1) (by simp))
-      (derives_wire (m := .pub 0) (by simp [wire]))
+  · -- `X25519(s_R, g^s_S)` is the static secret
+    have := Derives.dh (q := false) (K := know [receiverIdX, pairSecret, pskA, pskB])
+      (derives_stolen (a := receiverIdX) (by simp)) (derives_wire (m := .pub senderIdX) (by simp [wire]))
     rw [mkDH_comm] at this; exact this
   · intro _; exact derives_stolen (by simp)
 
-/-- **The sender's key file does not let its holder pose as the receiver.**  An attacker with
-the sender's identity secrets and the whole PSK substitutes its own `EK`; the sender's era
-secret then has `es = X25519(fresh, receiver identity)`, which needs the fresh secret or
-`s_R`, and in quantum-safe mode `kem_es`, which needs the receiver's static ML-KEM key. -/
+/-- **The sender's key file does not let its holder pose as the receiver.**  Suppose an
+attacker with the sender's key file, the whole PSK and its own keys substitutes its own `EK`.
+The sender's era secret then has `es = X25519(fresh, receiver identity)`, which needs the
+fresh secret or `s_R`.  In quantum-safe mode it also has `kem_es`, which needs the
+receiver's static ML-KEM key. -/
 theorem no_read_from_sender_keys (pq : Bool) :
-    ¬ Derives false (know [0, 6, 7, 8, 9, 10, 11, 15]) (Kg pq (substEKSS pq)) := by
+    ¬ Derives false (know (senderKeyFile ++ wholePsk ++ attackerOwn)) (Kg pq (substEKSS pq)) := by
   apply not_derives; cases pq <;> rfl
 
-/-- **One PSK share gives nothing**: with one share and both ends' key files, the PSK, and so
-`K0`, stay out of reach. -/
+/-- **One PSK share gives nothing**: an attacker with share `a` and both ends' key files can
+derive neither the PSK nor, therefore, `K0`. -/
 theorem one_share_no_psk (pq : Bool) :
-    ¬ Derives false (know [0, 1, 6, 10, 11, 12]) psk ∧ ¬ Derives false (know [0, 1, 6, 10, 11, 12]) (K0 pq) := by
+    ¬ Derives false (know (senderKeyFile ++ receiverKeyFile)) psk ∧
+    ¬ Derives false (know (senderKeyFile ++ receiverKeyFile)) (K0 pq) := by
   refine ⟨not_derives rfl, not_derives ?_⟩; cases pq <;> rfl
 
 /-- **The whole PSK without a key file does not give `K0`**, in either mode. -/
-theorem psk_alone_no_K0 (pq : Bool) : ¬ Derives false (know [6, 7]) (K0 pq) := by
+theorem psk_alone_no_K0 (pq : Bool) : ¬ Derives false (know wholePsk) (K0 pq) := by
   apply not_derives; cases pq <;> rfl
 
 /-! ## Results: quantum attacker -/
 
 /-- **Harvest now, decrypt later.**  A quantum attacker who records everything and later
-holds both key files and the whole PSK cannot derive a hybrid era key: `kem_ee` needs the
-ephemeral decapsulation key or the sender's coins, both wiped. -/
-theorem quantum_passive_pq : ¬ Derives true (know [0, 1, 6, 7, 10, 11, 12]) (Kg true (senderSS true)) :=
+obtains both key files and the whole PSK cannot derive a hybrid era key.  This is because
+`kem_ee` needs the ephemeral decapsulation key or the sender's coins, and both have been
+wiped. -/
+theorem quantum_passive_pq :
+    ¬ Derives true (know (senderKeyFile ++ receiverKeyFile ++ wholePsk)) (Kg true (senderSS true)) :=
   not_derives rfl
 
-/-- ... while in classical mode that attacker recovers the era key from the PSK and public
-values, with no key file: classical mode gives no quantum protection. -/
-theorem quantum_breaks_classical : Derives true (know [6, 7]) (Kg false (senderSS false)) := by
-  have hroot : Derives true (know [6, 7]) (root false) :=
+/-- ... whereas in classical mode that attacker recovers the era key from the PSK and public
+values alone, without any key file.  Classical mode gives no protection against a quantum
+attacker. -/
+theorem quantum_breaks_classical : Derives true (know wholePsk) (Kg false (senderSS false)) := by
+  have hroot : Derives true (know wholePsk) (root false) :=
     derives_root false (derives_psk (derives_stolen (by simp)) (derives_stolen (by simp)))
-      (quantum_dh 0 1 (by simp [wire]) (by simp [wire])) (fun h => by cases h)
+      (quantum_dh senderIdX receiverIdX (by simp [wire]) (by simp [wire])) (fun h => by cases h)
   apply derives_Kg _ hroot
   apply Derives.hash; intro x hx; simp at hx
   rcases hx with rfl | rfl | rfl | rfl
   · exact .const _
-  · exact quantum_dh 3 2 (by simp [wire]) (by simp [wire])
-  · exact quantum_dh 3 1 (by simp [wire]) (by simp [wire])
-  · exact quantum_dh 0 2 (by simp [wire]) (by simp [wire])
+  · exact quantum_dh senderFreshX receiverEphX (by simp [wire]) (by simp [wire])
+  · exact quantum_dh senderFreshX receiverIdX (by simp [wire]) (by simp [wire])
+  · exact quantum_dh senderIdX receiverEphX (by simp [wire]) (by simp [wire])
 
-/-- **The classical-mode gap: an active quantum attacker with the whole PSK** (one reason
-section 8 switches classical mode off).  It takes both identity secrets from their public
-keys, so it holds `K0`; it substitutes its own `EK` in the key rows, and then derives the era
-key the sender uses.
-Classical mode has no pair secret and no ML-KEM identities to stop it. -/
+/-- **The classical-mode gap: an active quantum attacker with the whole PSK.**  This is one
+reason section 8 switches classical mode off.  The attacker recovers both identity secrets
+from their public keys, so it holds `K0`.  It then substitutes its own `EK` in the key rows
+and derives the era key the sender uses.  Classical mode has no pair secret and no ML-KEM
+identities to stop it. -/
 theorem quantum_active_breaks_classical :
-    Derives true (know [6, 7, 8, 9, 15]) (K0 false) ∧
-    Derives true (know [6, 7, 8, 9, 15]) (Kg false (substEKSS false)) := by
-  have hroot : Derives true (know [6, 7, 8, 9, 15]) (root false) :=
+    Derives true (know (wholePsk ++ attackerOwn)) (K0 false) ∧
+    Derives true (know (wholePsk ++ attackerOwn)) (Kg false (substEKSS false)) := by
+  have hroot : Derives true (know (wholePsk ++ attackerOwn)) (root false) :=
     derives_root false (derives_psk (derives_stolen (by simp)) (derives_stolen (by simp)))
-      (quantum_dh 0 1 (by simp [wire]) (by simp [wire])) (fun h => by cases h)
+      (quantum_dh senderIdX receiverIdX (by simp [wire]) (by simp [wire])) (fun h => by cases h)
   refine ⟨derives_K0 hroot, derives_Kg ?_ hroot⟩
   apply Derives.hash; intro x hx; simp at hx
   rcases hx with rfl | rfl | rfl | rfl
   · exact .const _
-  · exact quantum_dh 3 8 (by simp [wire]) (by simp [wire])
-  · exact quantum_dh 3 1 (by simp [wire]) (by simp [wire])
-  · exact quantum_dh 0 8 (by simp [wire]) (by simp [wire])
+  · exact quantum_dh senderFreshX attackerX (by simp [wire]) (by simp [wire])
+  · exact quantum_dh senderFreshX receiverIdX (by simp [wire]) (by simp [wire])
+  · exact quantum_dh senderIdX attackerX (by simp [wire]) (by simp [wire])
 
 /-- **Quantum-safe mode closes that gap (5.6, "Active, with the whole PSK but no key file").**
-The same attacker, with the whole PSK, a quantum computer and its own keys, derives neither
-`K0` nor the era key of a substituted `EK` nor that of a forged `CT`: `root` needs the pair
-secret, which is in no public value. -/
+The same attacker, with the whole PSK, a quantum computer and its own keys, can derive
+neither `K0`, nor the era key from a substituted `EK`, nor the era key from a forged `CT`.
+This is because `root` needs the pair secret, which no public value contains. -/
 theorem quantum_psk_no_K0_pq :
-    ¬ Derives true (know [6, 7, 8, 9, 15]) (K0 true) ∧
-    ¬ Derives true (know [6, 7, 8, 9, 15]) (Kg true (substEKSS true)) ∧
-    ¬ Derives true (know [6, 7, 8, 9, 15]) (Kg true (forgedCTSS true)) :=
+    ¬ Derives true (know (wholePsk ++ attackerOwn)) (K0 true) ∧
+    ¬ Derives true (know (wholePsk ++ attackerOwn)) (Kg true (substEKSS true)) ∧
+    ¬ Derives true (know (wholePsk ++ attackerOwn)) (Kg true (forgedCTSS true)) :=
   ⟨not_derives rfl, not_derives rfl, not_derives rfl⟩
 
-/-- The pair secret is exactly what is missing: with it (one key file's worth beyond the
-PSK), the quantum attacker holds `K0`, as 5.6 says of an attacker with the PSK and one end's
-key file ("it can do what that end could"). -/
-theorem quantum_pair_secret_gives_K0_pq : Derives true (know [6, 7, 10]) (K0 true) :=
+/-- The pair secret is exactly what is missing.  With it, and nothing else beyond the PSK,
+the quantum attacker holds `K0`.  Either end's key file contains the pair secret, so this
+matches what 5.6 says of an attacker with the PSK and one end's key file: "it can do what that
+end could". -/
+theorem quantum_pair_secret_gives_K0_pq : Derives true (know (pairSecret :: wholePsk)) (K0 true) :=
   derives_K0 (derives_root true (derives_psk (derives_stolen (by simp)) (derives_stolen (by simp)))
-    (quantum_dh 0 1 (by simp [wire]) (by simp [wire])) (fun _ => derives_stolen (by simp)))
+    (quantum_dh senderIdX receiverIdX (by simp [wire]) (by simp [wire]))
+    (fun _ => derives_stolen (by simp)))
 
 /-- **5.6, "Active, with the PSK and one end's key file": the receiver's key file does not let
-a quantum attacker pose as the sender.**  Every X25519 term falls to it, but `kem_se` needs
-the sender's static ML-KEM key or the receiver's ephemeral coins. -/
+a quantum attacker pose as the sender.**  The attacker can compute every X25519 term, but
+`kem_se` needs the sender's static ML-KEM key or the receiver's ephemeral coins. -/
 theorem quantum_receiver_keyfile_no_forge_pq :
-    ¬ Derives true (know [1, 6, 7, 8, 9, 10, 12, 15]) (Kg true (forgedCTSS true)) :=
+    ¬ Derives true (know (receiverKeyFile ++ wholePsk ++ attackerOwn)) (Kg true (forgedCTSS true)) :=
   not_derives rfl
 
 /-- **... and the sender's key file does not let a quantum attacker pose as the receiver**:
 `kem_es` needs the receiver's static ML-KEM key or the sender's fresh coins. -/
 theorem quantum_sender_keyfile_no_read_pq :
-    ¬ Derives true (know [0, 6, 7, 8, 9, 10, 11, 15]) (Kg true (substEKSS true)) :=
+    ¬ Derives true (know (senderKeyFile ++ wholePsk ++ attackerOwn)) (Kg true (substEKSS true)) :=
   not_derives rfl
 
-/-- Why the ephemeral secrets are wiped: with the sender's `kem_ee` coins added to what
-`quantum_passive_pq` gives, the hybrid era key falls.  The sender wipes its one-time secrets
-at once; the receiver its `EK` secret after `KEEP_DK` eras (2.3, 4.1). -/
+/-- Why the ephemeral secrets are wiped: if the sender's `kem_ee` coins are added to what
+`quantum_passive_pq` gives the attacker, the quantum attacker can derive the hybrid era key.
+The sender wipes its one-time secrets at once, and the receiver wipes its `EK` secret after
+`KEEP_DK` eras (2.3, 4.1). -/
 theorem ephemeral_secrets_matter :
-    Derives true (know [0, 1, 6, 7, 10, 11, 12, 5]) (Kg true (senderSS true)) := by
-  have s : ∀ a, a ∈ [0, 1, 6, 7, 10, 11, 12, 5] → Derives true (know [0, 1, 6, 7, 10, 11, 12, 5]) (.sec a) :=
+    Derives true (know (senderKeyFile ++ receiverKeyFile ++ wholePsk ++ [senderCoinsEE]))
+      (Kg true (senderSS true)) := by
+  let K := know (senderKeyFile ++ receiverKeyFile ++ wholePsk ++ [senderCoinsEE])
+  have s : ∀ a, a ∈ senderKeyFile ++ receiverKeyFile ++ wholePsk ++ [senderCoinsEE] →
+      Derives true K (.sec a) :=
     fun a ha => derives_stolen ha
-  have hroot : Derives true (know [0, 1, 6, 7, 10, 11, 12, 5]) (root true) :=
-    derives_root true (derives_psk (s 6 (by simp)) (s 7 (by simp)))
-      (quantum_dh 0 1 (by simp [wire]) (by simp [wire])) (fun _ => s 10 (by simp))
+  have hroot : Derives true K (root true) :=
+    derives_root true (derives_psk (s pskA (by simp)) (s pskB (by simp)))
+      (quantum_dh senderIdX receiverIdX (by simp [wire]) (by simp [wire]))
+      (fun _ => s pairSecret (by simp))
   apply derives_Kg _ hroot
   apply Derives.hash; intro x hx; simp at hx
   rcases hx with rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · exact .const _
-  · exact quantum_dh 3 2 (by simp [wire]) (by simp [wire])
-  · exact quantum_dh 3 1 (by simp [wire]) (by simp [wire])
-  · exact quantum_dh 0 2 (by simp [wire]) (by simp [wire])
-  · exact .encSs (derives_wire (by simp [wire])) (s 5 (by simp))
-  · exact .dec (s 12 (by simp)) (derives_wire (by simp [wire]))
-  · exact .dec (s 11 (by simp)) (derives_wire (by simp [wire]))
+  · exact quantum_dh senderFreshX receiverEphX (by simp [wire]) (by simp [wire])
+  · exact quantum_dh senderFreshX receiverIdX (by simp [wire]) (by simp [wire])
+  · exact quantum_dh senderIdX receiverEphX (by simp [wire]) (by simp [wire])
+  · -- `kem_ee`: encapsulate again, with the stolen coins
+    exact .encSs (derives_wire (by simp [wire])) (s senderCoinsEE (by simp))
+  · -- `kem_es`, `kem_se`: decapsulate with the static keys from the key files
+    exact .dec (s receiverStaticKem (by simp)) (derives_wire (by simp [wire]))
+  · exact .dec (s senderStaticKem (by simp)) (derives_wire (by simp [wire]))
 
 end CdsLink.Symbolic

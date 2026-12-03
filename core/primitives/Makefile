@@ -1,6 +1,6 @@
 # Makefile -- builds the crypto library and runs its tests.
 #
-#   make                 build libcrypto.a from src/
+#   make                 build libcdscrypto.a, by default from the vendored third-party libraries
 #   make test            build and run every test program (one per module, plus the cross-check)
 #   make longtest        the same tests over more inputs, longer messages and more seeds
 #                        (a minute or two); built in $(BUILD)/long
@@ -11,16 +11,21 @@
 #                        (needs PYTHON with numpy, cryptography and kyber-py; see tests/gen_vectors.py)
 #   make clean           remove what make built
 #
-# BACKEND=lib may be added to any target above (`make test BACKEND=lib`,
-# `make longtest BACKEND=lib`, `make bench BACKEND=lib`, ...): libcrypto.a is
-# then built from the vendored third-party libraries behind the same API (see
-# third_party/README.md) instead of from src/.  Every test program and the
-# benchmark print a "Backend:" line first, naming the code they are linked with.
+# BACKEND selects the code behind the API (backend.mk).  By default (BACKEND=lib) libcdscrypto.a
+# is built from the vendored third-party libraries (see third_party/README.md), with the modules
+# they have no counterpart for from src/.  BACKEND=src may be added to any target above
+# (`make BACKEND=src`, `make test BACKEND=src`, `make bench BACKEND=src`, ...) to build it from
+# the in-house code in src/ instead.  Every test program and the benchmark print a "Backend:"
+# line first, naming the code they are linked with.
+#
+# Each backend's archive is built in its own directory; libcdscrypto.a here, which the edge link
+# and the guard link, is a copy of the selected one, replaced whenever BACKEND changes so that
+# everything linked with it is relinked.
 #
 # The CHECK macros the tests use are in tests/check.h, shared with ../../edge/tests and ../../guard/tests.
 # test_mlkem768 reaches its module's static functions by including
 # src/mlkem768.c, so it has its own rules below: it links keccak alone,
-# since libcrypto.a would duplicate the module's public symbols.
+# since libcdscrypto.a would duplicate the module's public symbols.
 # test_crosscheck is always built from src/ plus the libraries, whatever
 # BACKEND is, since comparing the libraries with themselves proves nothing.
 # Each backend builds in its own directory (build/ or build/lib/) so that
@@ -31,8 +36,9 @@ AR      = ar
 CFLAGS  = -std=c11 -O2 -Wall -Wextra -Iinclude
 PYTHON  = python3
 PY_REF  = ../../ref         # the Python reference (see ../../ref/README.md)
-BACKEND = src
 LONG    = 0
+
+include backend.mk
 
 MODULES = gf256 rs sha256 hmac_sha256 hkdf_sha256 chacha20 poly1305 chacha20poly1305 keccak x25519 mlkem768 kdf \
           aes256gcm mlkem1024
@@ -54,18 +60,15 @@ ADAPTER_CFLAGS = $(CFLAGS) -Ithird_party
 SRC_NAME = in-house code (src/)
 
 ifeq ($(BACKEND),lib)
-BACKEND_NAME = third-party libraries (third_party/, BACKEND=lib; gf256, rs and kdf from src/)
 BUILD       = build/lib
-LIBCRYPTO   = $(BUILD)/libcrypto.a
 OWN_MODULES = gf256 rs kdf aes256gcm mlkem1024 # protocol-specific, or with no vendored counterpart behind this API
 LIB_OBJECTS = $(OWN_MODULES:%=$(BUILD)/%.o) $(BUILD)/third_party/shims.o $(BUILD)/third_party/libprims.o \
               $(VENDOR_SOURCES:%.c=$(BUILD)/%.o)
 else
-BACKEND_NAME = $(SRC_NAME)
 BUILD       = build
-LIBCRYPTO   = libcrypto.a
 LIB_OBJECTS = $(MODULES:%=$(BUILD)/%.o)
 endif
+LIBCRYPTO   = $(BUILD)/libcdscrypto.a
 
 VENDOR_OBJECTS = $(VENDOR_SOURCES:%.c=$(BUILD)/%.o)
 
@@ -77,10 +80,20 @@ TEST_BINS    = $(TESTS:%=$(TEST_BUILD)/test_%)
 TEST_HEADERS = tests/test_main.h tests/check.h $(wildcard tests/vectors/*.h)
 TEST_CFLAGS  = $(CFLAGS) -Itests -DLONG_TEST=$(LONG)
 
-all: $(LIBCRYPTO)
+all: libcdscrypto.a
 
 $(LIBCRYPTO): $(LIB_OBJECTS)
 	$(AR) rcs $@ $^
+
+# The archive the edge link and the guard link: the selected backend's, copied again when it is rebuilt
+# or when BACKEND changes (backend.stamp is rewritten only then).
+libcdscrypto.a: $(LIBCRYPTO) backend.stamp
+	cp $(LIBCRYPTO) $@
+
+backend.stamp: force
+	@echo $(BACKEND) | cmp -s - $@ || echo $(BACKEND) > $@
+
+force:
 
 $(BUILD)/%.o: src/%.c $(HEADERS) | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -187,6 +200,6 @@ vectors-v10:
 	$(PYTHON) -I tests/gen_vectors_v10.py $(PY_REF) tests/vectors $(ACVP)
 
 clean:
-	rm -rf build libcrypto.a *.dSYM
+	rm -rf build libcdscrypto.a backend.stamp *.dSYM
 
-.PHONY: all test longtest crosscheck asan bench vectors vectors-v10 generated check-generated clean
+.PHONY: all test longtest crosscheck asan bench vectors vectors-v10 generated check-generated clean force

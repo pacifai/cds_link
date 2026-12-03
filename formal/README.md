@@ -1,12 +1,12 @@
 # Formal verification of the two protocols
 
-Machine-checked proofs, in Lean 4, of the properties claimed by [SPEC/PROTOCOL-edge.md](../SPEC/PROTOCOL-edge.md) (the edge link, version 9: `CdsLink/*.lean`) and [SPEC/PROTOCOL-guard.md](../SPEC/PROTOCOL-guard.md) (the guard, version 10: `CdsLink/Guard/*.lean`):
--  As far as they can be stated without modelling the cryptographic primitives bit by bit.
+Machine-checked proofs, in Lean 4, of the properties claimed by [SPEC/PROTOCOL-edge.md](../SPEC/PROTOCOL-edge.md) (the edge link, version 9: `CdsLink/*.lean`) and [SPEC/PROTOCOL-guard.md](../SPEC/PROTOCOL-guard.md) (the guard, version 10: `CdsLink/Guard/*.lean`), as far as they can be stated without modelling the cryptographic primitives bit by bit.
+
 - Core Lean only (no Mathlib).
 - Every theorem is checked by the kernel, Lean's small trusted core, which re-checks each proof step by step.
 - There is no `sorry` placeholder for an unfinished proof.
 - Nothing is checked with `native_decide`, which would otherwise add the compiler and runtime in the trusted base.
-- There is no custom axiom:  model's assumptions are ordinary definitions, visible in the source.
+- There is no custom axiom: the model's assumptions are ordinary definitions, visible in the source.
 - The theorems use at most Lean's three standard axioms, which nearly all Lean developments assume: `propext` (propositions that imply each other are equal), `Classical.choice` (the axiom of choice, from which excluded middle follows) and `Quot.sound` (quotient types, from which function extensionality follows).
 - Parameter tables use no standard axioms: they are pure computation.
 - [`scripts/axioms.lean`](scripts/axioms.lean) checks all of this.
@@ -14,14 +14,14 @@ Machine-checked proofs, in Lean 4, of the properties claimed by [SPEC/PROTOCOL-e
 ```
 cd formal
 ~/.elan/bin/lake build                          # Lean 4.36.0, pinned in lean-toolchain; about 10 s
-~/.elan/bin/lake env lean scripts/axioms.lean   # prints the axioms behind each of the 128 main theorems
+~/.elan/bin/lake env lean scripts/axioms.lean   # prints the axioms behind each of the 139 main theorems
 ```
 
-or `make proofs` from the repository's top directory.  93 of the main theorems are the edge link's, 35 the guard's.
+or `make proofs` from the repository's top directory.  100 of the main theorems are the edge link's, 39 the guard's.
 
 The modelling of the guard found one flaw, now fixed in the specification, the C model and the tests: the cell counter restarted with each key, which let an attacker on the hop delete the last cells before a key change without an alarm ([finding 8](#fixed)).
 
-The modelling of the edge link found one open flaw, in PROTOCOL-edge.md 4.2 step 5: a holder of `K0` can rewrite application data in a block rebuilt by FEC, or, on an idle link, inject data of its choosing.  It is accepted, since the protocol does not defend against a holder of the PSK and an identity secret, and PROTOCOL-edge.md 5.6 says so.  See [Findings](#findings).
+The modelling of the edge link found one open flaw.  In PROTOCOL-edge.md 4.2 step 5, a holder of `K0` can rewrite application data in a block rebuilt by FEC, or, on an idle link, inject data of its choosing.  It is accepted, since the protocol does not defend against a holder of the PSK and an identity secret, and PROTOCOL-edge.md 5.6 says so.  A second, an on-path attacker with no key keeping the stall alarm quiet by replaying a recorded packet, is fixed ([finding 10](#fixed)).  See [Findings](#findings).
 
 ## Layout
 
@@ -97,7 +97,7 @@ PROTOCOL-edge.md 1, 3.1–3.3, 4.1, 5.1, 5.5.
   - the object sizes (`EK` 32 / 2,304, `CT` 32 / 2,208 bytes);
   - fragments per object (1 / 3 forward, 1 / 12 backward);
   - cycle lengths (3 / 9, 3 / 36) and whole passes per era (`repeats_table`: 30 / 10, 13 / 2, the "2.2");
-  - two carousel passes per era for every preset (`two_passes`), and with a snapshot up to 84 / 72 forward and 34 / 4 backward blocks late, classical / quantum-safe; 4 backward blocks are 96 ms (`late_snapshot_slack`);
+  - two carousel passes per era for every preset (`two_passes`); a snapshot that arrives in block `L` of its era still leaves two passes of its carousel, every fragment sent twice, exactly when `L ≤ lateSlack` (`late_snapshot_two_passes`, `late_snapshot_every_fragment_twice`), which is 84 / 72 forward and 34 / 4 backward blocks, classical / quantum-safe; 4 backward blocks are 96 ms (`late_snapshot_slack`);
   - the reassembly bounds of `constants.h`;
   - the carousel lengths (33 / 99 ms forward, 72 / 432 ms backward: `carousel_lengths`);
   - the `KEEP_DK` timing inequality for both ends and modes (`keep_dk_margin`).
@@ -117,13 +117,14 @@ PROTOCOL-edge.md 1, 5.1.
 
 ### [`Replay.lean`](CdsLink/Replay.lean)
 
-PROTOCOL-edge.md 4.2, 5.1, 5.3.  A receiver across any number of its own restarts: adoption above the mark, the window, in-order delivery, rejoin, give-up.
+PROTOCOL-edge.md 4.2, 5.1, 5.3, 5.6.  A receiver across any number of its own restarts: adoption above the mark, the window, in-order delivery, rejoin, give-up.
 
 - **Application data is never delivered twice, whatever the high-water file holds after a restart** (`data_nodup`).
 - Within one lifetime, no block is delivered twice (`window_nodup`) and **the high-water mark never falls** (`high_mono`).
-- Adoption only moves to newer runs (`adopt_only_newer`); a counter at or below the mark is never adopted, which is the rollback lock-out (`below_mark_not_adopted`).
+- Adoption only moves to newer runs (`adopt_only_newer`); a run whose genuine counters are all at or below the mark is never adopted for the rest of the receiver's lifetime, which is the rollback lock-out (`below_mark_not_adopted`).
 - **At most one trial per `m` datagrams, plus one, per kind** (`trials_le`), two per `m` for both kinds (`two_kinds_trials_le`), and the first packet of a new run may be tried at once (`first_trial_allowed`).
-- **A lock-out raises the stall alarm** once every `STALL_ERAS` eras' worth of datagrams for as long as it lasts (`lockout_alarms`).
+- **A lock-out raises the stall alarm** once every `STALL_ERAS` eras' worth of datagrams for as long as it lasts (`lockout_alarms`).  The stall clock is modelled inside the receiver, as `process_packet` runs it, on top of the receiver above (`dstep_life`).  The alarm keeps coming while every datagram is a forgery or a packet of another run at or below the mark (`lockout_alarms_in_receiver`), in particular a rolled-back sender's (`rollback_lockout_alarms`).
+- **Replays cannot keep the alarm quiet**: it keeps coming also while some of the datagrams are replays of packets of the current run that the window already took in (`replays_cannot_silence`).  Before the fix of [finding 10](#fixed), a replayed packet of a block the window still waited on restarted the clock, and an attacker could keep the alarm quiet indefinitely (`old_rule_replay_silences_alarm`, the old rule in the same model).
 
 ### [`Symbolic.lean`](CdsLink/Symbolic.lean)
 
@@ -166,7 +167,7 @@ PROTOCOL-guard.md 4.3; `fw.c` (`prepare_era`, `on_ctrl`, `era_boundary`).  The s
 
 - **The sender switches only to the key the receiver holds** (`switch_only_to_held_key`), and **the first cell under a new key finds that key in the receiver's next slot** (`first_cell_finds_its_key`).  This is the premise `Tunnel` takes from the environment.
 - **The lanes agree** whenever no such cell is in flight (`lanes_agree`).
-- **No key seals more than its limit** whatever firmware does (`cells_per_key_le`); with `Params.grace_fits_usage_limit`, no key exceeds the usage limit.
+- **No key seals more than its limit** in any order of firmware actions.  The datapath bounds the cells sealed after each arming (`cells_since_arm_le`), hence under each key if no key is armed twice (`cells_per_key_le`; `rearm_exceeds` shows the proviso is needed).  The hand-over arms each key once (`armed_nodup`), so a lane armed with its keys keeps every key within the limit (`handover_cells_per_key_le`).  With `Params.grace_fits_usage_limit`, no key exceeds the usage limit.
 
 ### [`Guard/Nonce.lean`](CdsLink/Guard/Nonce.lean)
 
@@ -209,7 +210,7 @@ These are the model's hypotheses.  They are not proved here.
 - **Cryptography is ideal.**  AEAD: a symbol that opens under a key was sealed under it. HKDF and SHA-256: opaque and collision-free.  X25519: CDH, plus the low-order-point rejection in `dh_or_fail`.  ML-KEM-768, ephemeral and static: IND-CCA.  These are symbolic results, not computational reductions.
 - **Writes are durable** (`Counter.counters_nodup`).  See finding 2.  The rollback results do not need this.
 - **Genuine packets come from the sender model.**  `Replay` takes the set of genuine `(run, counter)` pairs with runs ordered by counter, which is `Counter.runs_ordered`.
-- **Era keys after a restart are fresh** (`Replay.Step.gainKey`).  An era key obtained after a receiver restart is for an era later than every block delivered before it. The reason: its `dk` is generated after the restart, and the sender encapsulates to a new `EK` only for the era after the one it hears it in.  This step is argued in real time, so it is an assumption here.
+- **Era keys after a restart are fresh** (`Replay.LifeStep.gainKey`).  An era key obtained after a receiver restart is for an era later than every block delivered before it. The reason: its `dk` is generated after the restart, and the sender encapsulates to a new `EK` only for the era after the one it hears it in.  This step is argued in real time, so it is an assumption here.
 - **Timing becomes arithmetic.**  `keep_dk_margin` checks the inequality of 4.1.  That the inequality makes a `CT` arrive within `KEEP_DK - 1` eras is a real-time argument, so it is not formalized.  The inequality has no term for the time packets spend on the path, which across the Internet is a round trip of up to a few tenths of a second and comes out of the margin (PROTOCOL-edge.md 4.1).
 
 ## Assumptions of the exfiltration bound
@@ -218,16 +219,15 @@ These are the model's hypotheses.  They are not proved here.
 
 - **(A1) The peer is trusted hardware.**  The enclave's end of the link (sender, receiver and key engine) runs on hardware that software in the enclave cannot program, pause, slow or restart.  That software can only write application bytes into the channel that leaves.  The hardware's clock, its random source, the `run_id`, the counter, the packet size, the rate and the IP and UDP headers are its own.  Its output may depend on what it receives from the peer, but nothing the enclave's software does reaches its output except through the bytes written.  In the model: `Sender`'s functions are fixed before the run, and every tick sends exactly one packet.
 - **(A2) A single exit.**  That hardware is the enclave's only way out.  Nothing else inside can put a packet on any path that leaves, so the link's packets are everything an observer outside sees of the enclave.  In the model: the view is the run.
-
-- **The setting is independent of the secret.**  The count is for one setting of everything the enclave's software does not choose (keys, randomness, the path, an accomplice's replies), which may react to the packets sent.  Read as a bound in bits, it needs that setting to be independent of the secret except through those packets, which A1 or A1′, and A2, give.  An attacker on the path, dropping, delaying or injecting, is part of that setting.
 - **(A1′) A gate, in place of A1.**  The sender may be software the enclave's software owns, but a gate at the single exit sends exactly one packet of `S > 0` bytes a tick on its own clock: the packet offered for the tick if it is `S` bytes, its own filler otherwise.  It holds the IP and UDP headers fixed.  `gate_bound` assumes this and A2.
+- **The setting is independent of the secret.**  The count is for one setting of everything the enclave's software does not choose (keys, randomness, the path, an accomplice's replies), which may react to the packets sent.  Read as a bound in bits, it needs that setting to be independent of the secret except through those packets, which A1 or A1′, and A2, give.  An attacker on the path, dropping, delaying or injecting, is part of that setting.
 
 With A1 and A2, the re-timing gate of 5.6 is the sender's own tick loop.  The outer tag of 5.6 is not assumed: under A1 it is one way to provide A2 where other hosts can reach the gate, and under A1′ the gate's one packet a tick already bounds a parallel stream.
 
 ## Not covered by the edge link's models
 
 - The C code itself: memory safety, the lock-free rings and the snapshot box, and that `rs_decode` is a correct MDS decoder.  The models follow the code's rules line by line (cited in each file), but they are models.
-- The stall alarm's by-era and by-silence checks, a timing property outside this model.
+- The stall alarm's by-silence check, and the era arithmetic of its by-era check: timing, outside these models.  `Replay` models the by-count check inside the receiver and lets the by-era alarm fire or not.
 - Traffic-analysis resistance: that an observer without the keys learns nothing of the load.  `Exfil` bounds what an observer with every key learns; that one without learns nothing needs computational assumptions.
 - Other traffic leaving an enclave, and the boundary controls PROTOCOL-edge.md 5.6 requires against it (single egress path, re-clocking gate, outer tag).  They are not part of the protocol modelled here, and are set aside for now (PROTOCOL-edge.md section 8).  In a deployment the network designers fix each link's rates and bake them into its hardware; in this repository a rate is a start-up option that nothing enforces, and whoever runs it is assumed to give the right one.  That a channel's rate bounds what an enclave leaks is proved only under A1 or A1′, and A2 ([`Exfil.lean`](CdsLink/Exfil.lean)), which take the rate as kept and nothing else as leaving; that the hardware meets them is not.  The sum over an enclave's links is proved only for links that do not depend on each other (`Exfil.bounds_add`), and holding an enclave to it is not (PROTOCOL-edge.md, "An enclave's budget").  [`tools/link_budget.py`](../tools/link_budget.py) adds those bounds up and evaluates the inequality of 4.1 at whatever rates it is given, with the arithmetic of `Params.keepDkAt`; `ref/unit_tests.py` holds it to the rates the theorems list.  That is a calculation, not a theorem.
 - The low rates that the two rate rules use (PROTOCOL-edge.md 3.1, "Setting the rates", and section 8).  `Params` proves the timing at every rate from 400 to 50,000 forward and from 250 to 4,000 backward packets a second, each with the other channel at its preset, and shows it failing below (`keep_dk_slow_fails`).  The floors under those, 220 forward and 125 backward, rest on the stale-`EK` rule once the two ends' eras differ, which is measured, not modelled.  Nor is a link with both channels on the backward preset modelled: `Params` evaluates the presets as they are paired, forward with backward.
@@ -237,7 +237,7 @@ With A1 and A2, the re-timing gate of 5.6 is the sender's own tick loop.  The ou
 
 ### Open
 
-Decisions of 2026-11-20: compromise of the PSK together with one identity secret is out of scope, and a lock-out is acceptable as long as an alarm reports it.  So these two are documented in PROTOCOL-edge.md rather than changed in code.
+Decisions of 2026-11-20: compromise of the PSK together with one identity secret is out of scope, and a lock-out is acceptable as long as an alarm reports it.  So findings 1 and 2 are documented in PROTOCOL-edge.md rather than changed in code.
 
 1. **A holder of `K0` can alter application data in an FEC-rebuilt block, and inject chosen data on an idle link.  Accepted; documented in PROTOCOL-edge.md 5.6.**  The delivery rule (4.2 step 5) checks that no *data row or repair* opened under `K0`.  Key rows always open under `K0`, though, and the decoder uses them: `rs_decode` and `RSCode.decode` take the `k` lowest-indexed present symbols.  An on-path attacker holding `K0` drops one data row and replaces a key row.  The block passes the rule, and the rebuilt data shifts by an amount it chooses (`current_rule_unsound`).  It cannot read the data, but when the dropped row is a decoy, whose contents are public (an idle link), the shift can make the rebuilt row any application data it likes, which the receiver delivers: injection, not only alteration (pointed out by the external assessment of 2026-11-23). [`scripts/k0_keyrow_malleability.py`](scripts/k0_keyrow_malleability.py) shows it with the real code and preset:
 
@@ -249,13 +249,15 @@ Decisions of 2026-11-20: compromise of the PSK together with one identity secret
 
    If this threat comes into scope later, a receiver-only fix is proved sound (`fixed_rule_sound`).  It delivers a data row only if the row opened under `K_g`, or was rebuilt from `K_g` symbols alone.  The cost is loss tolerance: with a data row lost, a block survives `r - key_rows` lost non-key rows instead of `r`.
 
-2. **Counter-file durability on power loss.  Documented in PROTOCOL-edge.md 5.1.** `persist_write_u64` ignores a failing directory `fsync`.  On such a filesystem, a power loss soon after a write can bring back the old file, which is a rollback.  No nonce is reused (`nonce_unique_with_rollback`).  The receiver is locked out until the counter passes its mark, and the stall alarm reports it (`lockout_alarms`).
+2. **Counter-file durability on power loss.  Documented in PROTOCOL-edge.md 5.1.** `persist_write_u64` ignores a failing directory `fsync`.  On such a filesystem, a power loss soon after a write can bring back the old file, which is a rollback.  No nonce is reused (`nonce_unique_with_rollback`).  The receiver is locked out until the counter passes its mark, and the stall alarm reports it (`rollback_lockout_alarms`), replays of the current run's packets or not (`replays_cannot_silence`, finding 10).
 
-Not covered by `lockout_alarms`: a holder of `K0` can keep the alarm quiet by having the receiver adopt a fresh forged run every few eras, since adoption restarts the stall clock (5.6).  That falls under the same accepted threat as finding 1.
+Not covered by `rollback_lockout_alarms`: a holder of `K0` can keep the alarm quiet by having the receiver adopt a fresh forged run every few eras, since adoption restarts the stall clock (5.6).  That falls under the same accepted threat as finding 1.
+
+Not decided: a stream of datagrams that makes no progress still holds off the silence alarm, and with it the wiping of the era keys (4.2 step 6).  In the C any datagram, junk included, resets the silence clock (`idle_polls = 0`); in the Python any authenticated one does (`last_arrival`), a replay included.  An on-path attacker who drops the link's traffic and sends one such datagram every couple of seconds keeps the last era keys in memory for as long as it likes.  Since the fix of finding 10 the stall alarm reports it, but slowly in the C, which counts eras in datagrams: at one datagram every 2.9 s the count alarm comes after 5,940 of them, almost five hours on the forward channel, and every five hours after that.  Resetting the silence clock only on a packet the window takes in as new, the rule the stall clock now follows, would close both.
 
 ### Fixed
 
-PROTOCOL-edge.md was corrected where it disagreed with what is proved, one flaw was fixed in both implementations, and one in the C.
+PROTOCOL-edge.md was corrected where it disagreed with what is proved, and flaws were fixed in the implementations they affected.
 
 3. **Wording of era-key retirement.  Fixed in PROTOCOL-edge.md 4.2 step 6.**  Keys `KEEP_ERAS` *or more* behind are wiped, as `retire_era_keys` does and `eraKey_retired` proves.
 
@@ -270,3 +272,5 @@ PROTOCOL-edge.md was corrected where it disagreed with what is proved, one flaw 
 8. **The cell counter restarted with each key, so the last cells before a key change could be deleted unnoticed.  Fixed in the guard's specification and C model (2026-11-24), found by these proofs.**  The first draft of version 10 began each key's cells at counter 0.  A receiver holding the next key then opened the first cell under it whatever had happened to the cells before: an attacker on the hop who dropped the last cells under the old key went undetected unless a TLP straddled the gap (`restart_rule_deletes_silently`; with one write per cell, `test_drop_before_key_change` in `guard/tests/test_datapath.c` deleted two writes without an alarm).  The counter is now the cell's position in the run and goes on across key changes; the dropped cells make the next one fail its tag (`delivered_prefix`, `position_rule_catches_it`; the threat scenario *Dropping the cells before a key change*).  The key limit still counts each key's cells on their own.
 
 9. **Two more from the external assessment of 2026-11-23, fixed in both implementations the same day.**  Era keys were retired only by packets that opened under an era key, so during a fall-back to `K0`, or silence, the last four were kept indefinitely, against the forward-secrecy claim of PROTOCOL-edge.md 5.6; every authenticated packet now ages them, and the silence alarm wipes them (4.2 step 6; `eraKey_retired` is unchanged, since it is about the retirement itself).  And both ends derive the same `K0` from a run id, so with equal packet sizes on the two channels an end's own packet reflected back would be adopted as a new peer run, locking the real peer out; a receiver now drops its own `run_id` first (4.2 step 2).  The presets' different sizes had hidden this.  Neither is modelled: `Symbolic` covers one direction's terms.
+
+10. **An on-path attacker with no key could keep the stall alarm quiet.  Fixed in both implementations (2026-12-03), found by these proofs.**  The receiver restarted its stall clock when a packet of the current run opened under an era key, before the window looked at the packet, so a repeat counted too (`receiver.c` set `stall_seen = seen` before `rx_window_insert`, which then dropped the packet as `RX_REPEATED`; the Python reset its stall time the same way).  The window drops a packet as late only once its block is behind `next_block`, and gives up its head block only when a later block has arrived.  So if the last block the receiver saw was incomplete, the window waited on it for good, and a recorded data row of that block opened under the era key each time it was replayed.  An attacker who dropped the link's traffic and replayed one such row every couple of seconds silenced all three alarms: the count never passed `STALL_ERAS` eras of datagrams (`old_rule_replay_silences_alarm`), no authenticated `K0` data reached the by-era check, and any datagram reset the silence clock.  It also hid a rollback lock-out (finding 2), which the decision of 2026-11-20 accepts only because the alarm reports it.  The clock now restarts only for a packet the window takes in as new (`RX_INSERTED`), so replays raise the alarm once every `STALL_ERAS` eras of datagrams like any other stale traffic (`replays_cannot_silence`, PROTOCOL-edge.md 5.6).  An attacker can now delay it only by releasing genuine packets it held back, each of them new data.  The threat scenario *Replaying a packet the window waits on* (in `edge/tests/test_threats.c` and `ref/link_tests.py`) and `test_stall_alarm_while_a_replayed_packet_keeps_opening` (`ref/unit_tests.py`) replay one data row for two and a half stall intervals and expect two alarms; before the fix there were none.  A trickle of datagrams that make no progress still holds off the silence alarm and slows the C's count alarm (see the note under [Open](#open)).

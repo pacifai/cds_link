@@ -12,7 +12,7 @@ The edge link joins an SL5 weight enclave to the subnet of agents that use it, a
 
 Two demos replay the project's code side by side: untouched on the left, with an attacker on the wire on the right. Pick an attack and see what gets through.
 
-**[▶ Open the interactive site](https://demo.pacif.ai/cds_link_demo_draft/)** — the replays below run there in your browser.
+**[▶ Open the interactive site](https://demo.pacif.ai/cds-link/)** — the replays below run there in your browser.
 
 ---
 
@@ -54,7 +54,7 @@ Every packet is encrypted, the same size and sent at a fixed rate, so the link c
 
 [![Edge link demo](img/edge-drop-within-budget.png)](edge-link.md)
 
-**[10 attacks, step by step](edge-link.md)** (8 held, 1 contained, 1 known gap) · [▶ interactive replay](https://demo.pacif.ai/cds_link_demo_draft/edge/)
+**[10 attacks, step by step](edge-link.md)** (8 held, 1 contained, 1 known gap) · [▶ interactive replay](https://demo.pacif.ai/cds-link/edge/)
 
 ---
 
@@ -66,7 +66,7 @@ A pair of devices on a (PCIe) link between the host CPU and an accelerator holdi
 
 [![Guard demo](img/guard-alter-cell.png)](guard.md)
 
-**[11 attacks, step by step](guard.md)** (3 held, 8 contained) · [▶ interactive replay](https://demo.pacif.ai/cds_link_demo_draft/guard/)
+**[11 attacks, step by step](guard.md)** (3 held, 8 contained) · [▶ interactive replay](https://demo.pacif.ai/cds-link/guard/)
 
 ---
 

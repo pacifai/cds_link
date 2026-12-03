@@ -1,4 +1,4 @@
-# Makefile -- builds and runs the tests for the secure link.
+# Makefile -- builds and runs the tests for the edge link.
 #
 #   make              run every test: the unit tests, then the end-to-end link tests
 #   make unit         the unit tests only (no network, no real-time priority needed)
@@ -31,10 +31,10 @@
 #   ring      the mailboxes between the peer's threads: SPSC ring, snapshot box (include/ring.h)
 #   wire      header, seal/open, symbols, incl. a Python-sealed packet       (src/wire.c)
 #   block     erasure-coded blocks and the receiver's reorder window         (src/block.c)
-#   session   passphrase identities, run keys, role -> channel               (src/session.c)
+#   session   passphrase identities, run keys, role -> channel               (../core/src/session.c, src/channel.c)
 #   keyframe  key-frame fragmentation and reassembly                         (src/keyframe.c)
-#   exchange  the classical and quantum-safe exchanges, vs Python vectors    (src/exchange.c)
-#   era       the engine: era schedule, carousel, key objects -> era keys    (src/era.c)
+#   exchange  the classical and quantum-safe exchanges, vs Python vectors    (../core/src/exchange.c)
+#   era       the engine: era schedule, carousel, key objects -> era keys    (src/era.c, ../core/src/schedule.c)
 #   persist   the counter files                                              (src/persist.c)
 #   modes     the mode the program runs in, and the switch for classical mode (main.c)
 #
@@ -46,10 +46,11 @@ CC        = cc
 SRC       = ..
 PRIM      = ../../core/primitives
 CORE      = ../../core
+include $(PRIM)/backend.mk
 CFLAGS    = -std=c11 -O2 -g -Wall -Wextra -I. -I$(SRC)/include -I$(CORE)/include -I$(PRIM)/include -I$(PRIM)/tests \
-            -DCRYPTO_BACKEND='"in-house code (primitives/libcrypto.a)"'
+            -DCRYPTO_BACKEND='"$(BACKEND_NAME)"'
 LDFLAGS   = -pthread
-LIBCRYPTO = $(PRIM)/libcrypto.a
+LIBCRYPTO = $(PRIM)/libcdscrypto.a
 
 ifeq ($(DEBUG),1)
 CFLAGS += -DDEBUG
@@ -74,7 +75,7 @@ MODE_ARG      =
 SCALE_MODES   =
 endif
 
-# The modules each test program links, besides libcrypto.a.
+# The modules each test program links, besides libcdscrypto.a.
 UNIT_TESTS    = stream ring wire block session keyframe exchange era persist modes
 MODS_stream   = stream
 MODS_ring     =
@@ -162,7 +163,7 @@ tsan: $(TSAN_BINS)
 
 # Build (or rebuild) the crypto library from its own directory.
 $(LIBCRYPTO): force
-	$(MAKE) -C $(PRIM)
+	$(MAKE) -C $(PRIM) BACKEND=$(BACKEND)
 force:
 
 test_%: test_%.c $$(call modpath,$$(MODS_$$*)) $(HEADERS) $(LIBCRYPTO)

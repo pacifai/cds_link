@@ -28,10 +28,11 @@
 CC        = cc
 PRIM      = ../core/primitives
 CORE      = ../core
+include $(PRIM)/backend.mk
 CFLAGS    = -std=c11 -O2 -g -Wall -Wextra -Iinclude -Imodel -Ifw -Isoftguard -Itests \
             -I$(CORE)/include -I$(PRIM)/include -I$(PRIM)/tests \
-            -DCRYPTO_BACKEND='"in-house code (primitives/libcrypto.a)"'
-LIBCRYPTO = $(PRIM)/libcrypto.a
+            -DCRYPTO_BACKEND='"$(BACKEND_NAME)"'
+LIBCRYPTO = $(PRIM)/libcdscrypto.a
 
 MODEL   = model/tlp.c model/cell.c model/policy.c model/datapath.c model/governor.c model/csr.c
 FW      = fw/fw.c $(CORE)/src/exchange.c $(CORE)/src/schedule.c $(CORE)/src/session.c
@@ -93,7 +94,7 @@ asan: $(ASAN_BINS)
 	@status=0; for t in $(ASAN_BINS); do echo "== $$t"; ./$$t || status=1; echo; done; exit $$status
 
 $(LIBCRYPTO): force
-	$(MAKE) -C $(PRIM)
+	$(MAKE) -C $(PRIM) BACKEND=$(BACKEND)
 force:
 
 softguard/softguard: softguard/main.c $(MODEL) $(FW) $(HEADERS) $(LIBCRYPTO)

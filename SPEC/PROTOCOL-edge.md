@@ -341,7 +341,7 @@ The Python runs these steps at the era's first block.  The C runs them `PREPARE_
 4. **The next era's key, for the channel it sends.**  If a peer `EK` is held, reply to it ([2.3]), making the next era's key and its `CT`.  If not, the next era will be under `K0`.
 5. **The carousel** for this era is fixed ([3.3]).
 
-If the C snapshot is late, the transmit thread uses the next-era key the previous snapshot already carried, keeps repeating the previous carousel, and counts the era `snapshot_late` ([6.3]).  When the snapshot arrives, later in the era, its carousel starts there, so the era holds fewer passes of it: two still fit if it is at most 4 backward blocks late (96 ms) in quantum-safe mode ([`formal/`](../formal), `Params.late_snapshot_slack`).
+If the C snapshot is late, the transmit thread uses the next-era key the previous snapshot already carried, keeps repeating the previous carousel, and counts the era `snapshot_late` ([6.3]).  When the snapshot arrives, later in the era, its carousel starts there, so the era holds fewer passes of it: two still fit if it is at most 4 backward blocks late (96 ms) in quantum-safe mode ([`formal/`](../formal), `Params.late_snapshot_two_passes`, `Params.late_snapshot_slack`).
 
 Cost per end per era, never on the paced thread ([section 6]): classically two X25519 key pairs and six X25519 operations (three to reply, three to recompute the peer's); quantum-safe mode adds one ML-KEM key generation, three encapsulations and three decapsulations.
 
@@ -531,7 +531,7 @@ Where two data centers are joined by some other networking infrastructure, less 
 The alarm is hard to silence or to fake:
 
 - It is checked on **every received packet**, whatever becomes of it (wrong size or version, authenticated, under `K0`, rejected, another run), **and when nothing arrives**.  So neither a flood that never authenticates (a rolled-back counter file locking the peer out, [5.1], or junk at line rate) nor a silent peer escapes it.
-- Its clock restarts only when a packet opens under an era key or a run is adopted, never when a key object arrives, so a holder of `K0` sending `CT`s that yield useless keys cannot keep it quiet.
+- Its clock restarts only when a new packet opens under an era key or a run is adopted, never when a key object arrives, so a holder of `K0` sending `CT`s that yield useless keys cannot keep it quiet.  A packet the receive window already holds is not new, so an on-path attacker replaying a recorded packet, which the window drops as a repeat, cannot keep it quiet either (`Replay.replays_cannot_silence`).
 - A packet's era number is checked only after the packet authenticates, so a made-up counter can neither raise the alarm nor move its bookkeeping.
 - The Python measures eras in time.  The C receiver, which has no clock in its data path, measures them:
   - in packets received (`era_blocks` × `block_size` per era at the peer's fixed rate);

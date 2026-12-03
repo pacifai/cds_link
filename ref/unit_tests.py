@@ -1803,6 +1803,40 @@ class TestPeerLossAndAlarms(SeededTest):
             self.assertEqual(enclave.rx["runs"], 0)
             self.assertEqual(alarms.count("stall"), 1)
 
+    def test_stall_alarm_while_a_replayed_packet_keeps_opening(self):
+        """An attacker who drops everything and replays one recorded data row of the block the
+        receiver is waiting on (short of k symbols, nothing later received) must not keep the
+        stall alarm quiet.  The replay is not late, so it opens under the era key every time, but
+        only a packet the receiver had not already received restarts the stall clock
+        (PROTOCOL-edge.md 5.6; finding 10 in formal/README.md)."""
+        with VirtualClock() as clock:
+            enclave, external, alarms, stall_s = self._stall_link()
+            pump(enclave, external, 400, fwd_per_tick=1, bwd_per_tick=1, clock=clock)
+            m, rows, interval = external.scfg.m, external.key_rows, external.scfg.interval
+            era_of = lambda counter: counter // m // external.scfg.era_blocks
+
+            def forward_one():
+                p = external._next_packet(); clock.advance(interval); enclave.process(p)
+                return p
+            for _ in range(10 * m * external.scfg.era_blocks):     # to a block boundary in an era keyed at both ends
+                if external._counter % m == 0 and era_of(external._counter) in enclave._rx_keys:
+                    break
+                forward_one()
+            for _ in range(rows):                                   # the next block's key rows...
+                forward_one()
+            accepted0, k0_0 = enclave.rx["accepted"], enclave.rx["bootstrap_pkts"]
+            recorded = forward_one()                                # ...and its first data row; then nothing gets through
+            self.assertEqual((enclave.rx["accepted"], enclave.rx["bootstrap_pkts"]), (accepted0 + 1, k0_0),
+                             "the recorded row opened under an era key")
+            self.assertNotIn("stall", alarms)
+            late0, t0, n = enclave.rx["late"], clock.now, 0
+            while clock.now - t0 < 2.5 * stall_s:
+                clock.advance(interval)
+                enclave.process(recorded); n += 1
+            self.assertEqual(enclave.rx["late"], late0, "the window still waits on the block: no replay is late")
+            self.assertEqual(enclave.rx["accepted"], accepted0 + 1 + n, "every replay opened")
+            self.assertEqual(alarms.count("stall"), 2, "one alarm per stall interval, as if nothing had arrived")
+
     def test_no_stall_alarm_while_eras_are_keyed(self):
         """A healthy link whose era keys keep arriving must raise NO stall alarm, however long
         it runs (ten stall intervals of virtual time), and its keyed-era count keeps growing."""

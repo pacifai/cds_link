@@ -8,7 +8,7 @@
  *   GAP   a documented, expected weakness (printed so it stays visible)
  *   FAIL  unexpected
  *
- * The first 22 scenarios of each mode run offline: both ends of the link are
+ * The first 23 scenarios of each mode run offline: both ends of the link are
  * built in this process from the program's own sources (peer.c, sender.c and
  * receiver.c are #included below, so their static per-packet functions can be
  * called), with no sockets and no threads.  A simulator plays the network: it
@@ -1543,6 +1543,46 @@ static void s_quantum_active(link_mode_t mode)
     free(big);
 }
 
+/* 23. Replaying a packet the window still waits on, to keep the stall alarm quiet (PROTOCOL-edge.md 5.6). */
+static void s_replay_awaited(link_mode_t mode)
+{
+    sim_t            *sim = sim_new(mode, 31);
+    node_t           *enc = sim->enclave, *ext = sim->external;
+    const channel_t  *ch  = ext->peer.send_channel;
+    receiver_t       *rx  = &enc->peer.receiver;
+    receiver_stats_t *s   = rx_stats(enc);
+    sim_key_up(sim);
+    for (uint64_t i = 0; i < 10 * era_packets(ch); i++) {   /* to a block boundary in an era keyed at both ends */
+        uint64_t c = atomic_load(&ext->peer.sender.tx_counter);
+        if (c % ch->m == 0 && era_key(rx, c / ch->m / ch->era_blocks) != NULL) {
+            break;
+        }
+        sim_fwd(sim, 1, NONE, NULL);
+    }
+    uint8_t recorded[PACKET_BYTES_MAX_CHANNEL];
+    sim_fwd(sim, ext->peer.send_key_rows, NONE, NULL);     /* the next block's key rows... */
+    uint64_t era0 = s->era_packets;
+    sim_fwd(sim, 1, NONE, recorded);                        /* ...and its first data row; then nothing gets through */
+    bool keyed = s->era_packets == era0 + 1;                /* it opened under the era key */
+
+    /* The block stays short of k and nothing later arrives, so the window waits on it: every replay
+     * passes the late check and opens under the era key, and the window then finds it a repeat. */
+    uint64_t threshold = (uint64_t)STALL_ERAS * era_packets(ch);
+    uint64_t n         = threshold * 5 / 2;
+    uint64_t late0 = s->late, repeated0 = s->repeated, alarms0 = s->stall_alarms;
+    for (uint64_t i = 0; i < n; i++) {
+        node_receive(enc, recorded, ch->packet_bytes);
+    }
+    bool     waits  = s->late == late0 && s->repeated == repeated0 + n;
+    uint64_t alarms = s->stall_alarms - alarms0;
+    pass_fail("Replaying a packet the window waits on", keyed && waits && alarms == 2,
+              "everything dropped but one recorded data row of a block short of k, replayed %llu times (2.5 stall "
+              "thresholds of %llu datagrams): every replay opened under the era key and was counted a repeat, none "
+              "restarted the stall clock, stall alarm x%llu",
+              (unsigned long long)n, (unsigned long long)threshold, (unsigned long long)alarms);
+    sim_free(sim);
+}
+
 /* ------------------------------------------------------------------------ */
 /* The live scenarios: real peers over loopback                             */
 /* ------------------------------------------------------------------------ */
@@ -1711,7 +1751,7 @@ static void *feed_thread(void *arg)
     return NULL;
 }
 
-/* 23. The send rate does not depend on the data: a lone external peer, idle and then busy. */
+/* 24. The send rate does not depend on the data: a lone external peer, idle and then busy. */
 static void live_rate(link_mode_t mode)
 {
     const channel_t *ch = &CHANNEL_FORWARD;
@@ -1919,7 +1959,7 @@ static int relay_open(relay_t *r, const channel_t *ch, uint16_t to_port, double 
     return r->in_fd >= 0 && r->out_fd >= 0 ? 0 : -1;
 }
 
-/* 24. A live attack on both directions at once. */
+/* 25. A live attack on both directions at once. */
 static void live_attack(link_mode_t mode)
 {
     rng_t    mr    = {0x11fe};
@@ -2002,7 +2042,7 @@ static void live_attack(link_mode_t mode)
 static void (*const offline[])(link_mode_t) = {
     s_reading_and_volume, s_inject_random, s_forge_header, s_corrupt, s_drop, s_replay_within, s_reorder,
     s_far_future, s_unknown_runs, s_replay_old_run, s_forward_secrecy, s_break_in, s_stolen_psk, s_restart,
-    s_stolen_identity, s_key_rows, s_loss_detection, s_delay, s_quantum_passive, s_quantum_active,
+    s_stolen_identity, s_key_rows, s_loss_detection, s_delay, s_quantum_passive, s_quantum_active, s_replay_awaited,
 };
 
 int main(int argc, char **argv)

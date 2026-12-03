@@ -1,6 +1,7 @@
-# Secure Two-Way Link
+# ref
+## The Python references
 
-> **The Python reference.** This directory is the Python implementation of the link, and the reference for the C port in [`../edge`](../edge); [`core/primitives/tests/gen_vectors.py`](../core/primitives/tests/gen_vectors.py) and the interop test read it.  It implements the protocol written up in [`PROTOCOL-edge.md`](../SPEC/PROTOCOL-edge.md) (version 9).  The original implementation (protocol version 7) is in this repository's git history.  [`pipe_tool.py`](pipe_tool.py) runs one end of the link as a raw byte pipe for the interop test.
+This directory holds the Python implementations that the C is checked against byte for byte.  [`secure_link.py`](secure_link.py) and its tools are the edge link's reference: they implement [`PROTOCOL-edge.md`](../SPEC/PROTOCOL-edge.md) (version 9), and the C peer in [`../edge`](../edge) follows them.  This README is about them.  [`guard_ref.py`](guard_ref.py), the guard's reference (version 10), has one row in the [file table](#what-is-in-the-box).  The original implementation (protocol version 7) is in this repository's git history.
 
 The slides, [`Overview.pptx`](../docs/Overview.pptx) in [`docs`](../docs), present the approach, with the measured results of the threat suite, the micro-benchmarks and the live throughput sweep.  The figures are those of [`link_tests.py`](link_tests.py) here, measured on 2026-11-20 on an Apple M3 Pro; the slide notes say how.
 
@@ -70,7 +71,7 @@ Only `pq` is in use. **Classical mode is deprecated and switched off** (`secure_
 |---|---|
 | [`secure_link.py`](secure_link.py) | The protocol, as a Python module. Run directly: a smoke test, or one end of a two-machine demo. |
 | [`network_tests.py`](network_tests.py) | End-to-end tests of a running link, across two hosts or two local processes. |
-| [`unit_tests.py`](unit_tests.py) | 116 seeded unit tests of the components, of the switch for classical mode, and of the link budget calculator in [`../tools`](../tools/link_budget.py). |
+| [`unit_tests.py`](unit_tests.py) | 117 seeded unit tests of the components, of the switch for classical mode, and of the link budget calculator in [`../tools`](../tools/link_budget.py). |
 | [`link_tests.py`](link_tests.py) | The threat suite and benchmarks, run in one process, in quantum-safe mode unless `classical` is named. |
 | [`pipe_tool.py`](pipe_tool.py) | One end of the link as a raw byte pipe (stdin in, stdout out), for the C interop test. |
 | [`guard_ref.py`](guard_ref.py) | The reference for the *guard* (protocol version 10, [`../SPEC/PROTOCOL-guard.md`](../SPEC/PROTOCOL-guard.md)): its key derivations, the exchange with ML-KEM-1024, the cell codec, packing of TLPs into cells, sealed records, a policy's canonical bytes.  Not part of the link this README describes; it writes the vectors the C guard is checked against, and `python3 guard_ref.py selftest` checks it against itself. |
@@ -136,7 +137,7 @@ python3 link_tests.py threats classical  # the same suite in classical mode: dep
 ```
 
 - **Unit tests** are seeded. A failure report names the seed and test, so it can be reproduced. Quantum-safe tests are skipped without an ML-KEM library.
-- **The threat suite** runs 24 scenarios and reports each as **PASS**, **FAIL** or **GAP** (a known limitation, shown on every run). Expect no FAIL and no GAP in quantum-safe mode. A classical run, which happens only when `classical` is named, shows two GAPs (a quantum adversary with the PSK, passive and active); see [Limitations](#limitations). It requires an ML-KEM library.
+- **The threat suite** runs 25 scenarios and reports each as **PASS**, **FAIL** or **GAP** (a known limitation, shown on every run). Expect no FAIL and no GAP in quantum-safe mode. A classical run, which happens only when `classical` is named, shows two GAPs (a quantum adversary with the PSK, passive and active); see [Limitations](#limitations). It requires an ML-KEM library.
 - **`bench` and `sweep`** measure one host, with both ends in one process. For a real link, use `network_tests.py scale`.
 
 ### Testing a real link: `network_tests.py`
@@ -506,10 +507,11 @@ The PSK never encrypts data and only needs to stay secret while the link runs.
 | Harvest now, decrypt later | Forward secrecy: `K_g` needs the receiver's decapsulation key, deleted after `keep_dk` eras, and the sender's fresh encapsulation secret, deleted at once. |
 | State compromise | Post-compromise security: the era after the compromise ends uses a fresh key pair and fresh encapsulation randomness. |
 | PSK theft | The PSK is two shares in two places: one leaked location gives nothing. With the whole PSK, a packet key still needs the era secret and adopting a run still needs an identity key. |
-| Stolen keys of one end, used against the other | The holder can compute `K0` and start a run the victim adopts (a denial of service: the window resets), but every era key also needs the *other* end's identity secret (`es`/`se` in the era secret), and no data travels under `K0`, so nothing is read. It can, however, forge a key row to alter data in a block rebuilt from repairs, or, on an idle link, inject data of its choosing (accepted; PROTOCOL-edge.md 5.6). Classical only. |
+| Stolen keys of one end, used against the other | The holder can compute `K0` and start a run the victim adopts (a denial of service: the window resets), but every era key also needs the *other* end's identity secret (`es`/`se` in the era secret), and no data travels under `K0`, so nothing is read. It can, however, forge a key row to alter data in a block rebuilt from repairs, or, on an idle link, inject data of its choosing (accepted; PROTOCOL-edge.md 5.6). This holds in both modes. |
 | Data before the first era key | None is sent: the data rows carry decoys until the first era key is in place, and a receiver never delivers data from a block with a row that opened under `K0`, even if the era key arrives before the block is delivered. |
 | Targeting key packets | The key rows are at public positions but always present and encrypted, so they reveal nothing; while the receiver holds the era key, FEC repairs them like any row. If it does not, the carousel's repeats recover the key, and a stall alarm reports a receiver kept without one. |
 | Silencing or delaying a channel | A truncated block is declared lost after a timeout; late packets are still delivered, with an optional delay alarm. |
+| Hiding a stall by replay | Only a new packet under an era key restarts the stall clock. A replay of a packet the window already holds restarts nothing, so replaying a packet of a block the window still waits on cannot keep the stall alarm quiet. |
 | Quantum computer (quantum-safe mode) | Every era secret includes an ML-KEM-768 encapsulation to an ephemeral key and one to each end's static ML-KEM key, and `K0` and every era key include the pair secret. An active quantum attacker who also holds the whole PSK still needs one end's key file: without it, it can neither forge key rows nor substitute an `EK`. |
 
 `link_tests.py threats` exercises every row. One gap remains, in classical mode, which `link_tests.py threats classical` shows: the first entry under [Limitations](#limitations).
@@ -542,7 +544,7 @@ The scenario "Stolen identity key + pre-shared key" passes: the holder of one en
 
 #### Documented and accepted
 
-2. **Bootstrap window.** The first era of a run, and any era prepared without a peer key, is under `K0`: PSK and identity keys only, no forward secrecy, and classical protection only, even in quantum-safe mode. At a restart that is about two seconds. No data travels in it: `feed()` buffers until the first era key is in place and the data rows carry decoys meanwhile. The receiver raises a stall alarm after `stall_eras` eras without a key, checked on every received datagram (whatever becomes of it) and when idle, so neither silence nor a stream of rejected packets (a rolled-back counter file, junk at line rate) hides it.
+2. **Bootstrap window.** The first era of a run, and any era prepared without a peer key, is under `K0`: long-term secrets only, no forward secrecy. At a restart that is about two seconds. No data travels in it: `feed()` buffers until the first era key is in place and the data rows carry decoys meanwhile. The receiver raises a stall alarm after `stall_eras` eras without a key, checked on every received datagram (whatever becomes of it) and when idle, so neither silence nor a stream of rejected packets (a rolled-back counter file, junk at line rate) hides it.
 3. **Classical mode has no pair secret.** In classical mode an attacker with the whole PSK and a quantum computer recovers the X25519 static secret and so `K0`. Quantum-safe mode closes this with the pair secret and the ML-KEM identities; both PSK shares and one end's key file are then needed (PROTOCOL-edge.md 5.6 and 8).
 4. **Targeted loss of key rows while the receiver lacks the era key.** A receiver that holds the era key repairs lost key rows by FEC; one that does not cannot (repairs are under that key) and depends on the carousel's repeats. An on-path attacker who drops exactly the key rows can hold such a receiver out, at a cost of one or two packets per block; a denial of service, not a disclosure, reported by the stall alarm. The "Key rows at public positions" scenario shows both cases.
 

@@ -2,7 +2,7 @@
 
 Well-known C implementations of the same primitives as [src](../src), vendored unmodified, with two uses:
 
-- `make BACKEND=lib` (in the parent directory) builds `libcrypto.a` with these libraries behind this library's own API, via [shims.c](shims.c) and [libprims.c](libprims.c), and the whole test suite then runs against them.  The three protocol-specific modules no library provides (`gf256`, `rs`, `kdf`) stay from `src/`; `kdf` then runs over the library-backed HKDF and SHA-256.
+- `make BACKEND=lib` (in the parent directory) builds `libcdscrypto.a` with these libraries behind this library's own API, via [shims.c](shims.c) and [libprims.c](libprims.c), and the whole test suite then runs against them.  The three protocol-specific modules no library provides (`gf256`, `rs`, `kdf`) stay from `src/`; `kdf` then runs over the library-backed HKDF and SHA-256.
 - `make test` always includes `test_crosscheck`, which links `src/` and these libraries into one program and compares them on many inputs ([tests/test_crosscheck.c](../tests/test_crosscheck.c)).
 
 Everything here is free for commercial use.  Nothing is modified; each directory holds the upstream licence.
