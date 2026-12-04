@@ -1,6 +1,6 @@
 # The guard's register map
 
-Everything a guard's firmware may do to its datapath, and so the whole interface between the two halves of a guard ([PROTOCOL-guard.md, section 5.5](PROTOCOL-guard.md#55-the-separation-rules)).
+This map is everything a guard's firmware may do to its datapath, and so the whole interface between the two halves of a guard ([PROTOCOL-guard.md, section 5.5](PROTOCOL-guard.md#55-the-separation-rules)).
 
 In this repository the map exists as C calls: [guard/fw/csr.h](../guard/fw/csr.h) declares them, the control plane ([fw.c](../guard/fw/fw.c)) uses nothing else of the datapath, and [guard/model/csr.c](../guard/model/csr.c) implements them for the C model.  In a hardware guard the same header is implemented by reads and writes of the registers below.  Offsets and widths are provisional until there is RTL to fix them against; the set of registers, their directions and their effects are the specification.
 

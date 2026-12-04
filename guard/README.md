@@ -99,7 +99,7 @@ The guard keeps the edge link's key management unchanged in kind: long-term iden
 - **PCIe 6 flit-mode TLP headers and TLP prefixes**, signed policies, and links other than PCIe (NVLink-C2C).
 - **softguard's AES-GCM** is a readable reference (table lookups, not constant time, a few megabytes a second).  `softguard` is a test bench and must not carry production traffic.
 
-[Section 10](../SPEC/PROTOCOL-guard.md#10-status-and-limits) of the specification has the list.
+[Section 10](../SPEC/PROTOCOL-guard.md#10-status-and-limits) of the specification has the full list.
 
 ## Building and testing
 
@@ -256,11 +256,12 @@ One scenario per adversary capability, each reported PASS, GAP (a documented wea
 `./tests/test_threats WORD...` runs the scenarios whose names contain one of the words.  Every scenario is seeded, so its result repeats.
 
 #### `demo.sh`: two processes
-Two `softguard` programs over TCP.  With key files and the wire profile, 300 TLPs fed to each come out of the other byte for byte.  With the guarded profile, 40 writes into the sealed window reach the host side as 40 records; the Python reference opens them with the storage key and gets the 40 writes back, so the C guard's records are the reference's records.  That last step needs a Python with `cryptography` and kyber-py (`PYTHON=... make demo`); without them it is skipped and says so.
+
+`demo.sh` runs two `softguard` programs over TCP.  With key files and the wire profile, 300 TLPs fed to each come out of the other byte for byte.  With the guarded profile, 40 writes into the sealed window reach the host side as 40 records; the Python reference opens them with the storage key and gets the 40 writes back, so the C guard's records are the reference's records.  That last step needs a Python with `cryptography` and `kyber-py` (`PYTHON=... make demo`); without them it is skipped and says so.
 
 ## How fast it is: `make bench`
 
-[`tests/bench_guard.c`](tests/bench_guard.c), built twice.  `BENCH_ARGS=--quick` runs it in a few seconds with fewer repetitions.
+The benchmark is [`tests/bench_guard.c`](tests/bench_guard.c), built twice.  `BENCH_ARGS=--quick` runs it in a few seconds with fewer repetitions.
 
 | Section | What it measures |
 |---|---|

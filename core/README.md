@@ -1,7 +1,7 @@
 # core
 ## What the two links share
 
-The edge link ([../edge](../edge), protocol version 9) and the guard ([../guard](../guard), version 10) manage keys the same way: long-term identities, a root per run, and once per era a fresh exchange per direction, driven by that direction's receiver.  The code for that is here, used by both.  It is C11 with no allocation and no system calls, except that `session.c` reads key files.
+The edge link ([../edge](../edge), protocol version 9) and the guard ([../guard](../guard), version 10) manage keys the same way: long-term identities, a root per run, and once per era a fresh exchange per direction, driven by that direction's receiver.  The code for that is here.  It is C11 with no allocation and no system calls, except that `session.c` reads key files.
 
 ```
 core/

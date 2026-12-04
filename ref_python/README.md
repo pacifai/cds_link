@@ -5,7 +5,7 @@ This directory holds the Python implementations that the C is checked against by
 
 The slides, [`Overview.pptx`](../docs/Overview.pptx) in [`docs`](../docs), present the approach, with the measured results of the threat suite, the micro-benchmarks and the live throughput sweep.  The figures are those of [`link_tests.py`](link_tests.py) here, measured on 2026-11-20 on an Apple M3 Pro; the slide notes say how.
 
-A secure link between two ends: the **enclave**, inside a network that holds model weights, and the **external**, the other end. Its main use joins a weight enclave to an agents subnet, whose gateway is the external: the agents' requests go in on the forward channel and the model's answers come out on the backward one. The two are usually on one local network and may be across a wide-area one. The same link joins two data centers, or a data center and the Internet, over the Internet or some other networking infrastructure. The open Internet is the case it is designed against.
+The edge link is a secure link between two ends: the **enclave**, inside a network that holds model weights, and the **external**, the other end. Its main use joins a weight enclave to an agents subnet, whose gateway is the external: the agents' requests go in on the forward channel and the model's answers come out on the backward one. The two are usually on one local network and may be across a wide-area one. The same link joins two data centers, or a data center and the Internet, over the Internet or some other networking infrastructure. The open Internet is the case it is designed against.
 
 The link is two independent one-way UDP channels (data diodes):
 
@@ -137,12 +137,12 @@ python3 link_tests.py threats classical  # the same suite in classical mode: dep
 ```
 
 - **Unit tests** are seeded. A failure report names the seed and test, so it can be reproduced. Quantum-safe tests are skipped without an ML-KEM library.
-- **The threat suite** runs 25 scenarios and reports each as **PASS**, **FAIL** or **GAP** (a known limitation, shown on every run). Expect no FAIL and no GAP in quantum-safe mode. A classical run, which happens only when `classical` is named, shows two GAPs (a quantum adversary with the PSK, passive and active); see [Limitations](#limitations). It requires an ML-KEM library.
+- **The threat suite** runs 25 scenarios and reports each as **PASS**, **FAIL** or **GAP** (a known limitation, shown on every run). It requires an ML-KEM library. Expect no FAIL and no GAP in quantum-safe mode. A classical run, which happens only when `classical` is named, shows two GAPs (a quantum adversary with the PSK, passive and active); see [Limitations](#limitations).
 - **`bench` and `sweep`** measure one host, with both ends in one process. For a real link, use `network_tests.py scale`.
 
 ### Testing a real link: `network_tests.py`
 
-Tests a deployed link, across two hosts or two local processes.
+`network_tests.py` tests a deployed link, across two hosts or two local processes.
 
 The **origin** sends numbered, checksummed **records** (1,000 bytes by default). The other end verifies each record and echoes it, and the origin compares. One host can therefore report which records were lost, in which direction, and any that returned corrupted, duplicated or reordered.
 
@@ -329,7 +329,23 @@ Set `peer.on_alarm = callback`; it is called as `callback(kind, detail)`:
 
 All the era keys, of whatever era, are wiped when nothing new from the current peer run has authenticated, under any key, for `stall_eras` of its eras (PROTOCOL-edge.md 4.2 step 6). That silence is measured on the monotonic clock from the last such packet, and checked on every received datagram as well as when idle: a replayed repeat of a packet already held does not restart it, and junk arriving faster than the receive timeout cannot put it off.
 
-`peer.health()` returns `max_used_gen` (the newest peer era opened under an era key), `gen_stalled`, `worst_delay_s`, `lost_blocks`, `lost_by_timeout`, `gen_stall_alarms` and `delay_alarms`. `peer.rx` and `peer.tx` hold running counters: among them `old_run` (packets of another run at or below the high-water mark), `untried` (unknown run ids over the trial budget), `runs` (peer runs adopted), `rejoin`, `not_ready` (data of an era whose key is not yet held), `bootstrap_pkts` (rows opened under `K0`), `k0_data_dropped` (application symbols refused because they arrived under `K0` or in a key row), `eras_keyed` and `key_objects`; `tx["stale_peer_eks"]` counts peer keys dropped as not heard for `keep_dk − 1` eras, and `rx["errors"]` / `tx["errors"]` a thread that stopped on an exception (also reported as an `"error"` alarm); blocks sent before a receiver joined are counted in `rx["prejoin_blocks"]`, not as loss.
+`peer.health()` returns `max_used_gen` (the newest peer era opened under an era key), `gen_stalled`, `worst_delay_s`, `lost_blocks`, `lost_by_timeout`, `gen_stall_alarms` and `delay_alarms`.
+
+`peer.rx` and `peer.tx` hold running counters, among them:
+
+| Counter | Counts |
+|---|---|
+| `old_run` | Packets of another run at or below the high-water mark. |
+| `untried` | Unknown run ids over the trial budget. |
+| `runs` | Peer runs adopted. |
+| `rejoin` | Counter jumps that restarted the reorder window. |
+| `not_ready` | Data of an era whose key is not yet held. |
+| `bootstrap_pkts` | Rows opened under `K0`. |
+| `k0_data_dropped` | Application symbols refused because they arrived under `K0` or in a key row. |
+| `eras_keyed`, `key_objects` | Eras for which an exchange gave an era key; key objects reassembled. |
+| `tx["stale_peer_eks"]` | Peer keys dropped as not heard for `keep_dk − 1` eras. |
+| `rx["errors"]`, `tx["errors"]` | A thread that stopped on an exception (also reported as an `"error"` alarm). |
+| `rx["prejoin_blocks"]` | Blocks sent before a receiver joined; they are not counted as loss. |
 
 A peer run with `start()` services its own timers. If you call `process()` yourself, also call `peer.tick()` periodically. `peer.pending_chunks()` reports how many `feed()` chunks are still queued.
 
@@ -544,7 +560,7 @@ Rates depend on the host; measure with `python3 link_tests.py bench` (per-packet
 
 Reported as GAP by the threat suite.
 
-1. **Classical mode against a quantum computer.** Recorded classical-mode traffic can be decrypted by an attacker who later has a quantum computer and the PSK. Across the open Internet that is in scope, since any network on the path can record.  Classical mode is deprecated and switched off for a broader reason that holds on any path: the long-term strength of classical cryptography is uncertain, against a quantum computer or new attacks such as AI-driven ones (PROTOCOL-edge.md section 8).
+1. **Classical mode against a quantum computer.** Recorded classical-mode traffic can be decrypted by an attacker who later has a quantum computer and the PSK. Across the open Internet that is in scope, since any network on the path can record. Classical mode is deprecated and switched off for a broader reason that holds on any path: the long-term strength of classical cryptography is uncertain, against a quantum computer or new attacks such as AI-driven ones (PROTOCOL-edge.md section 8).
 
 The scenario "Stolen identity key + pre-shared key" passes: the holder of one end's identity key and the PSK can start a run the other end adopts (a denial of service), but cannot key an era or deliver data, because every era key is bound to both ends' identities and nothing travels under `K0`.
 
@@ -569,7 +585,7 @@ The scenario "Stolen identity key + pre-shared key" passes: the holder of one en
 
 13. **Not hardened.** Pure Python: keys cannot be reliably zeroized, and the hot path is not constant-time. A production version belongs in a native runtime that provides both; the C port in [`edge`](../edge) is one.
 14. **One host understates the rate.** Both ends share its processors. Two hosts sustain higher rates.
-15. **The limits are not enforced.** A channel's rate is the `interval` it is configured with, which stands in for the rate a deployment bakes into the link's hardware, and whoever runs it is assumed to configure the right ones. Nothing here holds a sender to its rate, or stops a compromised host from sending faster or by another route. Even fixed in hardware, a link's rate does not stop other traffic leaving an enclave, or hold the enclave to the sum over its links; the boundary controls that would are set aside for now (PROTOCOL-edge.md 5.6 and section 8).
+15. **The limits are not enforced.** A channel's rate is the `interval` it is configured with. Nothing here holds a sender to that rate, or stops other traffic leaving an enclave beside the link ([PROTOCOL-edge.md section 8](../SPEC/PROTOCOL-edge.md#8-decisions)).
 
 ---
 

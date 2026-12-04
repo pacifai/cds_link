@@ -1,43 +1,20 @@
 # Building and testing
 
-The C in this repository implements two links for [SL5](https://sl5.org/) data centers: the edge link, which joins a weight enclave to the subnet of agents that use it, and also data centers to one another or a data center to the Internet ([`edge/`](../edge), from the Python in [`ref_python/`](../ref_python)), and the guard between a host and an accelerator inside the enclave ([`guard/`](../guard); left as it stands for now).  Both are written with hardware in mind, and keep to these guidelines where feasible:
-- Avoid dynamic memory allocation / deallocation at runtime.  Similarly avoid recursion, function pointers, and system calls.
-- Prefer fixed-sized loops.
-- Prefer fixed-point arithmetic.
-- Prefer bit-level operations, where possible.
+The C in this repository implements two links for [SL5](https://sl5.org/) data centers:
+
+- **the edge link** ([`edge/`](../edge), from the Python in [`ref_python/`](../ref_python)), which joins a weight enclave to the subnet of agents that use it, data centers to one another, or a data center to the Internet;
+- **the guard** ([`guard/`](../guard); left as it stands for now), between a host and an accelerator inside the enclave.
+
+Both are written with a future hardware implementation in mind, and keep to these guidelines where feasible:
+
+- No dynamic memory allocation or deallocation at run time; likewise no recursion, function pointers or system calls.
+- Fixed-size loops.
+- Fixed-point arithmetic.
+- Bit-level operations.
 
 ## Layout
 
-```
-cds_link/
-├── Makefile                 every build and test target, from one place (`make help`)
-├── SPEC/                    the two protocols and the guard's register map
-├── core/                    what both links share
-│   ├── primitives/          the C library: cryptography, erasure code, key derivations
-│   │   ├── include/, src/   one header and one source per module
-│   │   ├── tests/           one test program per module, the benchmark, the vector generators
-│   │   │   └── vectors/     expected values from the Python references and NIST ACVP
-│   │   └── third_party/     vendored libraries (Monocypher, RFC 6234, pq-crystals Kyber, XKCP): most primitives, by default
-│   └── include/, src/       exchange (the era exchange), session (identities), schedule (the once-per-era steps)
-├── edge/                    the edge link's C peer, `cdslink`: one end of the link
-│   ├── main.c               the command line, the input thread, the engine loop
-│   ├── include/, src/       the modules; src/platform/ holds the Linux and macOS parts
-│   └── tests/               unit tests, end-to-end tests, interop with the Python, the scaling sweep, the threat suite
-├── guard/                   the guard
-│   ├── include/             every number the guard depends on
-│   ├── model/               the datapath model: cells, lanes, packing, flow control, the governor
-│   ├── fw/                  the control plane, and csr.h: the register map as C calls
-│   ├── softguard/           one guard as a program; the key-file writer
-│   └── tests/               unit tests, the guard pair, the threat suite, the two-process demo
-├── ref_python/              the Python references: secure_link.py (edge), guard_ref.py (guard)
-├── formal/                  Lean 4 proofs of both protocols' properties
-│   ├── CdsLink/             one file per group of properties; Guard/ holds the guard's
-│   └── scripts/             the axioms check and the K0 key-row demonstration
-├── demos/                   the two replay demos: the kit, the pages and the recorded traces
-├── tools/                   link_budget.py, rcalc.py, guard_keygen.c, tlp.py, demo_check.py, demo_bundle.py,
-│                            demo_publish.py
-└── secure_cds_C.xcodeproj   the Xcode project: the folders above, and schemes that run `make`
-```
+The [README](../README.md#layout) has the tree of the whole repository, and the top-level [`Makefile`](../Makefile) holds every build and test target (`make help`).  What each part holds:
 
 - [SPEC/PROTOCOL-edge.md](../SPEC/PROTOCOL-edge.md): where the link runs and which of its channels is limited, how the limits of an enclave's links add up to its budget, a persisted packet counter that orders everything, one independent key exchange per direction, key frames in fixed rows of every block, eras that keep their length in seconds at any rate, and the C peer's separation of transmit, receive and key work.
 - [SPEC/PROTOCOL-guard.md](../SPEC/PROTOCOL-guard.md): sealed cells of one size at one per cell time, runs keyed from two fresh nonces, the same per-direction exchange, the hand-over of keys by an epoch bit, the datapath's own key limit, and the accelerator guard's policy.
@@ -47,6 +24,8 @@ cds_link/
 - [guard](../guard): the guard's datapath model and control plane, and `softguard`, which runs them as a program.
 - [ref_python](../ref_python): the Python references.  They are what the C tests check against: [`gen_vectors.py`](../core/primitives/tests/gen_vectors.py) and [`gen_vectors_v10.py`](../core/primitives/tests/gen_vectors_v10.py) read them, and [`edge/tests/interop.sh`](../edge/tests/interop.sh) runs the C peer against `pipe_tool.py`.
 - [formal](../formal): machine-checked proofs of what PROTOCOL-edge.md and PROTOCOL-guard.md claim, with the models' assumptions and their findings.
+- [demos](../demos): the two replay demos: the kit, the pages and the recorded traces.
+- [tools](../tools): `link_budget.py`, `rcalc.py`, `guard_keygen.c`, `tlp.py`, and the demos' validator, packager and publisher (`demo_check.py`, `demo_bundle.py`, `demo_publish.py`).
 
 Each directory's README lists its own files.
 
@@ -77,8 +56,9 @@ The edge link:
 | `make threats` | the threat suite, the C counterpart of `link_tests.py threats`: 28 scenarios, one per adversary capability, reported PASS, GAP (a documented weakness) or FAIL; 26 drive both ends of the link in one process from the program's own sources, 2 run real peers over loopback (about 15 seconds; real-time priority as for `make link`) |
 | `make bench-link` | processor time per packet on the link's own paths (send; receive with no loss and with 10 % loss) and per era's key exchange, both ends in one process: Table 3 of `Overview.pptx` for the C, the counterpart of `link_tests.py bench` (a few seconds, no privileges) |
 | `make budget` | what can leave an enclave by its edge links ([`tools/link_budget.py`](../tools/link_budget.py)): each link on the wire and as application data, what it counts for, the sum, the time the weights would take, and whether each link's pair of rates is one the protocol holds at.  `BUDGET_ARGS` names the links, as in `BUDGET_ARGS="--hold-days 365 enclave:250:2000 external:220:500"`; with none it prints the presets and the floors.  Arithmetic only: nothing is measured or enforced |
-| the mode | both programs run the quantum-safe exchange, and so does every target above.  Classical mode is deprecated and switched off (`CLASSICAL_MODE` in [`edge/include/constants.h`](../edge/include/constants.h) section 8 and in [`ref_python/secure_link.py`](../ref_python/secure_link.py)).  The unit tests still check its code.  Its end-to-end tests remain, but only `CLASSICAL=1` runs them: `make CLASSICAL=1 link`, and likewise `interop`, `threats`, `scale` and `bench-link`, each with programs built with the switch on ([`edge/tests/README.md`](../edge/tests/README.md)) |
 | `python3 ref_python/secure_link.py --keygen DIR` | writes a set of production key files: one per end, plus the PSK's second share to keep apart from them (both programs take `--key-file` and `--psk-share-file`; `--secret` is for tests) |
+
+**The mode.**  Both programs run the quantum-safe exchange, and so does every target above.  Classical mode is deprecated and switched off (`CLASSICAL_MODE` in [`edge/include/constants.h`](../edge/include/constants.h) section 8 and in [`ref_python/secure_link.py`](../ref_python/secure_link.py)).  The unit tests still check its code.  Its end-to-end tests remain, but only `CLASSICAL=1` runs them: `make CLASSICAL=1 link`, and likewise `interop`, `threats`, `scale` and `bench-link`, each with programs built with the switch on ([`edge/tests/README.md`](../edge/tests/README.md)).
 
 The guard:
 
@@ -103,4 +83,4 @@ In Xcode, open `cds_link.xcworkspace`: the schemes `all`, `test`, `guard` and `p
 - **Hardware.**  The guard has no RTL in this repository; `guard/model` is what RTL would be checked against.
 
 ---
-*Much of this code is Claude generated from the author's designs.  The edge link, the primitives it uses and its proofs have also been manually checked by the author; the guard, its proofs and the version-10 additions under `core/` are new and have not been checked yet.*
+*The design is the author's (Ari Trachtenberg); much of the code was written by Claude from that design.  The author has checked the edge link, the primitives it uses and its proofs; the guard, its proofs and the version-10 additions under `core/` are new and have not been checked yet ([README](../README.md#authorship-and-review)).*

@@ -9,7 +9,7 @@ Two web pages that show the project's two secure links under attack.  Each page 
 
 Both pages open on the wire: every packet or cell is one grey, as it is from outside, and only what the attacker did stands out.  Point at the traffic, or press **X-ray**, to see inside.
 
-The pages need no server and no build step: open them straight from disk in any current browser. [`index.html`](index.html) is a landing page that links to both.
+The pages need no server and no build step: open them straight from disk in any current browser.  [`index.html`](index.html) is a landing page that links to both.
 
 **Contents:** [Reading a page](#reading-a-page) · [How the recordings are made](#how-the-recordings-are-made) · [The attacks](#the-attacks) · [Regenerating the data](#regenerating-the-data) · [For developers](#for-developers)
 
@@ -65,7 +65,7 @@ These rules are what make the demos trustworthy.  The recorders and the validato
 
 ### Edge link
 
-The edge link sends fixed-size packets at a fixed rate.  It groups them in *blocks*: 16 data packets plus 6 *repair* packets, so the receiver can rebuild a block that loses up to 6 packets.  (Blocks on the return channel are 8 data plus 4 repair.)  Keys change every *era*, about a second.  Scenarios run in quantum-safe mode unless stated, and each recording covers 48 blocks (528 ms of link time) once the first era's keys are in use.
+The edge link sends fixed-size packets at a fixed rate.  It groups them in *blocks*: 16 data packets plus 6 *repair* packets, so the receiver can rebuild a block that loses up to 6 packets.  (Blocks on the return channel are 8 data plus 4 repair.)  Keys change every *era*, about a second.  Scenarios run in quantum-safe mode unless stated otherwise, and each recording covers 48 blocks (528 ms of link time) once the first era's keys are in use.
 
 | Attack | Scenario | What happens | Verdict |
 |---|---|---|---|
@@ -78,7 +78,7 @@ The edge link sends fixed-size packets at a fixed rate.  It groups them in *bloc
 | | `earlier-run` | A recording of a whole earlier session played back.  Refused as an old session. | held |
 | Watching the wire | `watch` | An idle link beside a busy one.  On the wire they look the same: same packet size, same rate. | held |
 | Keys | `stolen-key` | The pre-shared key is stolen.  The attacker can neither read the traffic nor pose as one end. | held |
-| | `quantum` | A future quantum computer against classical mode (a documented gap), beside quantum-safe mode.  Classical mode is now deprecated and switched off in the programs; the recorder still runs it, in process, to show why.  The simulated attacker is simply handed the classical (X25519) secrets, and the page says so. | gap |
+| | `quantum` | A future quantum computer against classical mode (a documented gap), beside quantum-safe mode.  Classical mode is now deprecated and switched off in the programs; the recorder still runs it, in process, to show why.  The simulated attacker is simply handed the classical (X25519) secrets, and the page says so. | known gap |
 
 ### Guard
 
@@ -260,7 +260,7 @@ CDSDemo.addTrace({
 **Counters, series, log and markers**
 
 - A counter counts the rows that match its `where` condition (each named field equals the given id, or one of a list of ids).  With `"sum": "<field>"` it adds up that field over the matching rows instead.  `final` is the receiver's own figure, and the validator requires the count from the rows to equal it.
-- A `series` is for a value that is not a count of events, such as the rate limiter's budget or a key's age. Points are sorted by `t`, and each value holds until the next point.  At most 2,000 points each.
+- A `series` is for a value that is not a count of events, such as the rate limiter's budget or a key's age.  Points are sorted by `t`, and each value holds until the next point.  At most 2,000 points each.
 - `log` is the lane's running commentary: sorted by `t`, at most 60 entries.  Its levels are `info`, `attack` (something the attacker did), `alarm` (something the code raised) and `good`.
 - `markers` are of kind `attack`, `alarm`, `key` or `note`.
 

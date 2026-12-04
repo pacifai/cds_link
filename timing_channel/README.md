@@ -4,8 +4,6 @@ A controlled sender/receiver pair for **measuring how much data a network covert
 
 In this repository it sizes the question the edge link in [../edge](../edge) answers with fixed-size packets at a constant rate: how much a sender inside a weight enclave can leak, to its agents subnet or to the Internet, through the timing and shape of its traffic.  That link holds what leaves an enclave to a low, fixed rate; this testbed measures what an unshaped path beside it would carry.
 
-`python3 selftest.py` checks the coder, the dimension toggles, the scoring and the server's handling of control lines, with no traffic beyond a local socket pair and a loopback bind.
-
 > **Scope / intended use.** Measurement instrument, not an exfiltration tool. It transmits **only internally-generated random data** — there is deliberately no option to read and send a real file — between two endpoints you control, on a lab link (loopback, a veth/netns pair, or an isolated segment). Random bytes are also the correct max-entropy test vector for a capacity measurement. Run it only against hosts/networks you own or are authorized to test.
 
 ## Two transport modes
@@ -95,7 +93,8 @@ Pick `--unit` near the capacity knee from a prior `--run sweep`; the ranking is 
 
 ## Usage
 
-Offline sanity check of the coder / toggles / scoring:
+Offline check of the coder, the dimension toggles, the scoring and the server's handling of control lines, with no traffic beyond a local socket pair and a loopback bind:
+
 ```bash
 python3 selftest.py
 ```

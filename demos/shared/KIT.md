@@ -16,7 +16,7 @@ This file is the whole interface.  You should not need to read `demo.js`.  The w
 fixture, `demos/shared/fixture/` (`fixture.js` is a complete lane view of about 190 lines).
 
 Contents: 1 page skeleton, 2 script order, 3 `CDSDemo.start` options, 4 the lane view contract, 5 the `api`,
-6 views and legends, 7 the shared state vocabulary, 8 CSS classes and tokens, 9 behaviour you get for free,
+6 views, the lens and the legend, 7 the shared state vocabulary, 8 CSS classes and tokens, 9 behaviour you get for free,
 10 rules for lane views, 11 fixture, 12 bundler.
 
 ## 1. The page skeleton
@@ -68,12 +68,12 @@ reference relative: the bundler maps `../shared/` and your own folder, and refus
   a lead without the two wrappers stacks at every width.
 - `#cds-tag` (the mint tag above the h1) keeps the page's own text; if it is empty the engine fills it with the
   index's title and protocol.
-  `.cds-question` is the lead question (18 px, ink); `.cds-mark` gives one phrase the butter highlight.
+- `.cds-question` is the lead question (18 px, ink); `.cds-mark` gives one phrase the butter highlight.
 - `#cds-app` is filled by the engine with everything below the lead.  Do not put anything else in it.
 - No inline styles or scripts are needed.  If you add an inline `<script>`, it must not contain `</script`
   or `<!--`, or the single-file bundle is refused.
-- The lead holds no run-specific figure (honesty rule 1).  A protocol version is fine; a packet count is
-  not.  Every figure on the page must come from a trace.
+- The lead holds no run-specific figure (rule 1 of [the rules the demos follow](../README.md#rules-the-demos-follow)).
+  A protocol version is fine; a packet count is not.  Every figure on the page must come from a trace.
 
 ## 2. Script order
 
@@ -263,14 +263,15 @@ ctx.fillText(api.fmt(count), x, y);
 `api.shape(ctx, kind, x, y, w, h, colour [, { line, edge }])` draws one cell of the shared state vocabulary
 (section 7) in the rectangle `x, y, w, h`.  `line` overrides the stroke width (default `round(min(w,h)/7)`,
 at least 1).  `edge` adds a 1 px outline in that colour to a `filled` or `ringed` cell: use it for a pale
-fill, as a repair packet is drawn (`k-repair` fill, `k-repair-edge` edge).  Below 4 px a cell degrades to a faint fill, so give cells at least 6 px.
+fill, as a repair packet is drawn (`k-repair` fill, `k-repair-edge` edge).  Below 4 px a cell degrades to a
+faint fill, so give cells at least 6 px.
 ```js
 api.shape(ctx, "crossed", x, y, 10, 10, api.color("bad"));
 api.shape(ctx, row[RX] === "rebuilt" ? "ringed" : "filled", x, y, s, s, api.color("k-data"));
 ```
 
-`api.swatch(kind, token [, size, edgeToken])` returns a small inline SVG of the same shape, coloured by a token, for
-legends you build in HTML yourself (the engine's legend uses it).  Extra kinds for legends: `line`,
+`api.swatch(kind, token [, size, edgeToken])` returns a small inline SVG of the same shape, coloured by a
+token, for legends you build in HTML yourself (the engine's legend uses it).  Extra kinds for legends: `line`,
 `dashed`, `dot`, `ring`, `diamond`, `corner`, `rule`.
 ```js
 var li = api.el("li", null, [api.swatch("hollow", "attack"), "dropped"]);
@@ -483,8 +484,8 @@ Classes for content inside the host:
 | `cds-textbtn`       | a link-styled text button |
 
 Do not style the engine's own elements (`cds-lane`, `cds-paper`, `cds-counts`, `cds-log`, `cds-transport`,
-`cds-bar`, `cds-result`, `cds-key`, `cds-verdict`, `cds-signal`, `cds-story`, `cds-qa`, ...) from a page; ask the kit owner instead.  The page needs no stylesheet of its own; if you
-add one, keep every colour a token.
+`cds-bar`, `cds-result`, `cds-key`, `cds-verdict`, `cds-signal`, `cds-story`, `cds-qa`, ...) from a page; ask
+the kit owner instead.  The page needs no stylesheet of its own; if you add one, keep every colour a token.
 
 ## 9. Behaviour you get for free
 
@@ -505,8 +506,8 @@ add one, keep every colour a token.
   tomato, icon and word), the speed (`#cds-speed`, one button that steps 1x, 2x, 4x; stored) and, at the far
   end, the lens button (`#cds-lens`, section 6).  The scrubber goes to the start, the end and anywhere
   between; stepping is on the keyboard (Left and Right).  Under the buttons the clock strip:
-  "<time label> t of duration unit", and the scrubber (`#cds-scrubber`) drawn as a thin ink bar with the trace's markers and a verdict
-  tick on it (each tick is a button with a tooltip; click jumps to it).  Step moves to the previous or next
+  "<time label> t of duration unit", and the scrubber (`#cds-scrubber`) drawn as a thin ink bar with the
+  trace's markers and a verdict tick on it (each tick is a button with a tooltip; click jumps to it).  Step moves to the previous or next
   distinct event time across both lanes.  Under the clock strip the result line (`#cds-result`): the
   scenario's blurb (`#cds-picker-blurb`) and "Verdict at" with the verdict tick's diamond, until `verdict.at`;
   from then on the outcome chip and the verdict's headline, a button (`#cds-result-link`) that goes down to
@@ -573,8 +574,14 @@ probing, both views and the lens, a step chart whose limit comes from a series, 
 ```
 python3 demos/shared/fixture/make_fixture.py demos/shared/fixture/data      # write 8 synthetic traces
 python3 tools/demo_check.py demos/shared/fixture                             # all traces valid
-node /home/claude/demo_tools/shoot.mjs demos/shared/fixture/index.html --shot /tmp/fixture.png
+chrome --headless=new --hide-scrollbars --force-prefers-reduced-motion --virtual-time-budget=10000 --window-size=1400,1100 \
+       --screenshot=/tmp/fixture.png "file://$PWD/demos/shared/fixture/index.html"   # the page at the end of its replay
 ```
+
+`chrome` stands for your Chrome or Chromium binary (on macOS,
+`"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`).  The flags are the ones
+`demos/gallery/make_gallery.py` takes the gallery's screenshots with: reduced motion opens the page on the
+finished replay.
 
 The generator also takes `--count N` (6 to 12 scenarios) and `--single-group`, for edge cases; write
 those into a scratch folder, not into `data/`.
@@ -608,6 +615,6 @@ referenced file is missing, and it refuses to write the single file if any inlin
 
 ```
 python3 tools/demo_bundle.py --out /tmp/dist --demo fixture=demos/shared/fixture
-node /home/claude/demo_tools/shoot.mjs /tmp/dist/cds_link-fixture-demo.html --shot /tmp/one.png
-node /home/claude/demo_tools/shoot.mjs /tmp/dist/fixture/index.html --shot /tmp/folder.png
+chrome ... --screenshot=/tmp/one.png    file:///tmp/dist/cds_link-fixture-demo.html     # flags as in section 11
+chrome ... --screenshot=/tmp/folder.png file:///tmp/dist/fixture/index.html
 ```

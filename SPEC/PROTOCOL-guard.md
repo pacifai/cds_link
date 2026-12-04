@@ -222,7 +222,7 @@ message = type (1) || 0 (1) || length (2) || payload
 | 3 READY | key number (8) | The receiver, on installing that key | "My receive lane holds it" |
 | 4 POLICY | SHA-256 of the policy in force (32) | The accelerator guard, once per run | [Section 6.5](#65-the-policy-and-its-hash) |
 
-A control message of the wrong size or kind is counted and dropped.  That is three control cells per era in each direction, out of 15 million.
+A control message of the wrong size or kind is counted and dropped.  In all, the exchange takes three control cells per era in each direction, out of 15 million.
 
 ### 4.3 Eras and the hand-over of keys
 
@@ -392,7 +392,7 @@ At the accelerator guard each TLP is judged as it arrives from the tunnel, not a
 
 Each refusal raises the filter alarm.  A TLP lost for want of room raises none ([section 5.3](#53-flow-control)).
 
-A host guard has no guarded policy in this version (softguard refuses one).  The model's host guard would judge a TLP by allow-list rows as the host takes it, with the window returned then too: when the host takes TLPs is the host's own business.
+A host guard has no guarded policy in this version (`softguard` refuses one).  The model's host guard would judge a TLP by allow-list rows as the host takes it, with the window returned then too: when the host takes TLPs is the host's own business.
 
 ### 6.5 The policy and its hash
 
@@ -400,7 +400,7 @@ A policy is: the profile; the sealed window and the requester id of its records;
 
 One policy is loaded per run, by firmware, before it writes any era key; a second is refused until the run ends.  The datapath refuses a policy whose numbers the accounting above cannot cover, or whose windows and restore base are not on 4 KiB pages ([section 6.2](#62-sealed-records)), and without a policy loaded for the run no TLP flows.  How a guard judges and credits inbound TLPs depends on its policy, so a DATA cell that arrives before the run's policy is loaded breaks the rules and ends the run; between honest guards it cannot happen, since DATA needs an era key.  The accelerator guard reports the hash to the host guard in a POLICY message.  A host guard configured with the hash it expects enables data only if that is the hash reported; otherwise it raises the policy alarm and passes nothing either way.  The host can read the policy; it cannot change it.
 
-The policy belongs to the enclave's authority and would arrive signed.  This version does not check a signature: softguard takes the policy from its command line.
+The policy belongs to the enclave's authority and would arrive signed.  This version does not check a signature: `softguard` takes the policy from its command line.
 
 ## 7. Alarms
 
