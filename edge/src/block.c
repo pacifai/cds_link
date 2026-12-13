@@ -14,7 +14,7 @@
  * if some sources are missing; a block too far behind the highest seen, or
  * one that has waited while LOSS_TIMEOUT_BLOCKS blocks' worth of later
  * packets arrived, is given up on.  The block the run joined in, and
- * anything before it, is "prejoin": incomplete there is expected, not a loss.
+ * anything before it, is "prejoin": an incomplete block there is expected, not a loss.
  */
 
 #include <string.h>

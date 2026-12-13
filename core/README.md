@@ -18,6 +18,6 @@ core/
 | `session` | roles `enclave` and `external`; one run's root and `K0` | roles `host` and `accelerator`; its roots are per direction and derived by its control plane |
 | `schedule` | driven by [edge/src/era.c](../edge/src/era.c), which adds the carousel of key rows | driven by [guard/fw/fw.c](../guard/fw/fw.c), which sends each object in one control cell |
 
-`schedule` deals in era secrets, not keys: turning a secret into a key takes a root and a label, which differ between the links.  It was `era.c`'s once-per-era half before the guard needed it; `era.c` is now a wrapper around it and behaves as before.
+`schedule` deals in era secrets, not keys: turning a secret into a key takes a root and a label, and those differ between the links.  It began as the once-per-era half of `era.c`; when the guard needed it, it moved here, and `era.c` now wraps it without any change in behavior.
 
 Tests: the edge link's modes in [../edge/tests](../edge/tests) (`test_exchange`, `test_session`, `test_era`), the guard's in [../guard/tests/test_keys.c](../guard/tests/test_keys.c); both against vectors from the Python references in [../ref_python](../ref_python).

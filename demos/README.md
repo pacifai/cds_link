@@ -7,7 +7,7 @@ Two web pages that show the project's two secure links under attack.  Each page 
 | **Edge link** (protocol version 9): the link between a weight enclave and the agents that use it, or between data centers | [`edge/index.html`](edge/index.html) | blocks of packets filling in as they arrive, under ten attacks |
 | **Guard** (protocol version 10): the pair of devices on the PCIe link between a host and an accelerator | [`guard/index.html`](guard/index.html) | a tape of encrypted cells, one per time slot, under eleven attacks |
 
-Both pages open on the wire: every packet or cell is one grey, as it is from outside, and only what the attacker did stands out.  Point at the traffic, or press **X-ray**, to see inside.
+Both pages open on the wire: every packet or cell is the same grey, as seen from outside, and only what the attacker did stands out.  Point at the traffic, or press **X-ray**, to see inside.
 
 The pages need no server and no build step: open them straight from disk in any current browser.  [`index.html`](index.html) is a landing page that links to both.
 
@@ -16,14 +16,14 @@ The pages need no server and no build step: open them straight from disk in any 
 ## Reading a page
 
 - **Two lanes, side by side.**  The left lane is the *reference*: the wire untouched.  The right lane is the *attacked* wire.  A few scenarios compare two honest runs instead (an idle link beside a busy one, for example).
-- **The page opens on the wire.**  The traffic is drawn as it looks from outside: one grey for every packet or cell, because they are all sealed and all the same size.  Three colours carry the story: **grey** is traffic, **magenta** is what the attacker did (dropped, altered, added, held back, read), and **green** or **red** is what became of the data.  (The guard page adds gold for a HELLO, the one kind of cell that travels in the clear.)
+- **The page opens on the wire.**  The traffic is drawn as it looks from outside: the same grey for every packet or cell, because they are all sealed and all the same size.  Three colours carry the story: **grey** is traffic, **magenta** is what the attacker did (dropped, altered, added, held back, read), and **green** or **red** is what became of the data.  (The guard page adds gold for a HELLO, the one kind of cell that travels in the clear.)
 - **Point at the traffic to see inside.**  A round lens follows the pointer and shows, under it, what each packet or cell carried and what the receiver did with it; the other lane shows the same lens at the same spot, so the two wires can be compared place for place.  A tooltip beside the lens tells the story of the mark in its middle.  On a touch screen, tap; with a keyboard, Tab to the drawing and use the arrow keys.
 - **X-ray**, at the end of the control bar, shows the whole drawing that way, and adds what the wire view leaves out: the edge link's return channel and the receiver's reasons for refusing, the guard's runs and key changes, and the tables behind the request and write strips.  Press it again to go back to the wire.
 - **The control bar** stays in view as you scroll.  It holds everything you operate, and the outcome.
-- **The attack picker** is first in the bar, with a button on each side of it for the attack before and the attack after.  Choosing an attack replays it from the start.
+- **The attack picker** is first in the bar, with previous and next buttons on either side.  Choosing an attack replays it from the start.
 - **Play and speed** are beside the picker.  Under them, the clock is *link time*, the time inside the recording, slowed down so you can follow it, and the scrubber goes to any moment: its marks are the events of the attack, and the diamond is the verdict.  The Left and Right keys step one event at a time.
 - **The page plays on its own** from the start, and again each time you pick an attack.  (With reduced motion set, it opens on the finished replay.)
-- **The legend**, under the bar, names the marks in use.  It lists only the marks the attack on screen needs.
+- **The legend**, under the bar, names only the marks that the attack on screen uses.
 - **The verdict** appears when the replay reaches the end of the attack: in the bar, in place of the one-line description of the attack, and with its details in a card under the lanes.  It is one of three words:
 
   | Verdict | Meaning |
@@ -33,7 +33,7 @@ The pages need no server and no build step: open them straight from disk in any 
   | **known gap** | A known, documented weakness: the attack works under the stated conditions, and the page says what would close it. |
 
   In the card, one click away, is the list of checks: each is a condition that was tested during the recording.
-- **The counts**, in one table under the lanes, are the receiver's own figures, a row to a lane.  When the replay ends, any figure of the second lane that differs from the first is highlighted.
+- **The counts**, in one table under the lanes, are the receiver's own figures, one row per lane.  When the replay ends, any figure of the second lane that differs from the first is highlighted.
 - **"About this attack", at the bottom**, says in three short parts what the attacker does, how the link responds and why that is enough.  Under them, one click away each, are the step-by-step log and exactly how the recording was made.
 
 ## How the recordings are made
@@ -45,13 +45,13 @@ Each scenario is two runs of the project's own C code, recorded by a test progra
 | Edge link | [`edge/tests/demo_record.c`](../edge/tests/demo_record.c) | Both ends of the link, built from the program's real sender and receiver code, joined by a simulated wire with a virtual clock ([`link_sim.h`](../edge/tests/link_sim.h), the threat suite's simulator). |
 | Guard | [`guard/tests/demo_record.c`](../guard/tests/demo_record.c) | Two guards, each the exact software model of its hardware plus its real firmware, joined by a simulated wire ([`guard_test.h`](../guard/tests/guard_test.h), the threat suite's harness).  The firmware's time to compute each key exchange is modelled too. |
 
-Every attack is taken from the threat suites (`edge/tests/test_threats.c`, `guard/tests/test_threats.c`), which test the same attacks as pass/fail.
+Every attack comes from the threat suites (`edge/tests/test_threats.c`, `guard/tests/test_threats.c`), which test the same attacks as pass/fail.
 
 **What a replay is not.**  It is not a speed measurement: the clock is link time, slowed for reading (speed is measured by `make bench-link` and `make guard-bench`).  It is not hardware either: everything runs in one process on one machine.  Each page says this in its "Recorded run" section, with the recorder, source revision, date, seed and parameters.
 
 ### Rules the demos follow
 
-These rules are what make the demos trustworthy.  The recorders and the validator, [`tools/demo_check.py`](../tools/demo_check.py), enforce them.
+These rules make the demos trustworthy.  The recorders and the validator, [`tools/demo_check.py`](../tools/demo_check.py), enforce them.
 
 1. **Every number on a page comes from a recording.**  The page's code contains no figures from a run.  Even the scenario names and explanations are written by the recorder, so page and recording cannot disagree.
 2. **Every recording comes from a real run.**  The recorder writes down what the code did.  It never writes an expected result or fills a gap with a plausible one.
@@ -59,7 +59,7 @@ These rules are what make the demos trustworthy.  The recorders and the validato
 4. **Verdicts are tested before they are written.**  Each check under a verdict was tested in the run (for example, "the delivered bytes match the reference's", compared by SHA-256).  If a check that should pass fails, the recorder writes nothing and exits with an error, like a failing test.
 5. **Weaknesses are shown, not hidden.**  Where the code has a documented limit, the demo shows the attack succeeding.  Denial of service is called denial of service.
 6. **Each page says how it was recorded**, including its limits: one process, a simulated wire, a virtual clock or a software model of hardware.
-7. **Counters are the receiver's own figures.**  Each counter on a page is the receiver's own statistic, and the validator recounts it from the recorded events to make sure the two agree.
+7. **Counters are the receiver's own figures**, and the validator recounts each one from the recorded events to make sure the two agree.
 
 ## The attacks
 

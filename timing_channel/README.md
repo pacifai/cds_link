@@ -2,9 +2,9 @@
 
 A controlled sender/receiver pair for **measuring how much data a network covert channel can carry**, so you can quantify your own exfiltration risk and size defenses against it. The client encodes a known random payload across a configurable set of covert dimensions, scales the rate to find the breaking point, and reports per-dimension survival plus the aggregate throughput a path sustains. The server decodes to a file for independent verification.
 
-In this repository it sizes the question the edge link in [../edge](../edge) answers with fixed-size packets at a constant rate: how much a sender inside a weight enclave can leak, to its agents subnet or to the Internet, through the timing and shape of its traffic.  That link holds what leaves an enclave to a low, fixed rate; this testbed measures what an unshaped path beside it would carry.
+In this repository it sizes the problem that the edge link in [../edge](../edge) solves with fixed-size packets at a constant rate: how much a sender inside a weight enclave can leak, to its agents subnet or to the Internet, through the timing and shape of its traffic.  That link holds what leaves an enclave to a low, fixed rate; this testbed measures what an unshaped path beside it would carry.
 
-> **Scope / intended use.** Measurement instrument, not an exfiltration tool. It transmits **only internally-generated random data** — there is deliberately no option to read and send a real file — between two endpoints you control, on a lab link (loopback, a veth/netns pair, or an isolated segment). Random bytes are also the correct max-entropy test vector for a capacity measurement. Run it only against hosts/networks you own or are authorized to test.
+> **Scope / intended use.** Measurement instrument, not an exfiltration tool. It transmits **only internally generated random data** — there is deliberately no option to read and send a real file — between two endpoints you control, on a lab link (loopback, a veth/netns pair, or an isolated segment). Random bytes are also the correct max-entropy test vector for a capacity measurement. Run it only against hosts/networks you own or are authorized to test.
 
 ## Two transport modes
 
@@ -36,7 +36,7 @@ Each carrier packet stacks independent dimensions; one mixed-radix block is pack
 
 ## Turning header-storage fields on or off
 
-The whole point of the toggle is to isolate how much capacity the header-storage fields add on top of timing:
+The toggle isolates how much capacity the header-storage fields add on top of timing:
 
 ```
 --no-header-fields            # pure timing (udp: drops length; tcp: drops ipid/seq/window/urg/dscp)
@@ -62,7 +62,7 @@ Per run, from the known payload vs. the decoded carriers:
 
 - **Per-dimension error** — symbol-error rate (SER) for symbol channels (timing, length), bit-error rate (BER) for header bit-fields.
 - **Per-dimension usable capacity** — an estimate of the capacity, in bits per carrier, of the channel the run measured: the rate an ideal code could reliably carry through it, each carrier taken as independent of the others. Since it bounds a leak, every choice in it errs upward ([`common.score_dimension`](common.py)):
-  - *Symbol dimensions*: the capacity of the run's confusion matrix (for each symbol sent, how often each symbol was received, a lost carrier being an output of its own), by the Blahut–Arimoto iteration, which stops at an upper bracket; and never less than the M-ary symmetric channel at the measured SER, `log2(M) − H₂(p) − p·log2(M−1)`, the least any channel with that error rate carries when every symbol is sent equally often (Fano's inequality). Errors with structure cost little: sizes padded to a multiple of 8 bytes arrive "wrong" 7 times in 8 and still carry 7 of `length`'s 10 bits, and gaps read one symbol off 30% of the time still carry 1.93 of 3 bits at M=8 (1.89 with every symbol equally likely), where the symmetric figure alone gives 0.71 and 1.28.
+  - *Symbol dimensions*: the capacity of the run's confusion matrix (for each symbol sent, how often each symbol was received, a lost carrier being an output of its own), computed by the Blahut–Arimoto iteration, which stops at an upper bracket. It is never taken below the M-ary symmetric channel at the measured SER, `log2(M) − H₂(p) − p·log2(M−1)`, the least any channel with that error rate carries when every symbol is sent equally often (Fano's inequality). Structured errors cost little: sizes padded to a multiple of 8 bytes arrive "wrong" 7 times in 8 and still carry 7 of `length`'s 10 bits, and gaps read one symbol off 30% of the time still carry 1.93 of 3 bits at M=8 (1.89 with every symbol equally likely), where the symmetric figure alone gives 0.71 and 1.28.
   - *Bit-fields*: each bit position is a binary symmetric channel of its own, `Σᵢ (1−H₂(pᵢ))` over the carriers received, times the fraction received (a lost carrier is an erasure, not `width` bit flips). Bits a path rewrites cost only themselves; a change that spans bits, such as an offset added to the field, is counted as noise.
   - *Chance*: frequencies from a finite run read chance agreement as signal, so a channel that carries nothing measures as carrying something. The report's `chance` column is that figure for the run: the same estimate with the received column shuffled against the sent one. It is shown, not subtracted. It is small when every symbol has tens of carriers (M=4, 64 carriers: 0.2 bit), and large when the alphabet is large (`length`, 64 carriers: about 6 bits).
   - *Runs too short for the alphabet*: n carriers show at most n distinct values, so the estimate cannot exceed log2 of the values seen, and structure in a large alphabet (padding) looks no different from noise. When the estimate is within 0.25 bit of that ceiling, with fewer than 10 carriers per value seen, and the figure would be below log2(M), the dimension is counted as log2(M) and marked `*`: the run cannot bound it lower. Through a path that pads sizes, `length` needs about 1,300 carriers (a 2 KB payload at M=4) to be measured.
@@ -138,7 +138,7 @@ sudo ip netns exec rx python3 server.py --mode tcp --iface veth-rx
 sudo python3 client.py --mode tcp --target 10.0.0.2 --use-header-fields --run sweep
 ```
 
-Add behaviours with `--behaviours rst,retx,frag` (note `retx` and `frag` cost throughput — a packet and the `ipid` field respectively — so they're off by default; include them to measure their *survival*, which is often the point). A fragmented carrier carries 8 bytes of TCP payload, so that it splits into a first fragment holding the whole TCP header, with more-fragments set, and a second of 4 bytes; the receiver reads the bit from that flag.
+Add behaviours with `--behaviours rst,retx,frag`. `retx` costs a packet and `frag` costs the `ipid` field, so both are off by default; include them to measure their *survival*, which is often the point. A fragmented carrier holds 8 bytes of TCP payload, so it splits into two fragments: the first holds the whole TCP header and has more-fragments set, and the second holds 4 bytes. The receiver reads the bit from that flag.
 
 The server answers a control line it cannot use (not JSON, a field missing or out of range) with an error and goes on serving, and binds each run's data port as the run names it.
 

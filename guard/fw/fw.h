@@ -10,7 +10,7 @@
  *   HELLO   the transmit lane has no key and sends this guard's HELLO.
  *           When the peer's nonce is heard, the run id and K0 follow, and
  *           the receive lane is given its K0.  When the peer shows it holds
- *           this guard's nonce (its HELLO echoes it, or a cell of its opens),
+ *           this guard's nonce (its HELLO echoes it, or one of its cells opens),
  *           the transmit lane is given its K0 and the run is
  *   KEYED   Eras are counted on the datapath's clock: short ones while this
  *           guard still sends under K0, full ones after.  Each era this

@@ -11,13 +11,13 @@
  *   3. if a peer EK is held, replies to it: the result is the secret of the
  *      next era's key for the direction it sends, and the CT that carries it.
  *
+ * Whenever a CT arrives from the peer, the end turns it into the secret of
+ * that era's key for the direction it receives.
+ *
  * The age in step 2 is counted in eras prepared, unless the caller keeps a
  * clock of its own (schedule_set_clock): an end that prepares its eras on a
  * thread that can fall behind, as the edge link's engine does, counts it on
  * a clock that keeps running while that thread stalls.
- *
- * And whenever a CT arrives from the peer, it turns it into the secret of
- * that era's key for the direction it receives.
  *
  * The schedule deals in era secrets, not keys.  Turning a secret into a key
  * needs the run's root and a label, which differ between the links: the edge

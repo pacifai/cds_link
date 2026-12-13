@@ -31,15 +31,15 @@ Each directory's README lists its own files.
 
 ## Targets
 
-Every target is available from the repository's top directory; `make help` lists them.
+Run every target from the repository's top directory; `make help` lists them.
 
 | Target | What it does |
 |---|---|
 | `make` | builds `core/primitives/libcdscrypto.a`, `edge/cdslink`, `guard/softguard/softguard` and `tools/guard_keygen` |
-| `make test` | every suite: the 14 [primitives](../core/primitives) test programs (and the 7 whose code differs between backends again against the in-house code), the 11 [edge](../edge/tests) unit-test programs, the 6 [guard](../guard) test programs, then the edge link's end-to-end tests (two real peers over loopback: an adversarial relay, the move of the data rows onto era keys, restarts of either end, replay of an earlier run, the persisted counters) |
+| `make test` | every suite: the 14 [primitives](../core/primitives) test programs (the 7 whose code differs between backends run a second time against the in-house code), the 11 [edge](../edge/tests) unit-test programs, the 6 [guard](../guard) test programs, then the edge link's end-to-end tests (two real peers over loopback: an adversarial relay, the move of the data rows onto era keys, restarts of either end, replay of an earlier run, the persisted counters) |
 | `make unit` | the same without the end-to-end tests: no network, no real-time priority needed |
 | `make longtest` | the primitives tests over far more inputs (about three minutes) |
-| `make crosscheck`, `make srctest` | the in-house primitives against the vendored third-party libraries; the whole primitives suite run against the in-house code (`BACKEND=src`), where the default build takes most primitives from those libraries |
+| `make crosscheck`, `make srctest` | the in-house primitives against the vendored third-party libraries; the whole primitives suite against the in-house code alone (`BACKEND=src`), instead of the vendored libraries the default build uses for most primitives |
 | `make asan` | AddressSanitizer and UndefinedBehaviorSanitizer builds of all three suites (the primitives with the vendored code too), and of the guard's threat suite |
 | `make bench` | microseconds per primitive operation |
 | `make vectors` | regenerates the Python-derived test vectors of both links from [`ref_python`](../ref_python) (`ACVP=DIR` adds NIST's ML-KEM-1024 vectors) |
@@ -55,8 +55,8 @@ The edge link:
 | `make scale` | the live throughput and latency sweep of two C peers over loopback, the C counterpart of `link_tests.py sweep` (a measurement, about two minutes; see [edge/tests/README.md](../edge/tests/README.md)) |
 | `make threats` | the threat suite, the C counterpart of `link_tests.py threats`: 28 scenarios, one per adversary capability, reported PASS, GAP (a documented weakness) or FAIL; 26 drive both ends of the link in one process from the program's own sources, 2 run real peers over loopback (about 15 seconds; real-time priority as for `make link`) |
 | `make bench-link` | processor time per packet on the link's own paths (send; receive with no loss and with 10 % loss) and per era's key exchange, both ends in one process: Table 3 of `Overview.pptx` for the C, the counterpart of `link_tests.py bench` (a few seconds, no privileges) |
-| `make budget` | what can leave an enclave by its edge links ([`tools/link_budget.py`](../tools/link_budget.py)): each link on the wire and as application data, what it counts for, the sum, the time the weights would take, and whether each link's pair of rates is one the protocol holds at.  `BUDGET_ARGS` names the links, as in `BUDGET_ARGS="--hold-days 365 enclave:250:2000 external:220:500"`; with none it prints the presets and the floors.  Arithmetic only: nothing is measured or enforced |
-| `python3 ref_python/secure_link.py --keygen DIR` | writes a set of production key files: one per end, plus the PSK's second share to keep apart from them (both programs take `--key-file` and `--psk-share-file`; `--secret` is for tests) |
+| `make budget` | what can leave an enclave by its edge links ([`tools/link_budget.py`](../tools/link_budget.py)): each link on the wire and as application data, what it counts for, the sum, the time the weights would take, and whether the protocol's guarantees hold at each link's pair of rates.  `BUDGET_ARGS` names the links, as in `BUDGET_ARGS="--hold-days 365 enclave:250:2000 external:220:500"`; with none it prints the presets and the floors.  Arithmetic only: nothing is measured or enforced |
+| `python3 ref_python/secure_link.py --keygen DIR` | writes a set of production key files: one per end, plus the PSK's second share, to be stored apart from them (both programs take `--key-file` and `--psk-share-file`; `--secret` is for tests) |
 
 **The mode.**  Both programs run the quantum-safe exchange, and so does every target above.  Classical mode is deprecated and switched off (`CLASSICAL_MODE` in [`edge/include/constants.h`](../edge/include/constants.h) section 8 and in [`ref_python/secure_link.py`](../ref_python/secure_link.py)).  The unit tests still check its code.  Its end-to-end tests remain, but only `CLASSICAL=1` runs them: `make CLASSICAL=1 link`, and likewise `interop`, `threats`, `scale` and `bench-link`, each with programs built with the switch on ([`edge/tests/README.md`](../edge/tests/README.md)).
 
@@ -72,7 +72,7 @@ The guard:
 | `make demo-data` | records the two replay demos: builds `edge/tests/demo_record` and `guard/tests/demo_record` and writes the traces to `demos/edge/data` and `demos/guard/data` (under a minute, no privileges) |
 | `make demo-check` | validates every recorded trace against the trace format in [`demos/README.md`](../demos/README.md#recording-format) (`tools/demo_check.py`) |
 | `make demos` | both of the above, then `demos/dist`: a folder to host and one self-contained page per demo ([`demos/README.md`](../demos/README.md)) |
-| `tools/guard_keygen DIR` | writes the key files of one guard pair: `host.key`, `accelerator.key`, and the PSK's second share to keep apart from them (`softguard` takes `--key-file` and `--share-file`; `--secret` is for tests) |
+| `tools/guard_keygen DIR` | writes the key files of one guard pair: `host.key`, `accelerator.key`, and the PSK's second share, to be stored apart from them (`softguard` takes `--key-file` and `--share-file`; `--secret` is for tests) |
 
 A suite runs to completion even when an earlier one failed, and the exit status is non-zero if any failed.  Each directory's own Makefile runs its suite alone; see [core/primitives/README.md](../core/primitives/README.md), [edge/tests/README.md](../edge/tests/README.md) and [guard/README.md](../guard/README.md) for what each test checks.  `make interop` and `make vectors` need a Python with `numpy`, `cryptography` and `kyber-py` (`PY=` and `PYTHON=` select the interpreter).
 
@@ -83,4 +83,4 @@ In Xcode, open `cds_link.xcworkspace`: the schemes `all`, `test`, `guard` and `p
 - **Hardware.**  The guard has no RTL in this repository; `guard/model` is what RTL would be checked against.
 
 ---
-*The design is the author's (Ari Trachtenberg); much of the code was written by Claude from that design.  The author has checked the edge link, the primitives it uses and its proofs; the guard, its proofs and the version-10 additions under `core/` are new and have not been checked yet ([README](../README.md#authorship-and-review)).*
+*The design is Ari Trachtenberg's; Claude wrote much of the code from it.  The author has reviewed the edge link, the primitives it uses and its proofs, but has not yet fully reviewed the guard, its proofs or the version-10 additions under `core/` ([README](../README.md#authorship-and-review)).*

@@ -3,7 +3,7 @@
 
 This folder holds one end of the edge link as one program, `cdslink`.  Each end sends one channel and receives the other: the **external** sends the forward channel and receives the backward one, the **enclave** the reverse.  The program implements the protocol in [`../SPEC/PROTOCOL-edge.md`](../SPEC/PROTOCOL-edge.md), shared byte for byte with the Python reference in [`../ref_python`](../ref_python).
 
-Its main use joins a weight enclave, a subnet that holds model weights, to an agents subnet whose agents send it requests: the enclave runs the enclave role, the agents subnet's gateway the external role.  The two are usually on one local network and may be across a wide-area one.  The link is made to cross the open Internet, and the same link joins data centers over the Internet or some other networking infrastructure.
+Its main use joins a weight enclave, a subnet that holds model weights, to an agents subnet whose agents send it requests: the enclave runs the enclave role, the agents subnet's gateway the external role.  The two are usually on one local network and may be across a wide-area one.  The link is built to cross the open Internet, so it can also join data centers over the Internet or another network.
 
 The backward channel, which leaves the enclave, is held to a low rate that bounds what can leak out through the link; it carries the model's answers, shared by every agent.  The forward channel enters the enclave and can be much faster, or, when the external holds weights too (another data center), is turned down to its floor of 220 packets a second, 1.2 Mbit/s of goodput and 1.8 Mbit/s on the wire (PROTOCOL-edge.md, "Where the link runs").
 
@@ -27,7 +27,7 @@ The three parts never share a lock.  The engine publishes one *era snapshot* per
 
 ## The protocol, in brief
 
-The wire format, the keys and the key schedule are those of [`../SPEC/PROTOCOL-edge.md`](../SPEC/PROTOCOL-edge.md), byte for byte the same as the Python reference; that note is the one place they are written out.  In short:
+The wire format, the keys and the key schedule are those of [`../SPEC/PROTOCOL-edge.md`](../SPEC/PROTOCOL-edge.md), byte for byte the same as the Python reference; the spec is the only place they are written out.  In short:
 
 - **Packets** (PROTOCOL-edge.md 1): a 32-byte header (version 9, `run_id`, the 8-byte counter), then one sealed symbol and its tag.  The counter is the nonce, and everything about a packet's place is a function of it: block, index, era, and whether the row is a key row, a data row or a repair.  A wrong size, version or reserved byte is rejected before any key work.
 - **Keys** (PROTOCOL-edge.md 2): `K0` per sender run, from the PSK and the identity keys, seals the key rows; an era key `K_g`, from a fresh exchange per era and direction, seals the data rows and repairs.  An era without an era key is under `K0` and carries decoys only, and a receiver delivers no data from a block in which any data row or repair opened under `K0`.
@@ -35,7 +35,7 @@ The wire format, the keys and the key schedule are those of [`../SPEC/PROTOCOL-e
 
 ## Keys to provision
 
-In production each end loads its secrets from two files, in the format `python3 ../ref_python/secure_link.py --keygen DIR` writes: a key file (`role`, `secret-key`, `peer-public-key`, `psk-share-a`, and for `pq` mode `kem-secret-key`, `peer-kem-public-key` and `pair-secret`) and, kept somewhere else (another disk, a token, a separately provisioned secret store), a share file (`psk-share-b`).  The PSK is derived from both shares, so a leak of one location gives no PSK.  In `pq` mode the ML-KEM keys are checked at start-up: this end's must decapsulate what is encapsulated to it, and the peer's must be a valid encapsulation key.  Both files must be their owner's alone (mode 0600, as `--keygen` makes them): a file that other users can read or write is refused, with the `chmod` that fixes it.
+In production each end loads its secrets from two files, in the format `python3 ../ref_python/secure_link.py --keygen DIR` writes: a key file (`role`, `secret-key`, `peer-public-key`, `psk-share-a`, and for `pq` mode `kem-secret-key`, `peer-kem-public-key` and `pair-secret`) and, kept somewhere else (another disk, a token, a separately provisioned secret store), a share file (`psk-share-b`).  The PSK is derived from both shares, so a leak from one location does not reveal it.  In `pq` mode the ML-KEM keys are checked at start-up: this end's must decapsulate what is encapsulated to it, and the peer's must be a valid encapsulation key.  Both files must be their owner's alone (mode 0600, as `--keygen` makes them): a file that other users can read or write is refused, with the `chmod` that fixes it.
 
 `--secret PHRASE` instead derives every key from one passphrase and the role, exactly as the Python reference's `--secret` mode.  That is a testing convenience, reported at start-up: one phrase gives the PSK and both identities, it can be guessed offline from one recorded packet, and it is briefly visible in `ps` (the argument is blanked once read).
 
@@ -112,7 +112,7 @@ Standard input goes out on the channel this role sends; what is recovered from t
 
 ### Across the network
 
-Between a weight enclave and its agents subnet the path is usually one local network, and may be a wide-area one; between two data centers it may be the open Internet or some other networking infrastructure, such as a private line.  What follows is written for the Internet, the hardest case, and holds for each.
+Between a weight enclave and its agents subnet the path is usually one local network, and may be a wide-area one; between two data centers it may be the open Internet or some other networking infrastructure, such as a private line.  What follows is written for the Internet, the hardest case, and holds for all of them.
 
 - **Addresses.**  Each end sends UDP over IPv4 to the fixed `--dest` and receives on `--listen`, so each needs an address and a port the other can reach.  There is no IPv6, no name lookup and nothing to cross a NAT.
 - **Packet size.**  Packets leave with don't-fragment set.  The largest is 1,024 bytes, 1,052 with the IP and UDP headers, which ordinary paths carry whole; a path that cannot drops them, and the far end raises the stall alarm.
@@ -128,7 +128,7 @@ Between a weight enclave and its agents subnet the path is usually one local net
   ```
 
   The floors keep the two ends' eras within a factor of two of each other, and both rates can go lower if they go down together: forward 90 with backward 130, for one.  Below 400 forward or 250 backward packets a second the rates are measured, not proved, and an outage of the reverse channel can cost an era of data (PROTOCOL-edge.md 3.1, "Setting the rates").
-- **An enclave's budget.**  The limit belongs to the enclave, or the data center, not to a link: bounds add over its links.  Each link counts for what its leaving channel puts on the wire, 128 kB a second at the backward preset, or for its application data, 51 kB a second, where its sender is trusted hardware (PROTOCOL-edge.md, "An enclave's budget"; both proved under stated assumptions, [`../formal/`](../formal) `Exfil.lean`).  [`../tools/link_budget.py`](../tools/link_budget.py) adds an enclave's links up, sets the sum against a budget, and checks each link's pair of rates:
+- **An enclave's budget.**  The limit belongs to the enclave, or the data center, not to a link: bounds add over its links.  Each link counts at the rate its leaving channel puts on the wire (128 kB a second at the backward preset), or at its application-data rate (51 kB a second) when its sender is trusted hardware (PROTOCOL-edge.md, "An enclave's budget"; both proved under stated assumptions, [`../formal/`](../formal) `Exfil.lean`).  [`../tools/link_budget.py`](../tools/link_budget.py) totals an enclave's links, compares the sum with a budget, and checks each link's pair of rates:
 
   ```sh
   # a data center on three links (the enclave on two, the external on one) whose 1 TB of weights must hold out a year
@@ -141,7 +141,7 @@ Between a weight enclave and its agents subnet the path is usually one local net
 
 ### Counter files
 
-The sender's counter must never repeat across restarts, because it is the AEAD nonce and the receiver's replay check.  With `--counter-file`, the file holds the first counter this end has not yet promised not to use: at start the program reads it, moves to the next era boundary, writes the value plus `2^22` (`COUNTER_RESERVE_LOG2`; about 35 minutes at 2,000 pps), syncs the file and its directory and renames it into place, and only then sends; during the run the engine writes the next reserve when the counter is within half a reserve of the written value.  The transmit thread never sends a counter the file has not reserved: if the file cannot be written, it sends nothing until it can (`unreserved_ticks`), so a crash can never lead to a counter being reused.  A crash leaves the old value or the new one, never a partial file.
+The sender's counter must never repeat across restarts, because it is the AEAD nonce and the receiver's replay check.  With `--counter-file`, the file holds a ceiling: this end has used no counter at or above it.  At start the program reads it, moves to the next era boundary, writes the value plus `2^22` (`COUNTER_RESERVE_LOG2`; about 35 minutes at 2,000 pps), syncs the file and its directory, renames it into place, and only then sends.  During the run the engine writes the next reserve when the counter comes within half a reserve of the written value.  The transmit thread never sends a counter the file has not reserved: if the file cannot be written, it sends nothing until it can (`unreserved_ticks`), so a crash can never lead to a counter being reused.  A crash leaves the old value or the new one, never a partial file.
 
 With `--high-water-file`, the receiving side persists the highest peer counter it has spent, so a restarted receiver still rejects a recorded earlier run.
 

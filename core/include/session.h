@@ -8,9 +8,9 @@
  *   K0        = HKDF(salt = ZERO32, root)                               per run: key rows, and data before a peer key
  *   K_g       = HKDF(salt = era secret, root)                           per era (exchange.h)
  *
- * Keys come from a passphrase, exactly as the Python's --secret mode
- * (derive_psk, derive_identity): a testing convenience, so that nothing but
- * the phrase has to be shared between the two ends.
+ * Keys can also come from a passphrase, exactly as in the Python's --secret
+ * mode (derive_psk, derive_identity): a testing convenience, so that only the
+ * phrase has to be shared between the two ends.
  *
  * The guard's mode (MODE_PQ1024) uses the same functions with the version-10
  * derivations (kdf10_* in kdf.h), the roles "host" and "accelerator", and
@@ -60,7 +60,7 @@ typedef struct {
 
 /**
  * Testing only: every long-term secret of one role from a shared passphrase,
- * as the Python reference's --secret.  One phrase gives the PSK and both
+ * as the Python reference's --secret does.  One phrase gives the PSK and both
  * identities (X25519 and ML-KEM, and in pq mode the pair secret, as
  * derive_identity), and can be guessed offline; production uses
  * session_load_keys().

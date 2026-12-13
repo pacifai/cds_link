@@ -21,10 +21,10 @@ or `make proofs` from the repository's top directory.  107 of the main theorems 
 
 What the modelling found ([Findings](#findings) has the full list):
 
-- **The edge link: one open flaw.**  In PROTOCOL-edge.md 4.2 step 5, a holder of `K0` can rewrite application data in a block rebuilt by FEC, or, on an idle link, inject data of its choosing.  It is accepted, since the protocol does not defend against a holder of the PSK and an identity secret, and PROTOCOL-edge.md 5.6 says so.
+- **The edge link: one open flaw.**  In PROTOCOL-edge.md 4.2 step 5, a holder of `K0` can rewrite application data in a block rebuilt by FEC, or, on an idle link, inject data of its choosing.  This is accepted as out of scope: the protocol does not defend against a holder of the PSK and an identity secret, as PROTOCOL-edge.md 5.6 states.
 - **The edge link: two flaws, now fixed.**  An on-path attacker with no key could keep the stall alarm quiet by replaying a recorded packet ([finding 10](#fixed)), and junk or replays could keep the silence alarm quiet and the era keys in memory ([finding 11](#fixed)).
 - **The guard: one flaw, now fixed** in the specification, the C model and the tests.  The cell counter restarted with each key, which let an attacker on the hop delete the last cells before a key change without an alarm ([finding 8](#fixed)).
-- **The guard: a second, found by the review of 2026-12-03**, which `Guard/Inbound.lean` now covers.  The accelerator could signal the host outside the governor, through the credit and the refusals the guard sends back ([finding 12](#fixed)).
+- **The guard: a second flaw, found by the review of 2026-12-03 and now fixed**; `Guard/Inbound.lean` covers it.  The accelerator could signal the host outside the governor, through the credit and the refusals the guard sends back ([finding 12](#fixed)).
 
 ## Layout
 
@@ -198,7 +198,7 @@ PROTOCOL-guard.md 6.1–6.3; `governor.c` `gov_submit`, `gov_tick`, `gov_restart
 
 ### [`Guard/Inbound.lean`](CdsLink/Guard/Inbound.lean)
 
-PROTOCOL-guard.md 5.3, 6.4; `datapath.c` `unpack`, `take_credit`, `dp_pop_tlp`; `governor.c` `gov_inbound`.  The accelerator guard's inbound side under a guarded policy, by the rules of the fix of finding 12: an inbound TLP is judged by the allow-list when it is assembled from the tunnel, and a refused request that expects an answer has its refusal queued for the tunnel at once (dropped and counted if that queue is full); credit is owed for inbound bytes when they arrive, and goes back in the next cells, at most 255 units of 64 bytes a cell; a TLP that finds the local queue full is dropped and counted.  Any interleaving of arrivals, takes by the accelerator, cells and restarts.
+PROTOCOL-guard.md 5.3, 6.4; `datapath.c` `unpack`, `take_credit`, `dp_pop_tlp`; `governor.c` `gov_inbound`.  The accelerator guard's inbound side under a guarded policy, with the rules introduced to fix finding 12.  An inbound TLP is judged by the allow-list when it is assembled from the tunnel, and a refused request that expects an answer has its refusal queued for the tunnel at once (dropped and counted if that queue is full).  Credit for inbound bytes is owed when they arrive and returned in the next cells, at most 255 units of 64 bytes a cell.  A TLP that finds the local queue full is dropped and counted.  Any interleaving of arrivals, takes by the accelerator, cells and restarts.
 
 - **The accelerator's takes show the host nothing** (`takes_invisible`): two runs with the same arrivals, room, cells and restarts show the host the same credit in every cell and the same refusals between the same cells, whenever the accelerator takes its TLPs.
 - **Every byte that arrives goes back as credit, and no more** (`credit_returned`): the credit returned plus the credit still owed is what arrived, and no cell returns more than 255 units.
