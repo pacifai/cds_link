@@ -27,8 +27,8 @@ unsigned era_carousel_fragments(const channel_t *channel, link_mode_t mode)
 bool era_channel_at_rate(const channel_t *preset, long pps, channel_t *out)
 {
     *out = *preset;
-    uint64_t preset_pps = 1000000u / preset->interval_us;
-    uint64_t blocks     = ((uint64_t)preset->era_blocks * (uint64_t)pps + preset_pps / 2) / preset_pps;
+    uint64_t design_pps = (uint64_t)preset_pps(preset);
+    uint64_t blocks     = ((uint64_t)preset->era_blocks * (uint64_t)pps + design_pps / 2) / design_pps;   /* rounded */
     /* Two carousel passes per era in either mode (3.1): the floor does not depend on the mode in use. */
     const link_mode_t modes[2] = {MODE_CLASSICAL, MODE_PQ};
     for (int i = 0; i < 2; i++) {
@@ -113,18 +113,25 @@ void engine_set_clock(engine_t *e, uint64_t era)
     schedule_set_clock(&e->sch, era);
 }
 
+/** The schedule's run tag for a run id: the 16-byte run id, zero-padded. */
+static void run_tag_of(const uint8_t run_id[RUN_ID_BYTES], uint8_t run_tag[SCHEDULE_RUN_TAG_BYTES])
+{
+    memset(run_tag, 0, SCHEDULE_RUN_TAG_BYTES);
+    memcpy(run_tag, run_id, RUN_ID_BYTES);
+}
+
 void engine_on_peer_ek(engine_t *e, const uint8_t run_id[RUN_ID_BYTES], uint64_t j, const uint8_t *ek, size_t length)
 {
-    uint8_t run_tag[SCHEDULE_RUN_TAG_BYTES] = {0};       /* the 16-byte run id, zero-padded */
-    memcpy(run_tag, run_id, RUN_ID_BYTES);
+    uint8_t run_tag[SCHEDULE_RUN_TAG_BYTES];
+    run_tag_of(run_id, run_tag);
     schedule_on_peer_ek(&e->sch, run_tag, j, ek, length);
 }
 
 void engine_on_peer_ek_at(engine_t *e, const uint8_t run_id[RUN_ID_BYTES], uint64_t j, const uint8_t *ek,
                           size_t length, uint64_t heard_era)
 {
-    uint8_t run_tag[SCHEDULE_RUN_TAG_BYTES] = {0};
-    memcpy(run_tag, run_id, RUN_ID_BYTES);
+    uint8_t run_tag[SCHEDULE_RUN_TAG_BYTES];
+    run_tag_of(run_id, run_tag);
     schedule_on_peer_ek_at(&e->sch, run_tag, j, ek, length, heard_era);
 }
 

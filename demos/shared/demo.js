@@ -71,6 +71,19 @@
 
   function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); return node; }
 
+  /* "dropped by the attacker" -> "Dropped by the attacker" (capital) or "Dropped by the attacker." (sentence) */
+  function capital(text) {
+    text = text === null || text === undefined ? "" : String(text);
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+  function sentence(text) {
+    text = capital(text);
+    return !text || /[.!?]$/.test(text) ? text : text + ".";
+  }
+
+  /* ["altered", "repeated", "added"] -> "altered, repeated or added" */
+  function orList(words) { return words.join(", ").replace(/, ([^,]*)$/, " or $1"); }
+
   function store(key, value) {
     try {
       if (value === undefined) return global.localStorage.getItem(key);
@@ -118,7 +131,7 @@
     return points[lo - 1][1];
   }
 
-  /* ------------------------------------------------------------------ colours, fonts, theme */
+  /* ------------------------------------------------------------------ colors, fonts, theme */
 
   var colorCache = {};
   function color(token) {
@@ -264,6 +277,14 @@
     return box;
   }
 
+  /* the ring around a cell of side `size` at x, y: ink under the pointer, the focus color (thicker) under
+     the keyboard */
+  function outline(ctx, x, y, size, focused) {
+    ctx.strokeStyle = color(focused ? "focus" : "ink");
+    ctx.lineWidth = focused ? 2 : 1.5;
+    ctx.strokeRect(x - 2, y - 2, size + 4, size + 4);
+  }
+
   function shape(ctx, kind, x, y, w, hgt, paint, opts) {
     opts = opts || {};
     var lw = opts.line || Math.max(1, Math.round(Math.min(w, hgt) / 7));
@@ -355,7 +376,7 @@
     var vw = doc.documentElement.clientWidth, vh = global.innerHeight;
     var left, top;
     if (opts.beside) {
-      /* to the right of the circle, or to its left where the window ends; level with its centre */
+      /* to the right of the circle, or to its left where the window ends; level with its center */
       left = x + opts.beside + 12;
       if (left + tw > vw - 8) left = x - opts.beside - 12 - tw;
       if (left < 8) { left = Math.max(8, Math.min(vw - tw - 8, x - tw / 2)); top = y - opts.beside - th - 10; if (top < 8) top = y + opts.beside + 10; }
@@ -431,7 +452,11 @@
     var api = {
       index: L.index,
       el: h,
+      clear: clear,
       fmt: fmt,
+      capital: capital,
+      sentence: sentence,
+      orList: orList,
       time: function (t) { return timeText(t); },
       color: color,
       alpha: alpha,
@@ -446,6 +471,7 @@
       tip: function (target, text) { tip(target, text, { head: true }); },
       hideTip: hideTip,
       shape: shape,
+      outline: outline,
       shapes: SHAPES.slice(),
       swatch: swatch,
       canvas: function (parent, opts) { return makeCanvas(L, parent, opts); },
@@ -690,8 +716,6 @@
       ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.moveTo(px, Math.round(Y(o.limit)) + 0.5); ctx.lineTo(px + pw, Math.round(Y(o.limit)) + 0.5); ctx.stroke();
       ctx.setLineDash([]);
-      if (o.limitLabel) {
-      }
     }
     /* the step line, up to t */
     if (points.length && t >= points[0][0]) {
@@ -727,7 +751,7 @@
       ctx.stroke();
     }
     if (typeof o.limit === "number" && o.limitLabel) {
-      /* the limit's label goes on top of everything, on a patch of the surface colour */
+      /* the limit's label goes on top of everything, on a patch of the surface color */
       var lw = ctx.measureText(o.limitLabel).width;
       var ly = Y(o.limit) - 5 < py + 10 ? Y(o.limit) + 14 : Y(o.limit) - 5;
       ctx.fillStyle = alpha(color("paper"), 0.88);
@@ -822,7 +846,7 @@
     var node = doc.getElementById("cds-recorded-text"), button = doc.getElementById("cds-recorded");
     if (!node || !index) return;
     var rec = index.recorded || {};
-    var protocol = index.protocol ? index.protocol.charAt(0).toUpperCase() + index.protocol.slice(1) : "";
+    var protocol = capital(index.protocol);
     clear(node);
     append(node, [protocol ? h("span", { class: "cds-recorded-proto", text: protocol + " · " }) : null, "recorded " + (rec.date || "")]);
     button.setAttribute("aria-label", (protocol ? protocol + ", recorded " : "Recorded ") + (rec.date || "") + ". Go to what was recorded and how.");
@@ -964,7 +988,7 @@
     S.dom.picker = select;
     /* the order of the options, which is the order the two buttons walk through */
     var order = Array.prototype.map.call(select.options, function (o) { return o.value; });
-    function neighbour(step) {
+    function neighbor(step) {
       var b = h("button", { type: "button", class: "cds-btn cds-btn-step", id: step < 0 ? "cds-prev" : "cds-next" }, icon(step < 0 ? "back" : "fwd"));
       var word = step < 0 ? "Previous attack" : "Next attack";
       b.setAttribute("aria-label", word);
@@ -977,7 +1001,7 @@
     }
     S.dom.pickLabel = h("label", { class: "cds-kicker cds-pick-label", for: "cds-picker", text: "Attack" });
     S.dom.pickOrder = order;
-    var steps = order.length > 1 ? [neighbour(-1), neighbour(1)] : [];
+    var steps = order.length > 1 ? [neighbor(-1), neighbor(1)] : [];
     return h("div", { class: "cds-pick" }, [
       S.dom.pickLabel,
       h("div", { class: "cds-pick-row" }, [h("span", { class: "cds-select" }, select)].concat(steps))
@@ -1103,9 +1127,8 @@
     global.addEventListener("resize", onResize);
   }
 
-  /* The key to the drawing, beside the legend: the caption each lane view gave with api.info (both lanes draw the
-     same kind of picture, so one caption usually serves both; if they differ, each follows its lane's label),
-     and, while the page is on its plain view, how to use the lens. */
+  /* The key beside the legend: the lane views' caption (api.info; shown once if both lanes give the same one,
+     else each after its lane's label) and, on the plain view, how to use the lens. */
   function renderKey() {
     var d = S.dom, a = S.lanes[0], b = S.lanes[1];
     if (!d.keyText) return;
@@ -1192,10 +1215,9 @@
     row.appendChild(d.viewNote);
     panel.appendChild(row);
 
-    /* the clock strip: link time, the pacing, and the scrubber as a thin ink bar with the trace's markers */
+    /* the clock strip: link time, and the scrubber as a thin ink bar with the trace's markers */
     d.clockTime = h("span", { class: "cds-clock-time" });
-    d.clockNote = h("span", { class: "cds-clock-note" });
-    d.clock = h("p", { class: "cds-clock", id: "cds-clock" }, [d.clockTime, d.clockNote]);
+    d.clock = h("p", { class: "cds-clock", id: "cds-clock" }, [d.clockTime]);
     d.ticks = h("div", { class: "cds-ticks" });
     d.range = h("input", { type: "range", class: "cds-range", id: "cds-scrubber", min: 0, max: 1, step: "any", value: 0, "aria-label": "Replay position" });
     d.range.addEventListener("input", function () { pause(); seek(parseFloat(d.range.value)); });
@@ -1283,7 +1305,7 @@
     if (!ul) return;
     clear(ul);
     var items = view && view.legend;
-    if (typeof items === "function") items = S.trace ? items(S.trace) : [];
+    if (typeof items === "function") items = S.trace ? items(S.trace, S.lanes[0] && S.lanes[0].api) : [];
     (items || []).forEach(function (item) {
       var text = item.label || (S.trace && item.field ? legendLabel(S.trace, item.field, item.id) : item.id || "");
       ul.appendChild(h("li", null, [swatch(item.shape || "filled", item.token || "ink-2", 12, item.edge), text]));
@@ -1319,7 +1341,6 @@
     d.chipMeaning = h("p", { class: "cds-signal-meaning", id: "cds-signal-meaning" });
     d.verdict = h("div", { class: "cds-card cds-verdict", id: "cds-verdict", "data-shown": "false", tabindex: -1 }, [
       h("div", { class: "cds-verdict-top" }, [d.chip, d.chipMeaning]), d.verdictWait, d.verdictBody]);
-    d.side = d.verdict;
     section.appendChild(d.verdict);
     app.appendChild(section);
   }
@@ -1351,7 +1372,6 @@
     var d = S.dom, trace = S.trace, v = trace.verdict || {};
     d.verdict.setAttribute("data-shown", show ? "true" : "false");
     d.verdict.setAttribute("data-outcome", show ? v.outcome : "pending");
-    d.side.setAttribute("data-outcome", show ? v.outcome : "pending");
     setChip(show ? v.outcome : null);
     setResult(show ? v.outcome : null, v.headline);
     clear(d.verdictBody);
@@ -1422,7 +1442,7 @@
     /* the story in three short parts, read without a click: the attack, the response, why it holds */
     clear(d.story);
     [["cds-qa-attacker", "What the attacker does", ex.attacker],
-     ["cds-qa-defence", "How the link responds", ex.defence],
+     ["cds-qa-defense", "How the link responds", ex.defense],
      ["cds-qa-why", gap ? "Why it works, and what would stop it" : "Why that is enough", ex.why]].forEach(function (part) {
       if (!part[2]) return;
       d.story.appendChild(h("div", { class: "cds-story-part", id: part[0] }, [
@@ -1512,7 +1532,6 @@
     append(d.status, [h("strong", { text: "This recording did not load. " }), "The page asked for ", h("code", { text: src }), ". " + why]);
     d.verdict.setAttribute("data-shown", "false");
     d.verdict.setAttribute("data-outcome", "pending");
-    d.side.setAttribute("data-outcome", "pending");
     clear(d.verdictBody);
     setChip(null);
     setResult(null);
@@ -1715,22 +1734,20 @@
     append(d.play, [icon(mode), h("span", { class: "cds-btn-text", text: word })]);
   }
 
-  /* the clock strip: "<Label> 12.5 of 330.0 ms", then how the replay is paced */
+  /* the clock strip: "<Label> 12.5 of 330.0 ms" */
   function renderClock() {
     var d = S.dom, tm = S.trace.time;
-    var label = tm.label ? tm.label.charAt(0).toUpperCase() + tm.label.slice(1) : "Time";
+    var label = tm.label ? capital(tm.label) : "Time";
     clear(d.clockTime);
     append(d.clockTime, [label + " ", h("b", { text: fmtT(S.t) }), " of ", h("b", { text: fmtT(S.duration) + " " + tm.unit })]);
-    d.clockNote.textContent = "";
   }
 
   function renderCounters(t, full) {
     var a = S.lanes[0], b = S.lanes[1], pa = S.prep.lanes[0], pb = S.prep.lanes[1];
     var na = upperBound(pa.times, t), nb = upperBound(pb.times, t);
     var count = Math.max(pa.counters.length, pb.counters.length);
-    /* What the attack changed: once the verdict is in, a second-lane figure that ended up different from the
-       first lane's, in the row above it, is marked.  Not during play, where two runs drift by a packet or
-       two without meaning it. */
+    /* Once the verdict is in, mark each second-lane figure that differs from the first lane's.  Not during
+       play: the two runs drift apart by a packet or two without meaning anything. */
     var settled = t >= S.verdictAt;
     var other = (S.trace.lanes[0].role === "reference" ? "untouched" : S.trace.lanes[0].label.toLowerCase());
     for (var k = 0; k < count; k++) {

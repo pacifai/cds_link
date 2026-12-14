@@ -1,7 +1,7 @@
 /-!
 # No key and counter used twice, with nothing persisted (PROTOCOL-guard.md 2.2, 6.2)
 
-The C modelled here: `fw.c` `begin_hello`, `derive_run`; `datapath.c` `dp_tx_cell`;
+The C modeled here: `fw.c` `begin_hello`, `derive_run`; `datapath.c` `dp_tx_cell`;
 `governor.c` `seal_record`.
 
 AES-GCM fails badly if one key ever seals two messages under one nonce.  Version 9 avoids that
@@ -9,7 +9,7 @@ with a counter persisted across restarts.  The guard persists nothing.  Instead,
 a fresh nonce whenever it starts over (`begin_hello`), and the cell counter is the cell's
 position in the run.
 
-Keys are modelled as terms, with HKDF and SHA-256 treated as injective, as in `Symbolic`:
+Keys are modeled as terms, with HKDF and SHA-256 treated as injective, as in `Symbolic`:
 
     root(d, run id) = HKDF(run id, psk || static, "cds-link/v10 root " || d)     kdf10_root
     key            = cell_key(root, S)        S: ZERO32 for K0, or an era secret   kdf10_cell_key
@@ -20,8 +20,8 @@ some key of that run and direction, with counter `i` (`dp_tx_cell` seals with `l
 The nonce is the key's 4-byte salt followed by the 64-bit counter (`kdf10_nonce`), so distinct
 counters under one key give distinct nonces.  Sealed records work the same way, with a key
 derived from the storage key and with the record's sequence number in place of the counter.
-Since the review of 2026-12-03 that key changes every 2^24 records: record `i` of a run is sealed
-under the run's sub-key for epoch `i >> 24`.
+That key changes every 2^24 records: record `i` of a run is sealed under the run's sub-key for
+epoch `i >> 24`.
 
 * `seals_nodup`: across all the runs that a host guard and an accelerator guard ever take part
   in, in both directions, no (key, counter) pair occurs twice, provided that each guard's nonces
@@ -195,11 +195,11 @@ theorem replayed_hello_new_keys (replayedHost freshAcc : Nat) (keyOf : Nat → N
 
 /-! ## Sealed records (`governor.c` `seal_record`) -/
 
-/-- A seal key as a term: its run and its epoch.  Each run has a seal root derived from the
-storage key and the run id (`become_keyed` calls `kdf10_seal_key`).  Since the review of
-2026-12-03, record `i` is sealed under that root's sub-key for epoch `e = i >> 24`,
-`AES(root, B(e,0)) || AES(root, B(e,1))`; before, one key sealed every record of the run, and the
-model with all epochs equal is that rule. -/
+/-- A seal key as a term: its run and its epoch.  Each run has one seal root, derived from the
+storage key and the run id (`become_keyed` calls `kdf10_seal_key`; `csr_seal_key_write` refuses
+a second root), so a run has one sequence.  Record `i` is sealed under the root's sub-key for
+epoch `e = i >> 24`, `AES(root, B(e,0)) || AES(root, B(e,1))`.  (The rule before the review of
+2026-12-03, one key per run, is the case with all epochs equal.) -/
 structure SealKey where
   run   : Run
   epoch : Nat
@@ -216,9 +216,8 @@ def sealKeyOf (r : Run) (i : Nat) : SealKey := ⟨r, i / recordsPerKey⟩
 /-- The `n` records sealed in run `r`, each given by its key and its sequence number.  The nonce
 is the record's sequence number in the run (`seal_record` uses `kdf10_nonce(salt,
 seal_sequence)`, and `gov_restart` restarts `seal_sequence` at 0).  Only the accelerator guard
-seals records, so only its nonces need to be fresh.  It seals records only while KEYED, so the
-runs in which it sealed records do have distinct accelerator nonces, even in the case noted at
-`seals_nodup`. -/
+seals records, and only while KEYED, so (as argued at `seals_nodup`) its runs that seal records
+have distinct accelerator nonces. -/
 def recordsIn (r : Run) (n : Nat) : List (SealKey × Nat) :=
   (List.range n).map fun i => (sealKeyOf r i, i)
 

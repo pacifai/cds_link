@@ -143,6 +143,51 @@ static void test_key_files_refused(void)
     unlink(key_path);
 }
 
+/** Writes a one-line key file holding "name value" and reads the field back. */
+static bool read_one_field(const char *value, uint8_t out[32])
+{
+    char path[64];
+    snprintf(path, sizeof path, "/tmp/test_session_hex_%ld.key", (long)getpid());
+    FILE *f = fopen(path, "w");
+    fprintf(f, "storage-key %s\n", value);
+    fclose(f);
+    chmod(path, 0600);
+    bool ok = session_read_key_field(path, "storage-key", out);
+    unlink(path);
+    return ok;
+}
+
+/**
+ * The hex decoder (branch-free, since the fields are secret keys) takes either
+ * case, and refuses every character just outside the digit and letter ranges
+ * ('/' ':' '@' 'G' '`' 'g'), leaving nothing decoded behind.
+ */
+static void test_key_field_hex(void)
+{
+    static const char lower[] = "00112233445566778899aabbccddeeff0123456789abcdeffedcba9876543210";
+    static const char upper[] = "00112233445566778899AABBCCDDEEFF0123456789ABCDEFfedcba9876543210";
+    uint8_t want[32], got[32], zero[32] = {0};
+    for (int i = 0; i < 32; i++) {
+        unsigned hi = (unsigned)(lower[2 * i] <= '9' ? lower[2 * i] - '0' : lower[2 * i] - 'a' + 10);
+        unsigned lo = (unsigned)(lower[2 * i + 1] <= '9' ? lower[2 * i + 1] - '0' : lower[2 * i + 1] - 'a' + 10);
+        want[i] = (uint8_t)(hi * 16 + lo);
+    }
+    CHECK(read_one_field(lower, got));
+    CHECK_BYTES(got, want, 32);
+    CHECK(read_one_field(upper, got));
+    CHECK_BYTES(got, want, 32);
+
+    static const char outside[] = "/:@G`g";
+    for (const char *c = outside; *c != '\0'; c++) {
+        char bad[sizeof lower];
+        memcpy(bad, lower, sizeof lower);
+        bad[37] = *c;
+        memset(got, 0xA5, sizeof got);
+        CHECK_MSG(!read_one_field(bad, got), "a non-hex character was accepted");
+        CHECK_BYTES(got, zero, 32);
+    }
+}
+
 /** Pads a file with a comment line up to exactly `size` bytes. */
 static void pad_to(const char *path, long size)
 {
@@ -359,6 +404,7 @@ static const test_case_t tests[] = {
     TEST(test_identity_depends_on_passphrase),
     TEST(test_key_files_match_python),
     TEST(test_key_files_refused),
+    TEST(test_key_field_hex),
     TEST(test_key_file_mode_and_size),
     TEST(test_pq_key_files),
     TEST(test_run_keys_match_python),

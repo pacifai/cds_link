@@ -47,7 +47,7 @@ int main(int argc, char **argv)
         return 2;
     }
     if (!guard_keygen(argv[1], os_random, NULL)) {
-        fprintf(stderr, "guard_keygen: nothing usable was written; remove any partial files and try again\n");
+        fprintf(stderr, "guard_keygen: no new key files were written (any it began are removed); try again\n");
         return 1;
     }
     printf("wrote %s/host.key, %s/accelerator.key and %s/psk-share-b.key\n", argv[1], argv[1], argv[1]);

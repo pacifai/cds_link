@@ -70,12 +70,10 @@ bool schedule_prepare(schedule_t *s, uint64_t era, const uint8_t keygen_seeds[][
     secure_zero(s->ct_next, sizeof s->ct_next);
     s->have_next = false;
 
-    /* 2. A peer key not heard for KEEP_DK - 1 eras has likely been wiped at the peer: drop it.  The age runs on
-     *    the caller's clock when it keeps one.  The edge link's engine sets it to the era it would be preparing
-     *    given where its transmit thread is, which is the era it does prepare whenever it keeps up, so the
-     *    threshold is the one counted in eras prepared, unchanged; when the engine falls behind, the clock runs
-     *    on with the transmit thread, and a stall neither keeps a key alive nor stops its age (PROTOCOL-edge.md
-     *    4.1).  The guard keeps no clock: it prepares each era at its start, so eras prepared are its time. */
+    /* 2. A peer key not heard for KEEP_DK - 1 eras has likely been wiped at the peer: drop it.  The age is
+     *    counted on the caller's clock if it keeps one: the edge link's engine does, so that a stalled transmit
+     *    thread neither keeps a key alive nor stops its age (PROTOCOL-edge.md 4.1).  The guard keeps none; it
+     *    prepares each era at its start, so eras prepared are its time. */
     if (s->peer_ek.valid && schedule_now(s) > s->peer_ek.heard_era + (KEEP_DK - 1)) {
         secure_zero(&s->peer_ek, sizeof s->peer_ek);
         s->stats.stale_peer_eks++;

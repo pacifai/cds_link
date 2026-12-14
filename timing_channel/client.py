@@ -13,7 +13,7 @@ max-entropy) test vector for a capacity measurement.
 
 Transports
   udp : timing (any M) + datagram-length channel. No root. The tested path.
-  tcp : crafted packets -- timing + IP/TCP header fields + behaviours.
+  tcp : crafted packets -- timing + IP/TCP header fields + behaviors.
         Root + scapy + a controlled link (veth/netns). Reference implementation.
 
 Choosing dimensions (compose freely; you need at least one)
@@ -21,8 +21,8 @@ Choosing dimensions (compose freely; you need at least one)
   --header-fields all|none|<list>        header-storage fields on/off    (default all)
       --use-header-fields / --no-header-fields   shortcuts for all / none
       tcp fields: ipid,seq,window,urg,dscp   udp field: length
-  --behaviours all|none|<list>           tcp packet behaviours           (default rst)
-      tcp behaviours: rst (free), retx (costs a packet), frag (disables ipid)
+  --behaviors all|none|<list>           tcp packet behaviors           (default rst)
+      tcp behaviors: rst (free), retx (costs a packet), frag (disables ipid)
   --dims <list>                          explicit override of the whole set
 
 Examples
@@ -57,8 +57,7 @@ def run_once(ctrl, args, bits, payload_bits, M, unit, enabled, run_id):
     r, w = ctrl
 
     def send(m):
-        w.write(json.dumps(m) + "\n")
-        w.flush()
+        common.send_json(w, m)
 
     dims = common.build_dimensions(args.mode, M, args.length_radix, enabled)
     radices = [d["radix"] for d in dims]
@@ -167,7 +166,7 @@ def carrier_counts(args, bits, enabled):
             radices = [d["radix"] for d in common.build_dimensions(args.mode, M, args.length_radix, en)]
             b = common.bits_per_carrier(radices)
             if b >= 1:                    # (with none, the run itself says so)
-                yield M, en, -(-len(bits) // b)
+                yield M, en, -(-len(bits) // b)        # ceil(len(bits) / b)
 
 
 def _signed_bps(x):
@@ -209,11 +208,10 @@ def analyze(ctrl, args, bits, payload_bits, enabled):
     full_rate = full["rate"]
     full_cap = cap_bits_of(full)
 
-    # Leave-one-out delta measured in bits/CARRIER, not bps, so it is NOT
-    # contaminated by the carrier-rate change when the timing dimension is
-    # toggled (timing's variable gaps slow the carrier rate; removing timing
-    # speeds it up). Positive => blocking removes that many bits/carrier;
-    # negative => blocking frees a larger masked channel (e.g. frag masks ipid).
+    # Leave-one-out deltas in bits per CARRIER, not bps: removing the timing
+    # dimension changes the carrier rate, which would distort bps.  Positive:
+    # blocking removes that many bits/carrier; negative: blocking unmasks a
+    # larger channel (e.g. frag masks ipid).
     loo_bpc = {}
     if len(enabled) > 1:
         for d in enabled:
@@ -292,11 +290,11 @@ def build_enabled(args):
     if args.dims:
         return [d.strip() for d in args.dims.split(",") if d.strip()], []
     header_fields = args.header_fields if args.header_fields is not None else "all"
-    if args.behaviours is not None:
-        behaviours = args.behaviours
+    if args.behaviors is not None:
+        behaviors = args.behaviors
     else:
-        behaviours = "rst" if args.mode == "tcp" else "none"   # rst is the free bit
-    return common.resolve_enabled(args.mode, args.timing, header_fields, behaviours)
+        behaviors = "rst" if args.mode == "tcp" else "none"   # rst is the free bit
+    return common.resolve_enabled(args.mode, args.timing, header_fields, behaviors)
 
 
 def main():
@@ -327,8 +325,9 @@ def main():
     ap.add_argument("--no-header-fields", dest="header_fields",
                     action="store_const", const="none",
                     help="shortcut for --header-fields none (pure timing)")
-    ap.add_argument("--behaviours", default=None, metavar="all|none|LIST",
-                    help="tcp packet behaviours (default rst). rst,retx,frag")
+    ap.add_argument("--behaviors", default=None, metavar="all|none|LIST",
+                    help="tcp packet behaviors (default rst). rst,retx,frag")
+    ap.add_argument("--behaviours", dest="behaviors", help=argparse.SUPPRESS)   # the old spelling, still accepted
     ap.add_argument("--dims", default=None,
                     help="explicit override of the full dimension list")
 
@@ -374,8 +373,7 @@ def main():
     if args.run == "analyze":
         try:
             analyze(ctrl, args, bits, payload_bits, enabled)
-            ctrl[1].write(json.dumps({"cmd": "bye"}) + "\n")
-            ctrl[1].flush()
+            common.send_json(ctrl[1], {"cmd": "bye"})
         finally:
             s.close()
         return
@@ -399,8 +397,7 @@ def main():
                 results.append(res)
                 log(f"unit={u*1e3:8.3f}ms rate={res['rate']:7.1f}pps "
                     f"BER={res['ber']:.4f} usable={_bps(res['usable_bps'])}")
-        ctrl[1].write(json.dumps({"cmd": "bye"}) + "\n")
-        ctrl[1].flush()
+        common.send_json(ctrl[1], {"cmd": "bye"})
     finally:
         s.close()
 

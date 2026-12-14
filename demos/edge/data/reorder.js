@@ -4,7 +4,7 @@ CDSDemo.addTrace({
   "blurb":"The attacker holds packets back and shuffles them. The receiver puts them back in order.",
   "explain":{
     "attacker":"The attacker holds packets in a pool of 25 and lets a random one go each time a new one arrives, so they arrive late and out of order.",
-    "defence":"A packet's counter puts it in its block whatever order it arrives in. The receiver keeps a window of eight blocks open and delivers them strictly in order.",
+    "defense":"A packet's counter puts it in its block whatever order it arrives in. The receiver keeps a window of eight blocks open and delivers them strictly in order.",
     "why":"Delay and reordering inside the window cost nothing. A packet delayed beyond it would count as lost, and the repair packets would cover it.",
     "spec":"SPEC/PROTOCOL-edge.md, section 4.2"},
   "recorded":{"seed":19,"mode":"quantum-safe","params":[

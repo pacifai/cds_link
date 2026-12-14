@@ -8,8 +8,8 @@
  * repeated.  HKDF (hkdf_sha256.h) is built from it; the protocol uses
  * nothing else from it directly.
  *
- * Streaming interface, so that HKDF-Extract can MAC a concatenation such as
- * `psk || static_secret` without a scratch buffer.
+ * Streaming interface, so that HKDF-Expand can MAC info || counter without
+ * a scratch buffer.
  *
  * See src/hmac_sha256.c.
  */

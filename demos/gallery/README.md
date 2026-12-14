@@ -48,7 +48,7 @@ Training-step verification checks that each step of an LLM training run used the
 
 ## 04 · Edge link
 
-<sub>Weight enclave ↔ agents · protocol version 9, recorded 2026-12-02</sub>
+<sub>Weight enclave ↔ agents · protocol version 9, recorded 2026-12-03</sub>
 
 Every packet is encrypted, the same size and sent at a fixed rate, so the link can be neither read nor used covertly. Lost or corrupted packets are rebuilt.
 
@@ -60,9 +60,9 @@ Every packet is encrypted, the same size and sent at a fixed rate, so the link c
 
 ## 05 · Guard
 
-<sub>Enclave accelerator ↔ host CPU · protocol version 10, recorded 2026-12-02</sub>
+<sub>Enclave accelerator ↔ host CPU · protocol version 10, recorded 2026-12-03</sub>
 
-A pair of devices on a (PCIe) link between the host CPU and an accelerator holding model weights. Withstands link tampering, a hostile host, a leaky accelerator and failed firmware.
+A pair of devices on the PCIe link between the host CPU and an accelerator that holds model weights. It withstands link tampering, a hostile host, a leaky accelerator and failed firmware.
 
 [![Guard demo](img/guard-alter-cell.png)](guard.md)
 

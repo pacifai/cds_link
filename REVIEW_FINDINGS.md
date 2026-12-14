@@ -1,8 +1,8 @@
 # Review of cds_link: findings and resume notes
 
 Reviewer: Claude, at the request of Ari Trachtenberg.  Started 2026-12-05 22:11 EST, on commit `9900983`
-(branch `main`, clean tree).  This file is untracked and is the only thing the review has added to the
-repository; nothing else was changed.  It is rewritten as the review goes, so the latest copy is complete.
+(branch `main`, clean tree).  This file is the only thing the review added to the repository, and nothing
+else was changed; it was untracked while the review ran and was committed afterward.  It is rewritten as the review goes, so the latest copy is complete.
 
 **Status line (update each time):** see [Progress log](#progress-log) at the end.
 
@@ -16,9 +16,93 @@ passes** (the Python reference re-opens the C guard's sealed records).  Every bu
 run has now been run.  The build artifacts those runs produced were cleaned afterward; the working tree is
 back to only this file untracked.  No **High**-severity finding was found.
 
+## Status on 2026-12-13
+
+Every item below was checked again by Claude, at Ari Trachtenberg's request, against commit `8f14141` plus the
+uncommitted language edits of that day.
+
+- **Nothing a finding rests on has changed.**  Between `9900983` (the commit reviewed) and this tree the C,
+  the Lean and the Python differ only in comments and user-facing strings (`git diff 9900983`, filtered),
+  plus one command-line alias added in `timing_channel/client.py`.  Every line number cited below was looked
+  up again and still points at the line described.
+- **What did change.**  Two language passes: commit `8f14141`, then American spelling throughout.  The
+  quotations in this file follow the documents' new spelling.  The demo traces' field `defence` became
+  `defense` in the recorders, the page code, the validator and the traces together, and both recorders,
+  rebuilt, still write all 23 committed trace files byte for byte.  `--behaviours` became `--behaviors`
+  (the old spelling is still accepted).  The saved outputs under `data/` were left as they were printed.
+- **Run again that day** (in a Linux VM with gcc, not the Mac of the earlier runs): `tools/demo_check.py` on
+  both demos and the fixture ("all traces valid"); `ref_python/unit_tests.py` (141 tests OK, 20 skipped for
+  want of an ML-KEM library there); `timing_channel/selftest.py` (passes); and the two steps of `make proofs`,
+  on a copy of `formal/` with Lean 4.36.0 from its GitHub release: "Build completed successfully (36 jobs)",
+  no warning, and `scripts/axioms.lean` printed 152 theorems (107 edge, 45 guard), 39 with no axiom and the
+  rest with nothing outside `propext`, `Classical.choice` and `Quot.sound`.  (That was before F1 and F2
+  were fixed later that day; with those fixes the build is as clean and the audit passes on 153 theorems,
+  108 edge and 45 guard.)  The C suites and the benchmarks were not run again: their sources are unchanged.
+
+The trivial notes had no names; they are numbered T1 to T11 here so that they can be referred to.
+
+| Item | In one line | Status | Suggested correction |
+|---|---|---|---|
+| F1 | `formal/README.md` and a docstring in `Replay.lean` said the count alarm wipes the keys within `T + 1` datagrams; the C can take `2T + 1` | Resolved 2026-12-13 (uncommitted): the Lean model now keeps `fresh_seen`, `stale_traffic_wipes_keys` proves `2 (T + 1)`, and `fresh_k0_spares_one_alarm` shows that `T + 1` is not met | None |
+| F2 | `scripts/axioms.lean` printed the axioms; nothing failed if a bad one appeared | Resolved 2026-12-13 (uncommitted): each theorem is now audited by `#audit`, which fails, and `make proofs` with it, on any axiom outside the three | None |
+| F3 | The proofs compile and the axiom audit passes | Resolved 2026-12-06 | None |
+| F4 | In the C, repeats of one later packet counted toward the loss timeout | Resolved 2026-12-13 (uncommitted): `rx_window_insert` counts only newly inserted packets; `test_repeats_do_not_time_out` added | None |
+| F5 | The firmware-speed figures were the in-house build's, which is no longer the default | Resolved 2026-12-13 (uncommitted): each figure now names its build, the default build's figure is beside it, and `bench_guard.c` words its remark by the build | None (the slides still carry the old figures: see D9 and the notes on F5 under the two decks) |
+| F6 | `ref_python/README.md` said a leaked PSK lets an active attacker intercept | Resolved 2026-12-13 (uncommitted): the two cells of the threat table now say what PROTOCOL-edge.md 5.6 says | None |
+| F7 | Under the default backend two threads share the RFC code's `addTemp` | Documented 2026-12-13, and `make test` now fails if the variable is in an object built for the library (`check-shared`); both uncommitted.  The vendored code is unchanged, at the user's choice ("documentation only for now") | Still available: make it a local of the functions that use it and record the change in the third-party README |
+| F8 | New on 2026-12-13: `edge/tests/test_modes.c` crashed on Linux (`strdup` is not declared there under `-std=c11`), so `make unit` and `make test` reported failure there; with gcc 14 or later it would not have compiled | Resolved 2026-12-13 (uncommitted): the test now includes `main.c` before its other headers | None |
+| F9 | New on 2026-12-13: on Linux the default build called `syscall` undeclared in the vendored Kyber `randombytes.c` (never reached): a warning with gcc 11.4, an error from gcc 14 | Resolved 2026-12-13 (uncommitted): `-D_DEFAULT_SOURCE` on the two compile lines for the vendored code | None |
+| Q1 to Q5 | Settled questions | No finding | None |
+| G-a | Restore did not bound the offset by the present policy | Resolved 2026-12-13 (uncommitted): `restore()` refuses a record that does not fit in the present sealed window; `test_restore_stays_in_window`; PROTOCOL-guard.md 6.2 and 7 say so | None.  A policy with an unseal window and no sealed window now restores nothing |
+| G-e | SEAL_KEY could be written twice in one run | Resolved 2026-12-13 (uncommitted): `csr_seal_key_write` returns false and changes nothing while a seal root is held; `test_seal_key_once`; REGISTERS.md and PROTOCOL-guard.md 6.2 say so | None |
+| G-b | `gov_tick`'s 32-bit sum could wrap for a cap near 2^32 | Resolved 2026-12-13 (uncommitted): the sum is taken in 64 bits; `test_refill_does_not_wrap` | None |
+| G-c | HELLOs are unauthenticated | Dropped: documented | None |
+| G-d | `dp_pop_tlp` left its buffer unwiped on two paths | Resolved 2026-12-13 (uncommitted): wiped on the wait path and after the loop (by reading; no test can see a stack buffer) | None |
+| G-f | softguard counted a refused TLP once per loop pass | Resolved 2026-12-13 (uncommitted): a TLP refused while the link is down is offered once and then waits for the link (by reading; softguard has no test of it and does not print the counter) | None |
+| G-g | The policy report travels under `K0` | Documented 2026-12-13 (uncommitted): a bullet in PROTOCOL-guard.md 8 ("The policy report") and one in 10; the protocol is unchanged, at the user's choice | Later: send POLICY again under era keys and enable data on that copy |
+| G-h | How a run's end shows on the plain hops was not specified | Resolved 2026-12-13 (uncommitted): PROTOCOL-guard.md 4.5 states the requirement and its mirror, 8 refers to it, 10 says the model does neither | Later, if wanted: a "run ended" output in the register map, with tests |
+| G-i | 5.5 rule 4 said the key limit and the `K0` rule hold "when firmware hangs or errs" | Resolved 2026-12-13 (uncommitted): "when firmware hangs", and a sentence saying they do not cover firmware that errs, and why | Later, if wanted: the datapath refuses a slot write equal to the key in use, and takes only a run's first key as `K0` |
+| D1 | 96 % in section 5.3 against 97 % in section 8 of PROTOCOL-guard.md | Resolved 2026-12-13 (uncommitted): section 8 gives no percentages and points to the counts in 5.3 | None |
+| D2 | REGISTERS.md: no counter "counts anything about the contents of a DATA cell beyond its length" | Resolved 2026-12-13 (uncommitted): the sentence now says what the counters count, and that some follow from TLP headers | None |
+| D3 | The firmware timings quoted are not among the saved outputs | Resolved 2026-12-14 (uncommitted): covered by F5: every figure now names its build, machine and date | None |
+| D4 | The README's line on `data/` left out the change of backend | Resolved 2026-12-14 (uncommitted): the tree's `data/` line says it was saved before the vendored libraries became the default, so its timings are the in-house code's | None |
+| D5 | The overview slides' threat tables are a dated snapshot (24 and 30 scenarios) | Resolved 2026-12-14 (uncommitted): `ref_python/README.md` now says the counts are a snapshot of 2026-11-20 and the suites have grown (edge 29, guard 31).  The talk deck is left untouched, as the user asked | None |
+| D6 | `edge/README.md`: the forward rate "can be raised well above its preset" | Resolved 2026-12-13 (uncommitted): the clause now reads "can be set higher" and points to PROTOCOL-edge.md 3.1 ("How high") | None |
+| D7 | Talk, slide 37: "Live, on two hosts" | Left as is (2026-12-14): the talk is kept unchanged as the record of what was presented, at the user's request | "on one host, over loopback", unless a two-host run exists |
+| D8 | Talk, slide 36: 12 % random loss, "no block lost" | Left as is (2026-12-14): the talk is kept unchanged as the record of what was presented, at the user's request | Add that the loss is kept within the repair budget |
+| D9 | Talk: counts and lists behind the repository | Left as is (2026-12-14): the talk is kept unchanged as the record of what was presented, at the user's request | Bring them up to date (the edge link has 108 main theorems since F1 was fixed) |
+| D10 | Talk, B2: a backward floor of 125 | Left as is (2026-12-14): the talk is kept unchanged as the record of what was presented, at the user's request | 130, with 120 among the computed edges |
+| D11 | Talk, slides 9 and 13: two timing claims past their evidence | Left as is (2026-12-14): the talk is kept unchanged as the record of what was presented, at the user's request | Word them to what the test and the sweep show |
+| D12 | The gallery was one recording behind the traces | Resolved 2026-12-14 (uncommitted): text regenerated with `make_gallery.py --no-shots` (six label lines, T10's sentence, and one more sentence brought up to date); the screenshots are still those of the 2026-12-02 recording (no Chrome here) | Retake the screenshots with Chrome when convenient |
+| P1 | The era secret binds no transcript (both links) | Resolved 2026-12-13 (uncommitted): listed under "Open" in PROTOCOL-edge.md 8, with the one-line fix | None |
+| P2 | "Recovery after compromise: ... the next era" was optimistic | Resolved 2026-12-13 (uncommitted): "within three eras", with the reason, in PROTOCOL-edge.md 5.6 and the row of `ref_python/README.md` | None |
+| P3 | The loss timeout was counted in packets, repeats included, in the C | Resolved 2026-12-13 with F4 (uncommitted): only packets not held before count, and an attacker without keys can inject only repeats | None |
+| P4 | Resetting the high-water file after a rollback lets recorded runs back in | Resolved 2026-12-13 (uncommitted): PROTOCOL-edge.md 5.1 and `ref_python/README.md` limit 12 give the remedy that opens nothing (raise the sender's counter file above the mark) and say what the reset lets in | Later, if wanted: an option in both programs that does it |
+| P5 | Era keys are kept longer than they can be used | Resolved 2026-12-13 (uncommitted): listed under "Open" in PROTOCOL-edge.md 8 | None |
+| P6 | A holder of one end's keys can have the last blocks delivered again (C) | Resolved 2026-12-13 (uncommitted): confirmed end to end, added to PROTOCOL-edge.md 5.6, and two tests added -- `test_reset_redelivers_complete_block` (block.c) and the "Replaying the window-reset blocks" scenario (now a documented GAP) | None |
+| P7 | Three documents said a key thief "reads nothing" / fails against the other end | Resolved 2026-12-13 (uncommitted): PROTOCOL-edge.md 5.6 and 7 and the `ref_python/README.md` row now state the asymmetry (cannot fool the robbed end; reads what is sent to it and poses as it to the other end) | Slide 20 still to do, with the slides (D-group) |
+| T1 | `poly1305.c` line 51: "the top two bits" | Resolved 2026-12-14 (uncommitted): "the top four bits" | None |
+| T2 | `x25519.c`, `carry()`: the comment on non-negative limbs | Resolved 2026-12-14 (uncommitted): the comment now says the code relies on an arithmetic right shift of a negative `int64_t` | None |
+| T3 | `core/primitives/README.md`: "Secrets are zeroed" named temporaries that were not | Resolved 2026-12-14 (uncommitted): `pack()` in `x25519.c` now wipes `t` and `m`; the README says scalar locals (SHA-256's working variables, AES key expansion's `temp`) are not wiped | None |
+| T4 | `schedule.c`'s comment said a repeat of the held `EK` refreshes it; PROTOCOL-edge.md says repeats do not | Resolved 2026-12-14 (uncommitted): the SPEC was right for what runs (the reassembler ignores repeats of a completed object); 4.1 now also says an `EK` that completes again after being dropped counts anew, and the comments in `schedule.h` and `era.h` say when a repeat reaches that branch | None |
+| T5 | `session.h`, header comment | Resolved 2026-12-14 (uncommitted): "decoys before a peer key" (the other half was fixed in `8f14141`) | None |
+| T6 | `keygen.h`: `snprintf` not checked for truncation | Resolved 2026-12-14 (uncommitted): `keygen_create` refuses a path that would be truncated ("path too long") and writes nothing | None |
+| T7 | `edge/README.md` gave the order sync, sync, rename | Resolved 2026-12-13 (uncommitted): now file sync, rename, directory sync | None |
+| T8 | `link_tests.py` line 625: "(documented gap)" on a scenario that passes | Resolved 2026-12-14 (uncommitted): words dropped | None |
+| T9 | Overview slides: `ref/` on slide 10; "about 1 Mbit/s" on slides 3 and 6 | Resolved 2026-12-14 (uncommitted): Overview.pptx now says `ref_python/`, and the forward floor reads 1.2 Mbit/s of goodput (1.8 on the wire) | None |
+| T10 | Gallery, edge scenario 4: "Nothing changes the receiver's state until a packet authenticates" | Resolved 2026-12-14 (uncommitted): the recorder, `demos/edge/data/inject.js` and the gallery now say it changes nothing but counters (the statistics, and those that pace trials of a new run) | None |
+| T11 | `KeySchedule.senderKey`'s docstring was behind `begin_era` | Resolved 2026-12-14 (uncommitted): the docstring now gives `begin_era`'s second condition (the era's `CT` has gone out in full) | None |
+| T12 | New on 2026-12-13: gcc 11.4 warned three times in `third_party/libprims.c` that `hmacResult` accesses 64 bytes in a region of 32; the RFC's prototype says `digest[USHAMaxHashSize]`, and with SHA-256 it writes 32, so nothing overflowed | Resolved 2026-12-13 (uncommitted): a helper, `hmac_finish`, hands `hmacResult` a 64-byte buffer, copies 32 bytes out and wipes it | None |
+| T13 | New on 2026-12-13: gcc 11.4 warned in `guard/model/policy.c` line 30 (`-Wenum-compare`: the assertion compared constants of two unnamed enums), once for each of the six guard programs | Resolved 2026-12-13 (uncommitted): both sides cast to `int` | None |
+
+The two `make link` failures under "Tests run" are still not findings.  A check that the relay forwarded
+every packet it was given would let `test_unknown_run_costs_no_more_than_a_bad_tag` tell a slow host
+from a silenced link.
+
 ## How to resume
 
-1. Read "Findings" and "Open questions" below; each item says where the evidence is.
+1. Read "Status on 2026-12-13" above for where each item stands, then "Findings" and "Open questions"
+   below; each item says where the evidence is.
 2. "Coverage" lists what has been read in full and what has not.
 3. "Checklist: models against the C" lists the comparisons still to make, by file.
 4. Test logs are in the session scratchpad (may be cleared by a reboot); the commands to reproduce
@@ -53,6 +137,21 @@ against the source by reading; nothing here was confirmed by an exploit unless i
   the README's sentence and the theorem's reading are not true of the C as written.
 - **Fix options.**  Say "within `2(T + 1)` datagrams" and model `fresh_seen`; or make the count alarm
   compare against the datagram count of the last fresh packet.
+- **Resolved (2026-12-13, uncommitted; the user chose the first option).**  The clock model in
+  `Replay.lean` now tells a new packet under an era key (`Kind.fresh`, which restarts both clocks) from
+  one under `K0` (`Kind.freshK0`, which restarts the silence clock only), and keeps `fresh_seen` as
+  `Clocks.fresh`; its count alarm wipes only when no fresh packet is among the datagrams counted, as
+  `check_stall_by_count` does.  `stale_traffic_wipes_keys` now states what holds of the C: while no
+  packet is fresh, `n` datagrams wipe the keys at least `n / (T + 1) - 1` times, so `2 (T + 1)` always
+  do, and `n / (T + 1)` times if no fresh packet is among those counted at the start.  A new theorem,
+  `fresh_k0_spares_one_alarm`, shows the gap above: a new packet under `K0` and then `2T` junk
+  datagrams leave the keys, and the next one wipes them.  `formal/README.md` (the `Replay` section and
+  finding 11) says `2 (T + 1)` and why.  The new theorem is in the audit, so the main theorems are now
+  153, 108 of them the edge link's; `formal/README.md` and `docs/BUILDING.md` say so.  Built and
+  audited with Lean 4.36.0 in a Linux VM: no warning, and the three new or changed theorems rest on
+  the standard axioms only.  The alarm by era, which also restarts the stall clock, is still left out
+  of the model; a note in the section says why it should not fire while no packet is fresh (argued,
+  not proved).
 
 ### F2. "`scripts/axioms.lean` checks all of this" overstates (Low; confirmed)
 
@@ -68,6 +167,14 @@ against the source by reading; nothing here was confirmed by an exploit unless i
   if something bad were added later.  Full result in F3.
 - Fix option: a small Lean script that collects the axioms of each listed theorem and fails on anything
   outside `propext`, `Classical.choice`, `Quot.sound`.
+- **Resolved (2026-12-13, uncommitted).**  `scripts/axioms.lean` now defines `#audit t`, which prints
+  the axioms of `t` as `#print axioms` did and is an error if any is outside those three; every line
+  of the list uses it, so `lake env lean scripts/axioms.lean` exits 1, and `make proofs` with it.
+  Tried on a scratch file: a `sorry` (`sorryAx`), a declared axiom and a `native_decide` (which in Lean
+  4.36 adds an axiom of its own) each fail it, and a theorem on `propext` passes.  On the real list
+  the output is line for line what it was.  The README, the Makefile's help and `docs/BUILDING.md` now
+  say that it fails, and the README no longer says it checks "all of this": the claim that the
+  parameter tables use no axiom at all is still checked only by reading the report.
 
 ### F3. RESOLVED (2026-12-06): the proofs compile and the axiom audit passes
 
@@ -89,7 +196,7 @@ against the source by reading; nothing here was confirmed by an exploit unless i
   1–5 s, in parallel), consistent with "about ten seconds".
 - Log: `/private/tmp/claude-504/s/745037817712/scratchpad/make_proofs.log`.
 
-### F4. Replayed packets count towards the loss timeout of the block being waited for (Low; confirmed by reading and by a test)
+### F4. Replayed packets count toward the loss timeout of the block being waited for (Low; confirmed by reading and by a test)
 
 - `edge/src/block.c` `rx_window_insert` lines 144-146: `later_packets++` for any packet of a block past
   `next_block`, **before** the check that returns `RX_REPEATED`.  `rx_window_next` gives the head block up
@@ -115,12 +222,24 @@ against the source by reading; nothing here was confirmed by an exploit unless i
 
   `receiver.c` hands every opened packet to `rx_window_insert` (line 528) and learns that it was a
   repeat only from the return value (line 539), so nothing upstream filters the copies.
+- **Resolved (2026-12-13, uncommitted; the user chose the fix).**  `rx_window_insert` now counts a
+  packet of a later block only once it is inserted, after the check that returns `RX_REPEATED`; the
+  comments in `block.c`, `block.h` and `constants.h` say that repeats do not count, and so do
+  PROTOCOL-edge.md section 7 and `edge/tests/README.md`.  A new unit test,
+  `test_repeats_do_not_time_out` in `test_block.c`, is the table above turned round: with block 0 one
+  symbol short, 132 copies of one symbol of block 1 leave it awaited and its own late symbol then
+  completes it, while 44 new later packets still give a short block up.  Run in a Linux VM (gcc):
+  `test_block` 17 of 17; the other edge unit programs pass (but see F8); `test_threats` "28
+  scenarios, 0 unexpected failures, 0 documented gaps", both live scenarios included; and the edge
+  recorder, rebuilt, writes the 11 committed trace files byte for byte.  `make link` was not run (it
+  wants the Mac's real-time priority).  The Lean model leaves the timeout free, so no proof changes.
+  P3 closes with this.
 
 ### F5. The firmware-speed figures describe a build that is no longer the default (Low/Medium; confirmed by running)
 
 - **Claims.**  `SPEC/PROTOCOL-guard.md` 4.3: "this repository's C takes 6.1 to 6.6 ms on an Apple M3 Pro
   and took 15 to 19 ms on a 2.1 GHz Xeon, which is past the limit.  A guard's firmware core therefore
-  needs optimised code or an ML-KEM engine".  `guard/README.md`: the same 6.1 to 6.6 ms under "What is
+  needs optimized code or an ML-KEM engine".  `guard/README.md`: the same 6.1 to 6.6 ms under "What is
   not covered", and "6.1 ms (5.5 ms with ML-KEM-768): 0.6 % of a one-second era" in the table dated
   2026-11-24.  `guard/tests/bench_guard.c` line 215 prints on every run: "Most of the time is X25519
   (the in-house code is slow: about 0.5 ms an operation)".  `edge/tests/README.md` (bench-link): "the
@@ -140,9 +259,27 @@ against the source by reading; nothing here was confirmed by an exploit unless i
 - **Effect.**  The requirement itself (one exchange in under a short era, 15.6 ms; better 3.9 ms) is
   unchanged and still has to be measured on the target core.  But the stated evidence that the
   repository's own code misses or nearly misses it is about seven times off for the code a reader
-  now builds, and the conclusion drawn from it ("therefore needs optimised code or an ML-KEM
+  now builds, and the conclusion drawn from it ("therefore needs optimized code or an ML-KEM
   engine") no longer follows from the figures.  Fix: re-measure with the default backend and say
   which backend each figure is for; make the benchmark's sentence depend on the backend.
+- **Resolved (2026-12-13, uncommitted; the user chose to label the figures and asked for the runs).**
+  Full runs of `make guard-bench` and `make guard-bench BACKEND=src`, and of `make bench-link` in both
+  modes and both builds, on the user's Apple-silicon MacBook Air, in a Linux VM with gcc 11.4 (not a
+  native macOS build, and OpenSSL's headers were absent, so no hardware-AES column):
+  | one era's key exchange | default build | `BACKEND=src` |
+  |---|---|---|
+  | guard, X25519 + ML-KEM-1024 (`bench_guard`) | 1.10 ms (0.22 + 0.50 + 0.38) | 9.41 ms (1.58 + 4.48 + 3.35) |
+  | edge link, X25519 + ML-KEM-768 (`bench_guard`) | 0.69 ms | 8.40 ms |
+  | edge link, quantum-safe (`bench_link`) | about 686 µs | about 8.4 ms |
+  | edge link, classical (`bench_link`, `CLASSICAL=1`) | about 445 µs | about 6.5 ms |
+  PROTOCOL-guard.md 4.3, `guard/README.md` (the note under "What is not covered", the table of
+  2026-11-24 and the Xeon line), `edge/tests/README.md` and a comment in `guard/tests/guard_test.h` now
+  say that the 6.1 to 6.6 ms and the Xeon's 15 to 19 ms are the in-house code's, give the default
+  build's figure with its date and machine, and say that a target core's time has to be measured
+  rather than that it "therefore needs" optimized code.  `bench_guard.c` prints "the in-house code is
+  slow" only when it is built from that code, and for either build prints what a core ten times
+  slower would take against the short era (11.0 ms and 94 ms here, against 15.6).  Both builds of
+  the benchmark run, and `make guard` passes (6 programs).  The slides were not touched.
 
 ### F6. `ref_python/README.md` says a leaked PSK lets an active attacker intercept; it does not (Low/Medium; confirmed against the SPEC, the code and the threat suite)
 
@@ -161,6 +298,12 @@ against the source by reading; nothing here was confirmed by an exploit unless i
   opposite of what the rest of the documentation says.  The row below it ("the era secret's identity
   binding (classical)") is also dated: in the mode in use the binding is `es`/`se` with
   `kem_es`/`kem_se`.
+- **Resolved (2026-12-13, uncommitted; the user chose to rewrite both cells).**  The first now reads
+  "nothing by itself: `K0` also needs an identity key and, in quantum-safe mode, the pair secret in the
+  key files, so an attacker with the whole PSK and no key file can neither read nor forge.  With one
+  end's key file as well, an active attacker can do what that end could (PROTOCOL-edge.md 5.6);
+  replacing the PSK and that end's keys repairs it", and the second "the era secret's identity terms:
+  `es` and `se`, with `kem_es` and `kem_se` in quantum-safe mode".
 
 ### F7. The default backend's SHA-256 keeps a file-scope scratch variable that two threads of `cdslink` use at once (Low; by reading; the binary built here is not affected)
 
@@ -187,6 +330,106 @@ against the source by reading; nothing here was confirmed by an exploit unless i
 - **Fix.**  Make the scratch value a local of the two functions that use the macro (a change to
   vendored code, to be recorded in the third-party README, which says "Nothing is modified"), or have
   the engine derive the trial keys.
+- **Documented, code unchanged (2026-12-13, uncommitted; the user chose documentation only for now).**
+  `edge/README.md` (after "nothing else crosses between them") and a new last section of
+  `core/primitives/third_party/README.md`, "A shared variable in the RFC's SHA code", now state the
+  variable, who shares it, and that its absence from the builds rests on optimization.  Checked that
+  day: the Mac's `sha224-256.o` for `make` and `make asan` have no `addTemp` symbol (read from the
+  Mach-O symbol tables; the `asan` object has the name only as a debug string); gcc 11.4 (Linux,
+  aarch64) leaves none at `-O1`, `-O2`, the exact `make asan` flags, or `-O2` with the address, thread
+  or undefined-behavior sanitizer, and one at `-O0` and `-Og`.  The in-house `sha256.c`,
+  `hmac_sha256.c` and `hkdf_sha256.c` at `-O0` have no writable file-scope data.
+- **Alternatives looked at and not taken.**  The local-variable fix (Qt's copy of this file comments
+  the declaration out, "static variables are not thread-safe"); `_Thread_local`; the in-house SHA-256,
+  HMAC and HKDF in the default build (a Makefile change and the removal of the shim's wrappers; the
+  hash under every key derivation would then be in-house in both builds); another vendored library
+  (BearSSL, MIT; HACL*, generated C under MIT, in CPython's source tree), neither inspected.
+- **A test added (2026-12-13, uncommitted; asked for by the user: "a unit test that fails if the
+  variable is shared").**  `core/primitives/Makefile` has a new target, `check-shared`, a prerequisite
+  of `test` beside `check-generated`.  Under the default backend it runs `nm` on the three RFC SHA
+  objects built for the library (`sha224-256.o` first) and fails if one has a symbol `addTemp`
+  (`_addTemp` on macOS), or if `nm` cannot be run or shows no `SHA...Input` in the object, so that it
+  cannot pass without seeing.  Under `BACKEND=src` there is nothing to check and it prints nothing.
+  Checked in the Linux scratch copy (gcc 11.4): it passes and prints one line in the default build
+  and with `SANITIZE=1`; `make test` then runs its 21 program runs and exits 0; with `VENDOR_CFLAGS`
+  changed to `-O0` or `-Og` it fails, names `sha224-256.o`, and `make test` stops with exit 2 before
+  any program runs; with `NM=false` and `NM=true` it fails.  Not run on the Mac: there the same
+  objects, read from their Mach-O symbol tables, have no such symbol.  The three READMEs say so in a
+  sentence each (`third_party/README.md`, `core/primitives/README.md`, `edge/README.md`).
+- **The wrong digest confirmed by running (2026-12-13, scratch only).**  With `sha224-256.c` built by
+  gcc 11.4 at `-O0`, one thread hashed the same 64 bytes repeatedly while another hashed 4 MiB
+  messages: 5,449, 8,106 and 5,053 digests wrong of about 2 million in three runs of three seconds
+  (4 cores).  At `-O2`: none wrong in three runs of about 5 million each.  A test of this kind was
+  not added: it can pass by chance with the variable present, and the symbol check cannot.
+
+### F8. `test_modes` crashes on Linux (Low; found and confirmed by running, 2026-12-13)
+
+- **What happens.**  In a Linux VM (Ubuntu, gcc 11.4, glibc), `make -C edge/tests unit` stops at
+  `== test_modes` with "Segmentation fault", and `test_modes_on` does the same.  It is so on the
+  commit as it stands (`git archive HEAD`), so it has nothing to do with the changes of that day.
+- **Why.**  `edge/tests/test_modes.c` includes `<stdlib.h>` and `<string.h>` and only then `main.c`,
+  whose `#define _GNU_SOURCE` therefore comes too late: under `-std=c11` glibc does not declare
+  `strdup`, the compiler warns ("implicit declaration of function 'strdup'" and "makes pointer from
+  integer without a cast") and takes it to return `int`, and the 64-bit pointer it returns is cut to
+  32 bits.  macOS declares `strdup` whatever the standard asked for, so the Mac build is not affected.
+  The other tests that need POSIX declarations define `_DEFAULT_SOURCE` or `_GNU_SOURCE` first.
+- **Effect.**  On Linux `make unit` and `make test` report these two programs as failed; the other nine
+  edge unit programs run and pass.  The program under test is not involved: `cdslink` itself
+  builds and its end-to-end threat scenarios pass in the same VM.  PROTOCOL-edge.md section 8 says the
+  link "is to run on Linux hosts as well as on the Mac it was developed on".
+- **Fix.**  `#define _GNU_SOURCE` before the first `#include` of `test_modes.c` (the same definition as
+  `main.c`'s, so nothing is redefined).  Tried in a scratch copy: `test_modes` then passes 5 of 5.
+- **Checked further (2026-12-13).**  With that line in a scratch copy, `test_modes` and `test_modes_on`
+  both pass 5 of 5, the compile of the test gives no warning, and `make -C edge/tests unit` runs all
+  eleven programs and exits 0.  The top-level `make test` and `make unit` do not stop at the crash:
+  they run the other parts and exit 1.  GCC 14 makes an implicit function declaration an error
+  (gcc.gnu.org/gcc-14/porting_to.html), so with gcc 14 or later the test would fail to compile instead
+  of crashing; not tried, the VM has gcc 11.4.
+- **More exactly, and two other fixes tried (2026-12-13, scratch only).**  The test is compiled with
+  `-pthread`, which defines `_REENTRANT`, and glibc takes that as `_POSIX_C_SOURCE=199506L`: the
+  translation unit gets the POSIX of 1995, which has `sigaction` (so `main.c` compiles) and not
+  `strdup` (glibc declares it for XSI or POSIX 2008).  So `main.c` inside the test is compiled under
+  a narrower set of declarations than in the program, where its `_GNU_SOURCE` comes first.  Two
+  other fixes also give 5 of 5 in both programs with no warning: (a) a declaration in the test,
+  `char *strdup(const char *);`, which also compiles with `-Werror=implicit-function-declaration`
+  and beside glibc's own declaration; it repairs this one call and leaves the narrower set; (b)
+  including `main.c` before the test's other headers, so that its own macro comes first and nothing
+  is repeated.  Neither was run on the Mac.
+- **Resolved (2026-12-13, uncommitted; the user chose (b)).**  `edge/tests/test_modes.c` now has the
+  three lines that include `main.c` first, with a comment saying why the order matters, and its own
+  `<stdlib.h>`, `<string.h>` and `test_main.h` after them.  In the Linux scratch copy: no warning;
+  `test_modes`, `test_modes_on` and `test_modes_asan` pass 5 of 5; `make -C edge/tests unit` runs all
+  eleven programs and exits 0; the file also compiles with `-Werror=implicit-function-declaration`
+  and `-Werror=int-conversion` (gcc 14's rule).  Not run on the Mac.
+
+### F9. On Linux the default build calls `syscall` undeclared in the vendored Kyber `randombytes.c`: a warning with gcc 11.4, an error from gcc 14 (Low; found by building, 2026-12-13; not built with gcc 14)
+
+- **What happens.**  `core/primitives/Makefile` compiles the vendored code with `-std=c11`
+  (`VENDOR_CFLAGS`, line 76; line 210 for the ML-KEM-1024 comparison build).
+  `third_party/kyber/randombytes.c` includes `<stddef.h>`, `<stdint.h>` and `<stdlib.h>` and only then
+  defines `_GNU_SOURCE` (line 13), too late for glibc, so `<unistd.h>` does not declare `syscall`, and
+  line 46 calls it undeclared: "implicit declaration of function 'syscall'".  It is F8's mistake, in
+  upstream's file; upstream builds without `-std`, where glibc declares the function anyway.
+- **Effect.**  With gcc 11.4, one warning in every default build of the library.  The function is not
+  reached: `libprims.c` calls only the `_derand` entry points (lines 380 and 386), and `randombytes`
+  is called only from `kem.c` lines 54 and 118, in the entry points that draw their own randomness.
+  GCC 14 makes the implicit declaration an error, so the default build would not compile there: shown
+  with gcc 11.4 and `-Werror=implicit-function-declaration` (the file then fails), not with gcc 14
+  itself.  macOS is not affected (the branch is under `__linux__`).
+- **Fix.**  Add `-D_DEFAULT_SOURCE` to the two compile lines for the vendored code.  Tried on line 76
+  in a scratch copy: the warning goes and the library builds; no vendored file changes.
+  (`-D_GNU_SOURCE` instead draws a "redefined" warning from the file's own line 13; `-std=gnu11` also
+  works.)
+- **Resolved (2026-12-13, uncommitted; the user chose the flag).**  `core/primitives/Makefile` now has
+  `-D_DEFAULT_SOURCE` in `VENDOR_CFLAGS` (with a comment giving the reason) and on the compile line
+  of the ML-KEM-1024 comparison objects; the third-party README's note on `randombytes.c` says so.
+  No vendored file changed.  In the Linux scratch copy (gcc 11.4): `make -B test` in the primitives
+  exits 0 with 224 of 224 tests in 21 program runs and `check-shared` passing; the `syscall` warning
+  is gone (T12's three remain); every vendored `.c` compiles for k = 3 and k = 4 with gcc 14's
+  errors switched on (`-Werror=implicit-function-declaration`, `implicit-int`, `int-conversion`,
+  `incompatible-pointer-types`); `cdslink` builds; the eleven edge unit programs and the six guard
+  programs pass.  Not run on the Mac (where `_DEFAULT_SOURCE` means nothing to the headers, and
+  `persist.c` and `receiver.c` already define it) or with gcc 14 itself.
 
 ## Open questions (not yet settled; do not report as findings without checking)
 
@@ -374,6 +617,16 @@ sealed records).  Nothing is left unrun.
   6.2 and section 10 say restore checks that a record is genuine and not that it is current; neither
   says the target can lie outside the present window.  Fix options: refuse `offset + length >
   sealed_bytes`, or say so in section 10.
+  *Confirmed by running, 2026-12-13 (scratch only).*  A test sealed a 64-byte write at offset 0xC000
+  under the 16-page window of the tests' policy, restarted under the same policy with an 8-page
+  window, and wrote the record back: the guard delivered the write at the restore base + 0xC000,
+  with no failure counted and no alarm.  With one more condition in `restore()` (`offset <=
+  sealed_bytes && length <= sealed_bytes - offset`) the record is refused and counted, the six guard
+  programs pass (17 of 17 in `test_governor` with the new test), the 31 threat scenarios pass, and
+  the recorder reproduces the 12 committed trace files.  Not applied: the choice is the user's, since
+  the bound ties what may be restored to the size of the sealed window, and a policy with an unseal
+  window and no sealed window (which `policy_check` accepts, and softguard's `--unseal-window`
+  without `--sealed-window` gives) would then restore nothing.
 - **G-e.  SEAL_KEY can be written twice in one run** (confirmed by reading).  `csr.c`
   `csr_seal_key_write` always sets `seal_sequence = 0`; nothing refuses a second write in the same run
   (POLICY, by contrast, is refused a second time).  A second write of the same root would restart the
@@ -391,6 +644,32 @@ sealed records).  Nothing is left unrun.
 - **G-f (trivial, softguard only).**  The main loop offers a buffered TLP to `dp_push_tlp` on every pass;
   while the link is down each offer counts in `tlps_refused_in`, so that counter runs up with loop
   passes, not TLPs.
+- **The guard's code fixed (2026-12-13, uncommitted; the user: "Fix all the guard code with your
+  recommended fixes").**
+  - *G-a.*  `governor.c` `restore()` has one more condition, `offset <= sealed_bytes && length <=
+    sealed_bytes - offset`, with a comment; a refused record counts as an unseal failure and raises
+    that alarm.  `policy.h`'s comment on `restore_base`, PROTOCOL-guard.md 6.2 ("Restore"), the
+    Unseal row of section 7 and the tests row of section 9, `guard/README.md` and softguard's usage
+    text say that a record is restored only if it fits in the present sealed window.  Consequence,
+    accepted with the recommendation: a policy with an unseal window and no sealed window restores
+    nothing.
+  - *G-e.*  `csr_seal_key_write` now returns `bool`: false, changing nothing, while `seal.valid`
+    (`gov_restart` clears it).  `csr.h`, `fw.c` (`(void)`, as for `csr_policy_load`), REGISTERS.md,
+    the "sequence number" bullet of PROTOCOL-guard.md 6.2, and the docstring of `SealKey` in
+    `formal/CdsLink/Guard/Nonce.lean` (a comment; `lake build` still completes) say one root a run.
+  - *G-b.*  `gov_tick` adds in 64 bits.  *G-d.*  `dp_pop_tlp` wipes its buffer on the wait path and
+    after the loop.  *G-f.*  softguard's loop keeps `head_refused`: a TLP offered while the link is
+    down is not offered again until the link is up, so the datapath counts it once.  *T13.*  The
+    assertion in `policy.c` casts both sides to `int`.
+  - *Tests.*  Three added to `test_governor.c` (now 19): `test_restore_stays_in_window`,
+    `test_seal_key_once`, `test_refill_does_not_wrap`.  Each fails with its fix taken out (18 of 19)
+    and passes with it.  `guard/README.md` gives the new count and a line for each.
+  - *Checked in the Linux scratch copy (gcc 11.4).*  `make guard`: six programs pass (7, 4, 13, 19, 5,
+    11) with no warning; the same six under ASan and UBSan with no report; `make guard-threats`: 31
+    scenarios, 0 unexpected failures; the recorder reproduces the 12 committed guard trace files byte
+    for byte; softguard builds with no warning and `make -C guard demo` passes its two scenarios
+    (the step that opens records with the Python reference is skipped there: no `cryptography`).
+    Not run on the Mac.  G-d and G-f are by reading only.
 
 ### The primitives (`core/primitives/src/`, `include/bytes.h`, `third_party/libprims.c`, `third_party/shims.c`; read in full)
 
@@ -449,8 +728,9 @@ Trivial:
   do not refresh it".  In the edge C the reassembler's completed slots keep a repeat from reaching
   this branch unless the slot was dropped, evicted or forgotten in between, so what runs is the
   SPEC's rule nearly always; the branch and its two comments are what disagree with it.
-- `core/include/session.h`, header comment: "Keys come from a passphrase, exactly as the Python's
-  --secret mode" (the same file declares `session_load_keys` for key files), and "`K0` ... key rows,
+- `core/include/session.h`, header comment (T5): "Keys come from a passphrase, exactly as the Python's
+  --secret mode" (the same file declares `session_load_keys` for key files; since `8f14141` it reads
+  "Keys can also come from a passphrase", so this half is resolved), and "`K0` ... key rows,
   and data before a peer key" (the data rows it means carry decoys: no application data goes under `K0`).
 - `guard/softguard/keygen.h`, `keygen_create`: the `snprintf` that builds each output path is not
   checked for truncation, so a directory name near the path limit would give a cut-off file name.
@@ -526,8 +806,9 @@ blocks; "about four more ML-KEM operations" (7 against 3).  The statement that t
 Reed-Solomon code with the repairs scaled by one constant holds for the presets (k a power of two, the
 repair points in one coset), which is where it is used.
 - F5 and F6 come from these files.
-- Trivial: `edge/README.md` "syncs the file and its directory and renames it into place" gives the
-  order as sync, sync, rename; the code and the SPEC do file sync, rename, directory sync.  The
+- Trivial (T7; resolved 2026-12-13): `edge/README.md` "syncs the file and its directory and renames it
+  into place" gave the order as sync, sync, rename; the code and the SPEC do file sync, rename,
+  directory sync, and the README now says so.  Trivial (T8): the
   comment `# 17. A stolen identity key (documented gap)` in `link_tests.py` is out of date (the
   scenario passes, as the README says).
 - **D4.**  The top README says `data/` was saved "before classical mode was switched off"; it was also
@@ -546,7 +827,7 @@ repair points in one coset), which is where it is used.
 - `timing_channel/README.md`: options and defaults match `client.py` and `server.py` (ports 9000 and
   9001, `recv_out`, `sent.bin`, length radix 1024, the 65,535-carrier limit); recomputed: the
   symmetric-channel figures 0.71 (M = 1024, p = 7/8) and 1.28 (M = 8, p = 0.3); 1.89 bits for M = 8
-  with a uniform input when 30 % of gaps are read as a neighbour; 2 KB at 12 bits a carrier = 1,365
+  with a uniform input when 30 % of gaps are read as a neighbor; 2 KB at 12 bits a carrier = 1,365
   carriers ("about 1,300"); nine TCP dimensions.  The measured throughputs are past runs.  Its
   self-test passes here.
 
@@ -555,7 +836,7 @@ repair points in one coset), which is where it is used.
 - `demos/README.md`: ten edge and eleven guard scenarios, their ids and verdicts equal
   `demos/*/data/index.js`; 48 blocks = 528 ms; the validator's limits (6,000 rows, 2,000 points, 60 log
   entries, 700 kB, 6 MB, the id pattern and the reserved ids) equal `tools/demo_check.py`.  The
-  committed recordings are labelled `f848618-dirty`, 2026-12-03: made from an uncommitted tree three
+  committed recordings are labeled `f848618-dirty`, 2026-12-03: made from an uncommitted tree three
   commits before HEAD.  Checked since: `make demo-data` at HEAD, given the same label and date,
   writes the same 23 files byte for byte, so the committed recordings are what HEAD produces.
 - Slides, recomputed and right: key material 72 B and 4,520 B (2,304 + 2,216); goodput 10.6, 0.48 and
@@ -572,7 +853,7 @@ repair points in one coset), which is where it is used.
   honestly ("Highest sustained forward rate: 1,000"); the README sentence is ahead of that evidence.
   (The host was a shared cloud container, which may be the cause; nothing in the repository shows it.)
 - F5 also applies to slides 19 and 21 (C Tables 1 and 3: key exchange "about 6.0" and "about 8.2
-  milliseconds", in-house code, not labelled as such).  Slide 26 is labelled "in-house C".
+  milliseconds", in-house code, not labeled as such).  Slide 26 is labeled "in-house C".
 - Trivial: slide 10 names the Python reference's folder `ref/` (it is `ref_python/`); slides 3 and 6
   give the forward floor as "about 1 Mbit/s" where the READMEs say 1.2 Mbit/s of goodput, 1.8 on the wire.
 - The conference talk has its own section, next.
@@ -658,6 +939,10 @@ changed its wording only.  So the review round of 2026-12-03 is missing from it 
   authentication tag".  The screenshots under `img/` were not retaken here (that needs Chrome), so
   they are presumably of the earlier recording too.  Each page's first line says "Do not edit;
   re-run the script".
+  On 2026-12-13 the pages' spelling was brought to American by hand, to what the generator now writes
+  from the traces.  Run on that tree with `--no-shots`, the generator differs from the pages in six
+  label lines, by this count (the date and the source: lines 7 and 558 of the edge page, 7 and 587 of
+  the guard page, 51 and 63 of the README), and in that one sentence.
 - Otherwise the pages agree with the code and the suites.  The verdict counts (8 held, 1 contained,
   1 known gap; 3 held, 8 contained) equal `index.js`.  The edge page states the cap on its 12 %
   loss ("never more than six of any one block"; compare D8).  "Set aside unopened", for a packet of
@@ -722,7 +1007,7 @@ Notes (none is a break; all Low):
   era numbers, or the receiver's run.  The ML-KEM secrets bind their own ciphertexts, the X25519 ones
   do not (a public key with a low-order component added gives the same secret).  The objects travel
   under `K0`, so only a holder of one end's long-term keys can alter them, and I found nothing such a
-  holder gains beyond what 5.6 already grants it (a relabelled `CT` gives a key the sender does not
+  holder gains beyond what 5.6 already grants it (a relabeled `CT` gives a key the sender does not
   use: a denial of service).  Hashing `EK`, `CT` and the era numbers into `era_secret` would cost one
   line each side and remove the question.
 - **P2.  "Recovery after compromise: once the compromise ends, the next era uses fresh key pairs"**
@@ -730,7 +1015,7 @@ Notes (none is a break; all Low):
   holds, and the intruder has copied, the `EK` secret the sender is about to answer; the next era's
   data key descends from it, and with the copied identity key and `K0` the intruder computes it
   passively.  The first era out of reach is the one after.  ("About four seconds of the traffic it
-  received" is right for what is exposed backwards.)
+  received" is right for what is exposed backward.)
   The conference talk's slide 10 has the careful figure: "within three eras" (`KEEP_DK`).
   The threat suites measure exactly this.  `s_break_in` in `edge/tests/test_threats.c` copies the
   receiver's state and then waits (`healed`) for the first era whose `CT` answers an `EK` newer than
@@ -782,6 +1067,25 @@ Notes (none is a break; all Low):
   mark; and the era key comes back from the carousel's `CT`, because adoption keeps this end's `EK`
   secrets (5.3 step 3) and clears the reassembler.  Replaying those blocks' packets then delivers
   their data again.  `Replay.data_nodup` does not exclude it: its attacker holds no key.
+  *Confirmed end to end by a scratch test (2026-12-13, not applied).*  A reorder-window unit test
+  on `src/block.c` alone first shows the mechanism: after `rx_window_reset` to an earlier block, a
+  complete block behind the new first_block is delivered (`RX_DELIVERED`), not skipped as prejoin
+  (`test_reset_redelivers_complete_block`, added to the scratch `test_block.c`).  Then a full
+  scenario in the scratch `test_threats.c` reproduces the whole path: the link runs and its
+  forward packets are recorded; a second run sealed under its K0 is adopted just above the mark;
+  the live run's next packet, differing from the adopted run id, is adopted in turn, which resets
+  the window REORDER_WINDOW blocks back while `adopt_run` sets the mark to that packet's counter.
+  The recorded packets of the reset-back blocks are same-run, so receiver.c's line-477 branch
+  checks them against the window, not the mark; replaying the region's key rows rebuilds the era
+  key (the engine keeps this end's decapsulation secret across adoption), and replaying the data
+  rows block by block then delivers them again.  Measured (PQ mode): the engine rebuilt the tail
+  era key, 129 data rows opened, and 8 blocks -- 116,760 application bytes -- were delivered a
+  second time, a chunk that also appears in the live output.  So P6 is real, not only by reading.
+  The feed had to be large enough that the reset-back blocks carried data and not decoys; with a
+  small feed the tail blocks are decoys and the re-delivery is 8 empty blocks (0 app bytes).
+  Not run against the Mac build.  The two tests (`test_reset_redelivers_complete_block` and the
+  scenario) can be added under option 2.
+- **Applied (2026-12-13, uncommitted; the user chose option 2).**  A bullet in PROTOCOL-edge.md 5.6 lists the capability; `edge/tests/test_block.c` gains `test_reset_redelivers_complete_block` (18 tests now) and `edge/tests/test_threats.c` gains the scenario `s_window_reset_replay` ("Replaying the window-reset blocks"), the suite's first documented GAP.  Counts updated to 29 scenarios / 27 offline in the test header, `edge/tests/README.md`, `SPEC/PROTOCOL-edge.md` 9 and `docs/BUILDING.md`.  Linux scratch: `test_block` 18/18, the threat suite reports 27 offline scenarios, 0 unexpected failures, 1 documented gap, and the eleven edge unit programs pass.  Not run on the Mac.
 - **P7.  Which end a key thief can fool** (wording, in three documents).  What is true, proved and
   tested: a thief of end A's long-term keys cannot pose as B *to A*: it cannot read what A sends, nor
   key an era A accepts.  Toward B it can do all that A can.  On the path it replaces A's `EK` with its
@@ -863,7 +1167,7 @@ Notes:
 - **G-i (wording, 5.5 rule 4).**  "The key limit and the rule against data under `K0` are the
   datapath's own: they hold when firmware hangs or errs."  The datapath knows a key is `K0` only
   because firmware says so when it writes the slot (2.4; `csr_slot_write`'s `era_key`), so a firmware
-  that errs by labelling `K0` as an era key gets data sealed under it.  Section 8 words it rightly:
+  that errs by labeling `K0` as an era key gets data sealed under it.  Section 8 words it rightly:
   "with the control plane hung".
 - Like P1, the era secret binds no transcript and no key number.  After bring-up the control
   messages travel under era keys, so here only a `K0` holder during bring-up could alter them, and
@@ -892,7 +1196,8 @@ Read in part: `data/` (the four saved outputs, where a document cites them); `ed
 Not read: the vendored libraries themselves (`third_party/{monocypher,rfc6234,kyber,xkcp}`, apart from
 the lines F7 cites); the other test sources; the Python (`ref_python/`, `tools/`, `timing_channel/`)
 apart from the lines cited; the demo pages' JavaScript, its reference `demos/shared/KIT.md`, and the
-recordings themselves (validated and re-made, not read).
+recordings themselves (validated and re-made, not read).  (`KIT.md` was read in full for its wording on
+2026-12-13; it was not checked against `demo.js`.)
 
 ## Checklist: models against the C
 
@@ -964,7 +1269,7 @@ Protocol design (asked for by the user at 23:02: "Please make sure to review the
   three trivial notes); the conference talk checked figure by figure against the repository
   (D7 to D11).  Next: the demo gallery, report 6, then the final summary.
 - 06:07 the demo gallery read and regenerated (D12); both demos re-recorded at HEAD in the scratch
-  copy: identical to the committed traces.  Every item of the checklist is now ticked.  Report 6
+  copy: identical to the committed traces.  Every item of the checklist is now checked off.  Report 6
   sent.  Next: the final summary; optional extras if usage allows (a test for P4 or P6,
   `make guard-demo`, `make longtest`, the Python sources).
 - 06:16 `make longtest` passed (14 of 14).  P4 shown by a run in the scratch copy (`p4_test.c`,
@@ -980,3 +1285,45 @@ Protocol design (asked for by the user at 23:02: "Please make sure to review the
   artifacts cleaned; tree back to only this file untracked.  Then **`make guard-demo`** run too: both
   profiles pass (300 TLPs byte for byte; 40 sealed records the host cannot read, all re-opened by the
   Python reference); artifacts cleaned again.  Nothing is left unrun; the review is complete.
+- (2026-12-13) Every item checked again against `8f14141` plus that day's uncommitted language edits:
+  no functional change to the C, the Lean or the Python since `9900983`, every cited line number still
+  right.  Added "Status on 2026-12-13" with a suggested correction for each open item; numbered the
+  trivial notes T1 to T11; marked T7 resolved and T5 half resolved; noted the hand-spelled gallery under
+  D12 (six label lines behind, not five).  The proofs were built and audited again, in the VM: clean.  The corrections themselves are for the user to choose.
+- (2026-12-13, later) F2 fixed: `#audit` in `scripts/axioms.lean` makes `make proofs` fail on a bad
+  axiom.  F1 fixed in the model, at the user's choice: `Replay.lean` keeps `fresh_seen`, proves
+  `2 (T + 1)` and shows that `T + 1` fails; 153 main theorems now.  Both built and audited in the VM.
+- (2026-12-13, later still) F4 fixed in the C at the user's choice (and P3 with it); unit test added;
+  28 threat scenarios pass and the edge traces are unchanged.  Running the unit tests on Linux for it
+  turned up F8: `test_modes` crashes there for want of a declaration of `strdup`.
+- (2026-12-13) F5 fixed at the user's choice: both builds benchmarked in the VM, figures labeled by
+  build in the specification, two READMEs and one comment, the benchmark's remark made to follow
+  the build.
+- (2026-12-13) F6 fixed at the user's choice: both cells of the Python README's threat table rewritten.
+- (2026-12-13) F7 documented at the user's choice, code unchanged: a sentence in `edge/README.md` and a new section in the third-party README.
+- (2026-12-13) While checking F8: F9 added (implicit `syscall` in the vendored Kyber `randombytes.c` on Linux; an error from gcc 14) and T12 (three gcc warnings at `hmacResult` in `libprims.c`, no overflow).  F8's entry corrected: `make test` and `make unit` run on and exit 1; they do not stop.
+- (2026-12-13) F7: `check-shared` added to `core/primitives/Makefile` at the user's request, tested both ways in the scratch copy; the race shown to give wrong digests at `-O0`.
+- (2026-12-13) F8: the cause stated more exactly (`-pthread` gives POSIX 1995, which lacks `strdup`); a declaration of `strdup` in the test and including `main.c` first both tried in scratch, both pass.
+- (2026-12-13) F8 fixed at the user's choice: `test_modes.c` includes `main.c` first; the eleven edge unit programs pass on Linux.
+- (2026-12-13) F9 fixed at the user's choice: `-D_DEFAULT_SOURCE` for the vendored code; primitives, edge unit and guard suites pass on Linux.
+- (2026-12-13) T13 added while checking F9: an `-Wenum-compare` warning from gcc at `guard/model/policy.c` line 30.
+- (2026-12-13) T12 fixed at the user's choice (a cast was tried first, in five forms on the argument and two on the function: gcc still warns; only a call through a `volatile` function pointer silences it).  `libprims.c` has `hmac_finish`; the third-party README's adapter note says why.  In the Linux scratch copy: the primitives' `make -B test` exits 0 with no warning and 224 of 224 tests; `sha256`, `hkdf`, `kdf` and `crosscheck` pass under ASan and UBSan; `cdslink` builds with no warning; the eleven edge unit programs and the six guard programs pass; both demo recorders reproduce every committed trace file byte for byte (11 edge, 12 guard), so the keys derived are unchanged.  Not run on the Mac.
+- (2026-12-13) G-a confirmed by running in a scratch copy, and the one-condition bound tried there with a new test; not applied, awaiting the user's choice.
+- (2026-12-13) The guard's code items fixed at the user's instruction: G-a, G-e, G-b, G-d, G-f and T13, with three new tests in `test_governor.c` (19) and the sentences in the SPEC, REGISTERS.md and the guard's README that go with them.
+- (2026-12-13) G-g documented at the user's choice (option 1): PROTOCOL-guard.md 8 and 10 now say the policy report is vouched for by `K0` alone, and what would close it.
+- (2026-12-13) G-h: the requirement stated at the user's choice (option 1) in PROTOCOL-guard.md 4.5, 8 and 10.  The guard demo's sentence "the host sees a link that went down and came back" (recorder, trace and gallery) now describes a guard built to that requirement; it was left as it is.
+- (2026-12-13) G-i: rule 4 of PROTOCOL-guard.md 5.5 corrected at the user's choice (option 1).  Checked first that the key limit too relies on firmware: `lane->counter` counts cells under the current key and `csr_slot_write` does not compare a key with the one in use.
+- (2026-12-13) D1 fixed at the user's choice (option 2): section 8 of PROTOCOL-guard.md now says "most of a secret's bits" and refers to the counts in 5.3.
+- (2026-12-13) D2 fixed at the user's choice (option 1): the last sentence of the Counters section of REGISTERS.md rewritten.  The guard's specification items (G-g, G-h, G-i, D1, D2) are done.
+- (2026-12-13) P2 fixed at the user's choice: both sentences reworded to "within three eras".
+- (2026-12-13) P4 fixed at the user's choice (option 1).  Checked first: both files are one 8-byte big-endian value in the C (`persist.c`) and the Python (`write_u64_file`), and the C starts at the first era boundary at or above the counter file's value (`peer.c` line 294).  The simulator run of the original review was not repeated.
+- (2026-12-13) P6: confirmed end to end in a scratch test -- 8 blocks (116,760 app bytes) of a recorded run delivered a second time after a forced re-adoption resets the window; a unit test on block.c shows the window mechanism alone.  Both tests kept in the scratch tree, not applied; the finding stays Open pending the choice of how to record it.  Also noticed: 6 pre-existing -Wsign-compare warnings in edge/tests/test_block.c under the project's own -Wall -Wextra.
+- (2026-12-13) P6 applied at the user's choice (option 2): added to PROTOCOL-edge.md 5.6, with a unit test in test_block.c and the "Replaying the window-reset blocks" scenario in test_threats.c (the suite's first GAP); scenario counts 28 -> 29.
+- (2026-12-13) P7 fixed at the user's choice (option 1): the asymmetry stated in PROTOCOL-edge.md 5.6 (two bullets replacing "reads nothing") and 7, and the `ref_python/README.md` threat-table row.  Verified against 2.3: `es` binds the receiver's identity, `se` the sender's.  Overview slide 20 left for the slides group.
+- (2026-12-13) D6 fixed at the user's choice (option 2): the overclaim in edge/README.md softened to "can be set higher" with a pointer to PROTOCOL-edge.md 3.1.
+- (2026-12-13) T4 fixed at the user's choice (option 1): PROTOCOL-edge.md 4.2 step 3 reworded to match the C and the Python (a repeat of the held EK refreshes its heard-era); no code change.
+- (2026-12-13) P1 and P5 listed under "Open" in PROTOCOL-edge.md 8 at the user's choice (option 1): bind the transcript into era_secret; wipe an era key once the window leaves its era.  No code change.  This clears the edge specification wording group (P2, P4, P6, P7, D6, T4, P1, P5).
+- (2026-12-14) Overview deck (the talk left untouched, per the user): T9 fixed (`ref/`->`ref_python/`; forward floor 1.2/1.8 Mbit/s on slides 3, 6, 10), F5's slide figures labelled -- slides 19 and 21 (C processing cost) now say "in-house build" with a note that the default build's key exchange is faster -- and D5 handled as a snapshot note in ref_python/README.md.  Overview.pptx re-opens with 28 slides (backup kept outside the folder).  The SL5 conference talk deck is unchanged.
+- (2026-12-14) T4 corrected.  The 2026-12-13 fix was wrong: it changed 4.1 to say a carousel repeat refreshes the held `EK`, but in both implementations the reassembler ignores repeats of a completed object (`keyframe.c` line 124, `secure_link.py` `if entry["done"]`), so the refresh branch runs only when the object was dropped and completes again, and 4.2 step 5 already said so.  4.1 restored, with that case added; comments in `core/include/schedule.h` and `edge/include/era.h` clarified.  Comments and spec only.
+- (2026-12-14) Group 6 applied at the user's choice (all as recommended): T1, T2, T5, T8, T11 (comments), D4 (README), T3 (`pack()` wipes `t` and `m`; README narrowed to buffers), T6 (`keygen_create` refuses a truncated path), T10 (recorder sentence; `inject.js` regenerated, the only trace that changed), D12 (gallery text regenerated with `--no-shots`; screenshots unchanged), D3 (covered by F5).  The repository was moved by the user to `~/Documents/githubs/cds_link` before this step.  Checked in the Linux scratch copy: primitives 224/224 (default) and 152/152 (`BACKEND=src`), no warnings; the six guard programs pass; softguard and `guard_keygen` build with no warning, and `guard_keygen` refuses a 1,032-character directory with "path too long" and writes nothing while a normal one gets all three files; the eleven edge unit programs pass; `demo_check`: all traces valid; `lake build` completes; `link_tests.py` parses.  Not run on the Mac.
+- (2026-12-14) D7 to D11 (the SL5 conference talk) left as is: the user asked that the talk remain unchanged as the record.  No item in the status table is now Open.

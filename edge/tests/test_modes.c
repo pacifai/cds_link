@@ -15,14 +15,17 @@
  * The refusals print their messages on standard error; those are expected.
  */
 
+/* main.c comes before every other header, as it does when the program is built: its feature-test
+ * macro (_GNU_SOURCE on Linux) counts only if it precedes the first system header, and without it
+ * the Linux headers under -std=c11 leave out strdup(), which parse() below calls. */
+#define main cdslink_main /* main.c's own; this file's is TEST_MAIN's */
+#include "../main.c"
+#undef main
+
 #include <stdlib.h>
 #include <string.h>
 
 #include "test_main.h"
-
-#define main cdslink_main /* main.c's own; this file's is TEST_MAIN's */
-#include "../main.c"
-#undef main
 
 /* What the Makefile says this build is: 0 as shipped, 1 with the switch on. */
 #ifndef EXPECT_CLASSICAL_MODE

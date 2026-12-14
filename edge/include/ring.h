@@ -168,7 +168,7 @@ static inline void snapshot_zero_words_(_Atomic uint64_t *dst, size_t count)
  * Reader: copies the published buffer into *out; sets `ok` false if nothing
  * is published yet or no clean copy was had in four tries.  A copy counts
  * only if its buffer's sequence was even and unchanged across it and the
- * buffer was still the published one afterwards (else it may have been wiped).
+ * buffer was still the published one afterward (else it may have been wiped).
  */
 #define snapshot_box_read(box, out, ok)                                                 \
     do {                                                                                \

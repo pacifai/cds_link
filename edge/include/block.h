@@ -101,7 +101,7 @@ typedef struct {
     uint64_t  first_block;                        /* where this run was joined                */
     uint64_t  next_block;                         /* the block to deliver next                */
     uint64_t  high_block;                         /* the highest block seen                   */
-    uint32_t  later_packets;                      /* packets of later blocks since next_block last advanced */
+    uint32_t  later_packets;                      /* new packets of later blocks since next_block last advanced */
 } rx_window_t;
 
 typedef enum { RX_INSERTED, RX_LATE, RX_REPEATED, RX_DRAIN_FIRST } rx_insert_t;
@@ -114,6 +114,18 @@ typedef enum { RX_NOTHING, RX_DELIVERED, RX_RECOVERED, RX_LOST, RX_PREJOIN } rx_
  * @param first_block  that block
  */
 void rx_window_reset(rx_window_t *window, uint64_t first_block);
+
+/**
+ * Closes a window before it is restarted (a rejoin, or a new run adopted):
+ * the drain that follows, rx_window_next() until RX_NOTHING, delivers every
+ * block held that has k symbols, in order, and gives up the rest as
+ * RX_PREJOIN.  A complete block is never thrown away (PROTOCOL-edge.md 4.2
+ * step 5); an incomplete one is not counted lost, since the restart is
+ * counted instead.  Only rx_window_reset() may follow the drain.
+ *
+ * @param window  the window
+ */
+void rx_window_close(rx_window_t *window);
 
 /**
  * Places one opened symbol.  A symbol of a block further ahead than the

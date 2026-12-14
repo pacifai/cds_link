@@ -15,7 +15,7 @@ with --demo, only the ones named) it writes
 and copies the landing page demos/index.html to OUT/index.html with its stylesheet and scripts inline.
 
 In every output shared/site.js is rewritten from the options: --brand (default cds_link) and the three
-links.  Without options OUT is one site: the folder pages point at their neighbours (../index.html and
+links.  Without options OUT is one site: the folder pages point at their neighbors (../index.html and
 ../<name>/index.html) and each single-file page points at the other single file.  A URL given on the
 command line replaces that link in every page, for demos hosted at separate addresses; the word none
 removes it.  A link with no target is null and shows as plain text.
@@ -26,11 +26,10 @@ demos/pacifai-tabs.json) to every site.js: the header lists them first, and the 
 The page may reference files in its own directory and in demos/shared only; anything else is an error.
 The single file is refused (not written) if inlined text contains "</script", "<!--" or "</style".
 
-A run replaces what it wrote in OUT before, and nothing else.  OUT must be a new or empty folder, or one
-this tool wrote: it keeps a list of what it wrote there in OUT/.demo_bundle, written before each entry,
-and refuses to replace an entry it did not write.  The home directory, the repository and any folder
-above either are refused outright.  (A folder written before the list existed is recognised by the
-site.js header below, which every page and folder it writes carries.)
+A run replaces only what it wrote in OUT before.  OUT must be new, empty, or written by this tool, which
+lists its entries in OUT/.demo_bundle (each listed before it is written) and refuses to replace anything
+unlisted.  The home directory, the repository and any folder above either are refused.  (Output from
+before the list existed is recognized by the SIGNATURE header in its site.js.)
 Standard library only.  Exit status 1 if anything was refused or missing, 2 for a command line or an
 OUT it will not use.
 """
@@ -49,6 +48,7 @@ ATTR = re.compile(r'''(\b(?:src|href)\s*=\s*)(["'])([^"']*)\2''', re.I)
 SCRIPT_TAG = re.compile(r'''<script\b[^>]*\bsrc\s*=\s*(["'])([^"']*)\1[^>]*>\s*</script\s*>''', re.I)
 LINK_TAG = re.compile(r'''<link\b[^>]*>''', re.I)
 WRAPPER = re.compile(r"^\s*CDSDemo\.addIndex\(\s*(.*)\)\s*;\s*$", re.S)
+DEMO_LINK = re.compile(r'<a class="cds-demo-link" data-demo="([a-z0-9-]+)" href="[^"]*">.*?</a>', re.S)   # landing page
 
 
 class Refused(Exception):
@@ -118,8 +118,8 @@ def write(path, text):
         handle.write(text)
 
 
-# What this tool may replace.  It deletes folders and overwrites files in OUT, so it does that only to
-# what it wrote there; tools/demo_publish.py uses refuse_folder too.
+# What this tool may replace: it deletes and overwrites only what it wrote in OUT.  tools/demo_publish.py
+# uses refuse_folder too.
 MARKER = ".demo_bundle"
 MARKER_HEADER = "# written by tools/demo_bundle.py: the entries of this folder it wrote, which its next run replaces\n"
 
@@ -158,9 +158,9 @@ def legacy_entries(folder):
 
 
 class Output:
-    """OUT, and the entries of it this tool wrote, listed in OUT/.demo_bundle.  An entry is listed, and
-    the list read back, before the entry is removed or written: a run cut short leaves nothing it wrote
-    unlisted, and only a listed entry is ever replaced."""
+    """OUT, and the entries this tool wrote there, listed in OUT/.demo_bundle.  Each entry is listed
+    (and the list read back) before it is removed or written, so an interrupted run leaves nothing
+    unlisted, and only listed entries are ever replaced."""
 
     def __init__(self, path):
         self.path, self.marker, self.mine = path, os.path.join(path, MARKER), set()
@@ -185,8 +185,8 @@ class Output:
         return None
 
     def claim(self, name):
-        """Make way for the entry `name` and return its path: refused if something this tool did not
-        write is in the way; otherwise listed, and then the old entry, its own, removed."""
+        """List the entry `name`, remove its old version, and return its path.  Refused if something
+        this tool did not write is in the way."""
         path = os.path.join(self.path, name)
         if os.path.lexists(path) and name not in self.mine:
             raise Refused("%s is in the way, and this tool did not write it" % shown(path))
@@ -331,7 +331,7 @@ def bundle_landing(output, brand, built):
             return match.group(0)
         return '<span class="cds-demo-link" data-demo="%s">Not in this build</span>' % demo
 
-    html = re.sub(r'<a class="cds-demo-link" data-demo="([a-z0-9-]+)" href="[^"]*">.*?</a>', unbuilt, html, flags=re.S)
+    html = DEMO_LINK.sub(unbuilt, html)
     # The links to built demos point at folders written beside this page: keep them out of the local-file check.
     kept = []
 
@@ -339,7 +339,7 @@ def bundle_landing(output, brand, built):
         kept.append(match.group(0))
         return "\x00DEMOLINK%d\x00" % (len(kept) - 1)
 
-    html = re.sub(r'<a class="cds-demo-link" data-demo="[a-z0-9-]+" href="[^"]*">.*?</a>', hide, html, flags=re.S)
+    html = DEMO_LINK.sub(hide, html)
     html = inline_page(html, DEMOS, site_js(brand, {}))
     html = re.sub("\x00DEMOLINK([0-9]+)\x00", lambda m: kept[int(m.group(1))], html)
     write(path, html)
@@ -404,7 +404,7 @@ def main(argv):
         return os.path.isfile(os.path.join(page_dir, "index.html")) and os.path.isfile(os.path.join(page_dir, "data", "index.js"))
 
     # Links between the pages.  A URL given on the command line wins.  Otherwise the folder pages point at their
-    # neighbours in OUT (../index.html, ../<demo>/index.html) and each single-file page at the other single file.
+    # neighbors in OUT (../index.html, ../<demo>/index.html) and each single-file page at the other single file.
     present = [name for name, page_dir in demos if ready(page_dir)]
     has_landing = os.path.isfile(os.path.join(DEMOS, "index.html"))
     folder_links = dict(links)

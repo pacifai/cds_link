@@ -39,8 +39,8 @@ theorem cell_layout :
     bodyBytes = 4076 ∧ bodyBytes % 4 = 0 ∧ bodyBytes / 4 = 1019 ∧ bodyBytes / 4 < 1023 ∧ 1023 < 1024 ∧
     wireBytes = 4108 := by decide
 
-/-- The sizes of the EK and the CT for X25519 combined with ML-KEM-1024 (`exchange.h`
-`EK_PQ1024_BYTES`, `CT_PQ1024_BYTES`).  They are 32 + `MLKEM1024_EK_BYTES` +
+/-- The sizes of the encapsulation key (EK) and ciphertext (CT) for X25519 combined with
+ML-KEM-1024 (`exchange.h` `EK_PQ1024_BYTES`, `CT_PQ1024_BYTES`): 32 + `MLKEM1024_EK_BYTES` +
 `MLKEM1024_CT_BYTES` and 32 + 2 · `MLKEM1024_CT_BYTES` bytes, where both ML-KEM-1024 sizes are
 1,568 bytes. -/
 def ekBytes : Nat := 32 + 1568 + 1568
@@ -144,10 +144,10 @@ record's 4,096 bytes less the 40 clear bytes and the tag), rounded up to whole b
 the tag. -/
 def blocksPerRecord : Nat := (sealedBytes - 40 - tagBytes + 15) / 16 + 1
 
-/-- **One seal sub-key stays within the usage limit.**  Since the review of 2026-12-03 a run's
-records are sealed under a new sub-key every 2^24 records, and 2^24 records of 254 blocks are
-under 2^32 blocks, about a sixth of the figure.  Before, one key sealed every record of a run,
-and a run never has to end. -/
+/-- **One seal sub-key stays within the usage limit.**  A run's records are sealed under a new
+sub-key every 2^24 records, and 2^24 records of 254 blocks are under 2^32 blocks, about a sixth
+of the figure.  (Before the review of 2026-12-03 one key sealed a whole run, which need never
+end.) -/
 theorem seal_epoch_within_limit :
     blocksPerRecord = 254 ∧ blocksPerRecord ≤ blocksPerCell ∧ 2 ^ 24 * blocksPerRecord < 2 ^ 32 ∧
     withinLimit (2 ^ 24 * blocksPerRecord) := by decide
@@ -201,9 +201,8 @@ def intervalCells (eraCells n : Nat) : Nat := (eraCells + n - 1) / n
 rounded up, `n` intervals span at least an era, so any `era_cells` consecutive cell times hold
 at most `n` interval boundaries, and the bucket gains at most `n` refills: at most the cap.  At
 the defaults (64 intervals, `ERA_CELLS_GEN5_X16` = 15,310,000 cells) the interval is 239,219
-cells.  Rounded down, as it was before, it is 239,218 cells, and 64 of those fall 48 cells short
-of an era, so an era could hold 65 releases; with few cells per interval, up to about twice the
-declared number. -/
+cells.  Rounded down, as it once was, 64 intervals fall 48 cells short of an era, so an era
+could hold 65 releases (and, with few cells per interval, up to about twice `n`). -/
 theorem intervals_per_era_le :
     (∀ eraCells n, 0 < n → eraCells ≤ n * intervalCells eraCells n) ∧
     intervalCells 15310000 64 = 239219 ∧ 64 * (15310000 / 64) + 48 = 15310000 := by

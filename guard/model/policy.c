@@ -27,7 +27,7 @@ void policy_guarded_default(policy_t *p)
 
 /* The boundary no TLP may cross; a sealed record is one page. */
 enum { PAGE_BYTES = 4096 };
-_Static_assert(SEAL_RECORD_BYTES == PAGE_BYTES, "a sealed record fills one page");
+_Static_assert((int)SEAL_RECORD_BYTES == (int)PAGE_BYTES, "a sealed record fills one page");
 
 /* Whether [base, base + bytes) is a range of whole pages that does not wrap. */
 static bool pages_ok(uint64_t base, uint64_t bytes)
@@ -42,6 +42,14 @@ const char *policy_check(const policy_t *p, uint32_t era_cells)
     }
     if (p->profile != POLICY_GUARDED) {
         return "unknown profile";
+    }
+    /*
+     * The cap is bytes per era and the release clock divides the era, so the era is part of what the
+     * host's --expect-policy fixes: a policy loaded where eras are shorter would release its cap more
+     * often under the same hash.
+     */
+    if (p->era_cells != era_cells) {
+        return "the policy's era length is not this guard's";
     }
     if (p->release_intervals_per_era == 0 || p->release_intervals_per_era > era_cells) {
         return "the release clock needs 1 to era-length intervals per era";
@@ -62,13 +70,14 @@ const char *policy_check(const policy_t *p, uint32_t era_cells)
      * only on page boundaries, so that window must be whole pages too.  A restored write goes to
      * restore_base plus the offset in the sealed window at which the accelerator wrote it, so it
      * crosses no boundary that the accelerator's own write did not if restore_base is aligned as the
-     * sealed window is: on a page.
+     * sealed window is: on a page.  Restored writes land in [restore_base, restore_base + sealed_bytes),
+     * which must not wrap either.
      */
     if (!pages_ok(p->sealed_base, p->sealed_bytes)) {
         return "the sealed window must be whole 4 KiB pages: its records are 4 KiB writes";
     }
-    if (!pages_ok(p->unseal_base, p->unseal_bytes) || p->restore_base % PAGE_BYTES != 0) {
-        return "the unseal window must be whole 4 KiB pages and the restore base 4 KiB aligned";
+    if (!pages_ok(p->unseal_base, p->unseal_bytes) || !pages_ok(p->restore_base, p->sealed_bytes)) {
+        return "the unseal window must be whole 4 KiB pages, the restore base 4 KiB aligned and its range not wrap";
     }
     if (p->allow_count > POLICY_ALLOW_ENTRIES) {
         return "too many allow-list rows";
@@ -94,6 +103,7 @@ void policy_encode(const policy_t *p, uint8_t out[POLICY_ENCODED_BYTES])
     store_u32_be(w, p->readable_bytes_per_era);        w += 4;
     store_u32_be(w, p->burst_bytes);                   w += 4;
     store_u32_be(w, p->release_intervals_per_era);     w += 4;
+    store_u32_be(w, p->era_cells);                     w += 4;
     w[0] = p->profile;
     store_u16_be(w + 1, p->sealed_requester);
     w[3] = (uint8_t)p->allow_count;                    w += 4;

@@ -4,7 +4,7 @@ CDSDemo.addTrace({
 "blurb": "The attacker flips one bit of one cell.",
 "explain": {
   "attacker": "The attacker sits on the PCIe link between the two guards and flips one bit of one sealed cell on its way to the accelerator guard.",
-  "defence": "The accelerator guard opens every cell with AES-256-GCM before it releases anything from it. The altered cell fails its tag, so the guard raises the tag alarm and ends the run, the session those keys belong to. The pair then keys a new run.",
+  "defense": "The accelerator guard opens every cell with AES-256-GCM before it releases anything from it. The altered cell fails its tag, so the guard raises the tag alarm and ends the run, the session those keys belong to. The pair then keys a new run.",
   "why": "No altered byte reaches the accelerator. The cost is a restart: writes in flight are lost, and the host sees a link that went down and came back. That is a denial of service, and cutting the link would do the same.",
   "spec": "SPEC/PROTOCOL-guard.md, sections 1, 4.5 and 5.4"},
 "recorded": {"seed": 13, "mode": "X25519 + ML-KEM-1024, AES-256-GCM", "params": [

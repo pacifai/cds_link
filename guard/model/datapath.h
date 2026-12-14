@@ -10,25 +10,22 @@
  *
  *   dp_pop_tlp <-- [unseal] <-- from_tunnel <-- [filter] <-- unpack <-- open <-- dp_rx_cell
  *
- * At an accelerator guard under a guarded policy the allow-list judges each
- * inbound TLP as it arrives, and the credit for inbound bytes goes back as
- * they arrive, not when the accelerator takes them: so nothing the host sees
- * depends on when the accelerator takes its TLPs (SPEC/PROTOCOL-guard.md 5.3,
- * 6.4).  The price: what the accelerator does not take in time is lost.
- * Elsewhere the filter, if any, judges a TLP when the local side takes it,
- * and credit goes back then, so no TLP is ever lost.
+ * At an accelerator guard under a guarded policy, inbound TLPs are judged by
+ * the allow-list, and their credit returned, as they arrive rather than when
+ * the accelerator takes them, so nothing the host sees depends on the
+ * accelerator's timing (SPEC/PROTOCOL-guard.md 5.3, 6.4).  The price: what
+ * the accelerator does not take in time is lost.  Elsewhere both happen when
+ * the local side takes a TLP, and no TLP is ever lost.
  *
- * Four calls are the datapath's whole outside: a cell out and a cell in on
- * the tunnel hop, a TLP in and a TLP out on the local side.  Everything
- * firmware may do goes through fw/csr.h, implemented for this model in
- * csr.c.
+ * The datapath's whole outside is four calls (a cell out and in on the
+ * tunnel hop, a TLP in and out on the local side) plus the firmware's
+ * register interface, fw/csr.h, implemented for this model in csr.c.
  *
- * One cell goes out per cell time whatever the load: DATA when TLPs wait and
- * the far guard has room, a control message when firmware queued one, FILL
- * otherwise, and before a run has keys the HELLO.  The cell counter of each
- * direction is never sent: the PCIe link layer under the cells delivers in
- * order, exactly once, so a cell that is dropped, repeated, reordered or
- * altered fails its tag, and that ends the run.
+ * One cell goes out per cell time whatever the load: before a run has keys
+ * the HELLO; then a control message if firmware queued one, else DATA if
+ * TLPs wait and the far guard has room, else FILL.  The cell counter is never
+ * sent: the PCIe link layer delivers in order, exactly once, so a cell that
+ * is dropped, repeated, reordered or altered fails its tag and ends the run.
  *
  * No allocation, no system calls, single-threaded.  A datapath_t is about
  * 3 MiB (three TLP queues): give it static storage.  See datapath.c,

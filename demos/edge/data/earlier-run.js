@@ -4,7 +4,7 @@ CDSDemo.addTrace({
   "blurb":"The attacker plays back a recording of an earlier session. All of it is refused.",
   "explain":{
     "attacker":"The attacker records one run (one session) of the sender. After the sender restarts, it plays 300 of the recorded packets into the new run, shuffled.",
-    "defence":"A packet with an unknown run id and a counter at or below the highest the receiver has seen is refused on that comparison alone, before any decryption.",
+    "defense":"A packet with an unknown run id and a counter at or below the highest the receiver has seen is refused on that comparison alone, before any decryption.",
     "why":"Counters only grow, across restarts too, so every packet of an earlier run is at or below what the receiver has already seen. The replay costs it no cryptography.",
     "spec":"SPEC/PROTOCOL-edge.md, section 5.3"},
   "recorded":{"seed":22,"mode":"quantum-safe","params":[

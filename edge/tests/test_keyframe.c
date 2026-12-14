@@ -190,6 +190,18 @@ static void test_duplicate_overwrites(void)
     CHECK_EQ(num, 9);
 }
 
+/** Feeds `r` a backward-channel fragment (fps 194) with this header and one zero byte of body. */
+static kf_feed_t feed_tiny(kf_reasm_t *r, uint8_t kind, uint64_t num, uint8_t idx, uint8_t total)
+{
+    static uint8_t object[REASM_BYTES];
+    uint8_t        body[KF_HEADER_BYTES + 1] = {0};
+    uint8_t        got_kind;
+    uint64_t       got_num;
+    size_t         olen;
+    kf_pack_header(body, kind, num, idx, total);
+    return kf_reasm_feed(r, body, sizeof body, 194, &got_kind, &got_num, object, &olen);
+}
+
 /** The first fragment fixes total; idx >= total, total 0 or beyond the table, and an unknown kind are ignored. */
 static void test_rejections(void)
 {
@@ -200,20 +212,15 @@ static void test_rejections(void)
     uint8_t body[KF_HEADER_BYTES + 1] = {0};
     uint8_t kind; uint64_t num;
 
-    kf_pack_header(body, K_CT, 20, 0, 0);                       /* total 0 */
-    CHECK_EQ(kf_reasm_feed(&r, body, sizeof body, 194, &kind, &num, object, &olen), KF_IGNORED);
-    kf_pack_header(body, K_CT, 20, 0, REASM_PARTS_MAX + 1);     /* total beyond the table */
-    CHECK_EQ(kf_reasm_feed(&r, body, sizeof body, 194, &kind, &num, object, &olen), KF_IGNORED);
-    kf_pack_header(body, 7, 20, 0, 1);                          /* unknown kind */
-    CHECK_EQ(kf_reasm_feed(&r, body, sizeof body, 194, &kind, &num, object, &olen), KF_IGNORED);
+    CHECK_EQ(feed_tiny(&r, K_CT, 20, 0, 0), KF_IGNORED);                     /* total 0 */
+    CHECK_EQ(feed_tiny(&r, K_CT, 20, 0, REASM_PARTS_MAX + 1), KF_IGNORED);   /* total beyond the table */
+    CHECK_EQ(feed_tiny(&r, 7, 20, 0, 1), KF_IGNORED);                        /* unknown kind */
+    kf_pack_header(body, 7, 20, 0, 1);
     CHECK_EQ(kf_reasm_feed(&r, body, KF_HEADER_BYTES - 1, 194, &kind, &num, object, &olen), KF_IGNORED);   /* short */
 
-    kf_pack_header(body, K_CT, 20, 0, 3);                       /* the first fragment fixes total = 3 */
-    CHECK_EQ(kf_reasm_feed(&r, body, sizeof body, 194, &kind, &num, object, &olen), KF_STORED);
-    kf_pack_header(body, K_CT, 20, 3, 3);                       /* idx >= total */
-    CHECK_EQ(kf_reasm_feed(&r, body, sizeof body, 194, &kind, &num, object, &olen), KF_IGNORED);
-    kf_pack_header(body, K_CT, 20, 1, 9);                       /* a different total is judged against the first */
-    CHECK_EQ(kf_reasm_feed(&r, body, sizeof body, 194, &kind, &num, object, &olen), KF_STORED);
+    CHECK_EQ(feed_tiny(&r, K_CT, 20, 0, 3), KF_STORED);     /* the first fragment fixes total = 3 */
+    CHECK_EQ(feed_tiny(&r, K_CT, 20, 3, 3), KF_IGNORED);    /* idx >= total */
+    CHECK_EQ(feed_tiny(&r, K_CT, 20, 1, 9), KF_STORED);     /* a different total is judged against the first */
     kf_pack_header(body, K_CT, 20, 2, 3);
     CHECK_EQ(kf_reasm_feed(&r, body, sizeof body, 194, &kind, &num, object, &olen), KF_COMPLETE);
     CHECK_EQ(olen, 3);
@@ -253,28 +260,16 @@ static void test_forget_done(void)
 {
     kf_reasm_t r;
     kf_reasm_clear(&r);
-    uint8_t object[REASM_BYTES];
-    size_t  olen;
-    uint8_t one[KF_HEADER_BYTES + 1] = {0}, half[KF_HEADER_BYTES + 1] = {0};
-    uint8_t kind; uint64_t num;
-    kf_pack_header(one, K_CT, 5, 0, 1);
-    CHECK_EQ(kf_reasm_feed(&r, one, sizeof one, 194, &kind, &num, object, &olen), KF_COMPLETE);
-    kf_pack_header(half, K_CT, 6, 0, 2);
-    CHECK_EQ(kf_reasm_feed(&r, half, sizeof half, 194, &kind, &num, object, &olen), KF_STORED);
-    kf_pack_header(one, K_CT, 7, 0, 1);
-    CHECK_EQ(kf_reasm_feed(&r, one, sizeof one, 194, &kind, &num, object, &olen), KF_COMPLETE);
-    kf_pack_header(one, K_EK, 5, 0, 1);
-    CHECK_EQ(kf_reasm_feed(&r, one, sizeof one, 194, &kind, &num, object, &olen), KF_COMPLETE);
+    CHECK_EQ(feed_tiny(&r, K_CT, 5, 0, 1), KF_COMPLETE);
+    CHECK_EQ(feed_tiny(&r, K_CT, 6, 0, 2), KF_STORED);       /* half of CT 6 */
+    CHECK_EQ(feed_tiny(&r, K_CT, 7, 0, 1), KF_COMPLETE);
+    CHECK_EQ(feed_tiny(&r, K_EK, 5, 0, 1), KF_COMPLETE);
 
     kf_reasm_forget_done(&r, K_CT, 6);
-    kf_pack_header(one, K_CT, 5, 0, 1);
-    CHECK_EQ(kf_reasm_feed(&r, one, sizeof one, 194, &kind, &num, object, &olen), KF_COMPLETE);   /* forgotten */
-    kf_pack_header(one, K_CT, 7, 0, 1);
-    CHECK_EQ(kf_reasm_feed(&r, one, sizeof one, 194, &kind, &num, object, &olen), KF_IGNORED);    /* above 6 */
-    kf_pack_header(one, K_EK, 5, 0, 1);
-    CHECK_EQ(kf_reasm_feed(&r, one, sizeof one, 194, &kind, &num, object, &olen), KF_IGNORED);    /* an EK */
-    kf_pack_header(half, K_CT, 6, 1, 2);
-    CHECK_EQ(kf_reasm_feed(&r, half, sizeof half, 194, &kind, &num, object, &olen), KF_COMPLETE); /* kept its half */
+    CHECK_EQ(feed_tiny(&r, K_CT, 5, 0, 1), KF_COMPLETE);     /* forgotten */
+    CHECK_EQ(feed_tiny(&r, K_CT, 7, 0, 1), KF_IGNORED);      /* above 6 */
+    CHECK_EQ(feed_tiny(&r, K_EK, 5, 0, 1), KF_IGNORED);      /* an EK */
+    CHECK_EQ(feed_tiny(&r, K_CT, 6, 1, 2), KF_COMPLETE);     /* kept its half */
 }
 
 /** Pruning below a number removes those slots, done or not, and leaves the rest. */
@@ -282,13 +277,8 @@ static void test_prune(void)
 {
     kf_reasm_t r;
     kf_reasm_clear(&r);
-    uint8_t object[REASM_BYTES];
-    size_t  olen;
-    uint8_t body[KF_HEADER_BYTES + 1] = {0};
-    uint8_t kind; uint64_t num;
     for (uint64_t g = 10; g < 16; g++) {                        /* partial objects for 10..15 */
-        kf_pack_header(body, K_EK, g, 0, 2);
-        CHECK_EQ(kf_reasm_feed(&r, body, sizeof body, 194, &kind, &num, object, &olen), KF_STORED);
+        CHECK_EQ(feed_tiny(&r, K_EK, g, 0, 2), KF_STORED);
     }
     kf_reasm_prune(&r, 15 - 3);                                 /* the Python: slots with num < num - 3 */
     unsigned live = 0;
@@ -306,13 +296,8 @@ static void test_slot_capacity(void)
 {
     kf_reasm_t r;
     kf_reasm_clear(&r);
-    uint8_t object[REASM_BYTES];
-    size_t  olen;
-    uint8_t body[KF_HEADER_BYTES + 1] = {0};
-    uint8_t kind; uint64_t num;
     for (uint64_t g = 100; g < 100 + REASM_SLOTS + 2; g++) {
-        kf_pack_header(body, K_EK, g, 0, 2);
-        CHECK_EQ(kf_reasm_feed(&r, body, sizeof body, 194, &kind, &num, object, &olen), KF_STORED);
+        CHECK_EQ(feed_tiny(&r, K_EK, g, 0, 2), KF_STORED);
     }
     CHECK_EQ(r.evictions, 2);
     for (unsigned i = 0; i < REASM_SLOTS; i++) {

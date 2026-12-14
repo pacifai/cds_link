@@ -53,11 +53,17 @@ static uint32_t k0_eras_max(const fw_t *fw)
     return fit < K0_ERAS_MAX ? fit : K0_ERAS_MAX;
 }
 
+/* The HELLO_ROLE_* value of a core role_t. */
+static uint8_t hello_role(role_t role)
+{
+    return role == ROLE_HOST ? HELLO_ROLE_HOST : HELLO_ROLE_ACCELERATOR;
+}
+
 void fw_datapath_config(const fw_config_t *cfg, dp_config_t *out)
 {
-    out->role          = cfg->role == ROLE_HOST ? HELLO_ROLE_HOST : HELLO_ROLE_ACCELERATOR;
+    out->role          = hello_role(cfg->role);
     out->era_cells     = cfg->era_cells;
-    out->key_cells_max = (uint64_t)(1 + cfg->grace_eras) * cfg->era_cells;
+    out->key_cells_max = (1 + (uint64_t)cfg->grace_eras) * cfg->era_cells;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -68,7 +74,7 @@ static void send_hello(fw_t *fw)
 {
     hello_t hello;
     memset(&hello, 0, sizeof hello);
-    hello.role = fw->cfg.role == ROLE_HOST ? HELLO_ROLE_HOST : HELLO_ROLE_ACCELERATOR;
+    hello.role = hello_role(fw->cfg.role);
     memcpy(hello.nonce, fw->nonce, HELLO_NONCE_BYTES);
     hello.have_peer = fw->have_peer_nonce;
     if (hello.have_peer) {
@@ -119,37 +125,37 @@ static void derive_run(fw_t *fw)
     secure_zero(key, sizeof key);
 }
 
+/* Queues a control message whose payload is a big-endian era number followed by `length` bytes (an EK or CT). */
+static bool send_numbered(fw_t *fw, uint8_t type, uint64_t number, const uint8_t *bytes, size_t length)
+{
+    ctrl_msg_t *m = &fw->message;
+    memset(m, 0, sizeof *m);
+    m->type   = type;
+    m->length = (uint16_t)(8 + length);
+    store_u64_be(m->payload, number);
+    memcpy(m->payload + 8, bytes, length);
+    return csr_ctrl_send(fw->dp, m);
+}
+
 /* One era's exchange: a fresh EK for the direction this guard receives, and a CT if the peer's EK is held. */
 static void prepare_era(fw_t *fw)
 {
-    uint8_t     keygen[SEEDS_MAX][32], encaps[SEEDS_MAX][32];
-    uint8_t     key[32], salt[KDF10_CELL_SALT_BYTES];
-    ctrl_msg_t *m = &fw->message;
+    uint8_t keygen[SEEDS_MAX][32], encaps[SEEDS_MAX][32];
+    uint8_t key[32], salt[KDF10_CELL_SALT_BYTES];
 
     fw->random(fw->random_context, (uint8_t *)keygen, sizeof keygen);
     fw->random(fw->random_context, (uint8_t *)encaps, sizeof encaps);
     schedule_retire(&fw->schedule, fw->era);
     if (schedule_prepare(&fw->schedule, fw->era, (const uint8_t (*)[32])keygen, (const uint8_t (*)[32])encaps,
                          &fw->step)) {
-        memset(m, 0, sizeof *m);
-        m->type   = CTRL_EK;
-        m->length = (uint16_t)(8 + fw->step.ek_len);
-        store_u64_be(m->payload, fw->era);
-        memcpy(m->payload + 8, fw->step.ek, fw->step.ek_len);
-        (void)csr_ctrl_send(fw->dp, m);
+        (void)send_numbered(fw, CTRL_EK, fw->era, fw->step.ek, fw->step.ek_len);
 
         /*
-         * One key in flight.  A next key the peer has confirmed waits for its boundary and is not
-         * replaced; one it has not confirmed by now (its CT came too late for the key pair it
-         * answered, or is still on its way) gives way to this era's.
+         * One key in flight.  A next key the peer has confirmed (READY) waits for its boundary; one
+         * still unconfirmed (its CT came too late, or is still on its way) gives way to this era's.
          */
         if (fw->step.have_next && !(fw->pending.valid && fw->pending.ready)) {
-            memset(m, 0, sizeof *m);
-            m->type   = CTRL_CT;
-            m->length = (uint16_t)(8 + fw->step.ct_next_len);
-            store_u64_be(m->payload, fw->era + 1);
-            memcpy(m->payload + 8, fw->step.ct_next, fw->step.ct_next_len);
-            if (csr_ctrl_send(fw->dp, m)) {
+            if (send_numbered(fw, CTRL_CT, fw->era + 1, fw->step.ct_next, fw->step.ct_next_len)) {
                 kdf10_cell_key(fw->root_tx, fw->step.next_ss, key, salt);
                 csr_slot_write(fw->dp, DIR_TX, key, salt, true);
                 fw->pending.valid = true;
@@ -162,7 +168,7 @@ static void prepare_era(fw_t *fw)
     secure_zero(encaps, sizeof encaps);
     secure_zero(key, sizeof key);
     secure_zero(&fw->step, sizeof fw->step);
-    secure_zero(m, sizeof *m);
+    secure_zero(&fw->message, sizeof fw->message);
 }
 
 /* The peer holds this guard's nonce: K0 for the direction this guard sends, and the run is keyed. */
@@ -180,7 +186,7 @@ static void become_keyed(fw_t *fw)
     if (fw->cfg.role == ROLE_ACCELERATOR) {
         if (fw->cfg.have_storage_key) {
             kdf10_seal_key(fw->cfg.storage_key, fw->run_id, key, salt);
-            csr_seal_key_write(fw->dp, fw->run_id, key, salt);
+            (void)csr_seal_key_write(fw->dp, fw->run_id, key, salt);    /* the run's first: a restart came before */
         }
         memset(m, 0, sizeof *m);
         m->type   = CTRL_POLICY;
@@ -389,6 +395,7 @@ bool fw_init(fw_t *fw, const fw_config_t *cfg, const identity_t *id, datapath_t 
     if ((cfg->role != ROLE_HOST && cfg->role != ROLE_ACCELERATOR)
         || cfg->bringup_era_cells < 2 * CTRL_QUEUE_SLOTS
         || cfg->era_cells / cfg->bringup_era_cells < 3
+        || (1 + (uint64_t)cfg->grace_eras) * cfg->era_cells > KEY_CELLS_MAX
         || policy_check(&cfg->policy, cfg->era_cells) != NULL) {
         return false;
     }

@@ -8,7 +8,7 @@ Messages are terms, and the attacker can derive new terms only by the rules of `
   compute a Diffie–Hellman value (the CDH assumption).  A shared value is the same term
   whichever side computes it.
 * ML-KEM: encapsulating needs the public key and the coins, and decapsulating needs the
-  decapsulation key.  The shared secret cannot be learnt in any other way (IND-CCA).
+  decapsulation key.  The shared secret cannot be learned in any other way (IND-CCA).
 * SHA-256 and HKDF: the attacker can hash known terms, but cannot invert a hash or find a
   collision (a random oracle).
 * A *quantum* attacker can also take discrete logarithms: from `g^a` it gets `a`.  ML-KEM,
@@ -45,10 +45,9 @@ static ML-KEM key and PSK share `a` (`senderKeyFile`, `receiverKeyFile`).  Every
 except `one_share_no_psk` hands the attacker the *whole* PSK (`wholePsk`), which is more than
 a key file gives.
 
-Assumptions: those of the symbolic model listed above (CDH for X25519, IND-CCA for ML-KEM,
-hashes as random oracles).  Also, the attacker's knowledge is `know`: everything on the wire
-(`wire`) plus the secret atoms it is handed.  A secret it is not handed, such as an ephemeral
-key, is taken to have been wiped or never to have left its end.
+Assumptions: the symbolic rules above, and that the attacker knows only `know`: everything on
+the wire (`wire`) plus the secret atoms it is handed.  A secret it is not handed, such as an
+ephemeral key, is taken to have been wiped or never to have left its end.
 
 The terms follow `core/primitives/src/kdf.c`: `psk` is `kdf_psk_from_shares`, `staticSS` is
 `kdf_pq_static_secret` (or, in classical mode, the X25519 static secret alone), `root` is
@@ -284,12 +283,12 @@ def substEKSS (x k r : Nat) : Bool → Msg
                  (.kss k senderCoinsEE) (.kss receiverStaticKem senderCoinsES)
                  (.kss senderStaticKem r)
 
-/-- Everything on the wire, plus the long-term public keys.  The list includes the public
-values an attacker may inject (its own `EK` and its encapsulations) and what the honest ends
-send in reply.  So every negative result below holds even against an attacker that has seen
-all of these.  When the attacker's choices in `forgedCTSS` and `substEKSS` are other atoms, the
-list need not grow: every ML-KEM key and ciphertext is public in `good` below, and the public
-key of a scalar is either on the list or one the attacker could not have made. -/
+/-- Everything on the wire, plus the long-term public keys.  This includes what an attacker may
+inject (its own `EK` and encapsulations) and the honest ends' replies, so every negative result
+below holds against an attacker that has seen all of it.  Other attacker choices in
+`forgedCTSS` and `substEKSS` need no new entries: `good` treats every ML-KEM key and ciphertext
+as public, and the public key of a scalar is either listed or one the attacker could not have
+made. -/
 def wire : List Msg :=
   [-- the honest exchange: public keys, and the ML-KEM keys and ciphertexts in `EK` and `CT`
    .pub senderIdX, .pub receiverIdX, .pub receiverEphX, .pub senderFreshX,
@@ -405,8 +404,7 @@ attacker with the receiver's key file (X25519 identity, static ML-KEM key and pa
 the whole PSK and its own fresh keys sends a forged `CT`, whatever scalar and coins it builds
 it from.  The receiver's era secret for that `CT` has `se = X25519(dk_j, sender identity)`,
 which needs `s_S` or `dk_j`.  (In quantum-safe mode it also has `kem_se`, which needs the
-sender's static ML-KEM key or the receiver's ephemeral coins.)  The review of 2026-12-03
-proved this form, over every choice, in place of one fixed forgery. -/
+sender's static ML-KEM key or the receiver's ephemeral coins.) -/
 theorem no_forged_era_from_receiver_keys (pq : Bool) (x r1 r2 : Nat) :
     ¬ Derives false (know (receiverKeyFile ++ wholePsk ++ attackerOwn))
       (Kg pq (forgedCTSS x r1 r2 pq)) := by

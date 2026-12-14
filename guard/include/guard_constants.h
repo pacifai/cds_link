@@ -86,9 +86,9 @@ enum {
     TLP_BYTES_MAX         = TLP_HEADER_BYTES_MAX + TLP_PAYLOAD_BYTES_MAX + TLP_DIGEST_BYTES,
 
     /*
-     * TLP_QUEUE_BYTES   Each queue of inner TLPs inside a guard (towards the tunnel, held by
-     *                   the governor, towards the local side).  Where credit goes back as the
-     *                   local side takes TLPs, the queue towards it never holds more than the
+     * TLP_QUEUE_BYTES   Each queue of inner TLPs inside a guard (toward the tunnel, held by
+     *                   the governor, toward the local side).  Where credit goes back as the
+     *                   local side takes TLPs, the queue toward it never holds more than the
      *                   window.  At an accelerator guard under a guarded policy credit goes back
      *                   as TLPs arrive (PROTOCOL-guard.md 5.3), and this is how far the
      *                   accelerator may fall behind before inbound TLPs are lost.
@@ -257,6 +257,22 @@ enum {
 /* 2^34.5, rounded down: the most blocks one AES-GCM key may encrypt (RFC 8446 5.5). */
 #define AES_GCM_KEY_BLOCKS_MAX UINT64_C(24296003999)
 
+/*
+ * KEY_CELLS_MAX   The most cells one era key may seal: AES_GCM_KEY_BLOCKS_MAX over a cell's blocks,
+ *                 counted as SEAL_RECORD_AES_BLOCKS is: the counter blocks of the encrypted header and
+ *                 body (255), and one for the tag (256).  A key seals cells for at most 1 + grace eras
+ *                 (fw_datapath_config), so fw_init refuses a configuration past this.
+ */
+enum { CELL_AES_BLOCKS = (CELL_HEADER_BYTES + CELL_BODY_BYTES + 15) / 16 + 1 };
+
+/* Gen6 and Gen7 eras are taken as at most twice and four times Gen5's (tools/rcalc.py). */
+#define KEY_CELLS_MAX (AES_GCM_KEY_BLOCKS_MAX / CELL_AES_BLOCKS)
+
+_Static_assert(CELL_AES_BLOCKS == 256, "a cell is 255 counter blocks and one for the tag");
+_Static_assert((1 + GRACE_ERAS_GEN5) * (uint64_t)ERA_CELLS_GEN5_X16 <= KEY_CELLS_MAX
+               && (1 + GRACE_ERAS_GEN6) * 2 * (uint64_t)ERA_CELLS_GEN5_X16 <= KEY_CELLS_MAX
+               && (1 + GRACE_ERAS_GEN7) * 4 * (uint64_t)ERA_CELLS_GEN5_X16 <= KEY_CELLS_MAX,
+               "each generation's grace keeps a one-second era key within its AES-GCM limit");
 _Static_assert(SEAL_DATA_MAX == 4028 && SEAL_DATA_MAX % 4 == 0, "a sealed record carries whole words");
 _Static_assert((UINT64_C(1) << SEAL_EPOCH_SHIFT) * SEAL_RECORD_AES_BLOCKS <= AES_GCM_KEY_BLOCKS_MAX,
                "one epoch's records stay within one AES-GCM key's limit");

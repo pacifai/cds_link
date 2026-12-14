@@ -1,8 +1,8 @@
 /*
  * chacha20.c -- ChaCha20 stream cipher: keystream blocks and XOR encryption.
  *
- * See chacha20.h.  RFC 8439 §2.1 (quarter round), §2.3 (block
- * function) and §2.4 (encryption).
+ * See chacha20.h.  RFC 8439 §2.1 (quarter round), §2.3 (block function)
+ * and §2.4 (encryption).
  */
 
 #include <string.h>

@@ -22,12 +22,12 @@ static void fresh_path(void)
     unlink(path);
 }
 
-/** A missing file reads as 0 without error; a value written is read back; a rewrite replaces it. */
+/** A missing file is ENOENT, for the caller to decide about; a value written is read back; a rewrite replaces it. */
 static void test_round_trip(void)
 {
     uint64_t v = 123;
     fresh_path();
-    CHECK_EQ(persist_read_u64(path, &v), 0);
+    CHECK_EQ(persist_read_u64(path, &v), ENOENT);
     CHECK_EQ(v, 0);
     CHECK_EQ(persist_write_u64(path, UINT64_C(0x0102030405060708)), 0);
     CHECK_EQ(persist_read_u64(path, &v), 0);

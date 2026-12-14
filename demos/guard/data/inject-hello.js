@@ -3,8 +3,8 @@ CDSDemo.addTrace({
 "title": "Forging a HELLO",
 "blurb": "The attacker slips in a forged HELLO, the message that starts a run.",
 "explain": {
-  "attacker": "HELLOs start a run and travel in the clear. The attacker makes one up, with the host guard's own nonce copied from the wire, and slips it in towards the host guard while the link is up.",
-  "defence": "The host guard takes a HELLO with a new nonce to mean that its peer has started over. It ends the run, and the two guards settle on a new run with fresh nonces and new keys.",
+  "attacker": "HELLOs start a run and travel in the clear. The attacker makes one up, with the host guard's own nonce copied from the wire, and slips it in toward the host guard while the link is up.",
+  "defense": "The host guard takes a HELLO with a new nonce to mean that its peer has started over. It ends the run, and the two guards settle on a new run with fresh nonces and new keys.",
   "why": "HELLOs are not authenticated, so anyone on the link can end a run this way. It is a denial of service and nothing more: with a fresh nonce on each side no key recurs, and no cell opens under a key the attacker chose.",
   "spec": "SPEC/PROTOCOL-guard.md, sections 4.1 and 10"},
 "recorded": {"seed": 20, "mode": "X25519 + ML-KEM-1024, AES-256-GCM", "params": [
@@ -2198,7 +2198,7 @@ CDSDemo.addTrace({
    {"t": 0, "level": "info", "text": "Power on. Each guard sends its HELLO in the clear, one cell per cell time."},
    {"t": 1, "level": "info", "text": "Run 1: the HELLOs have crossed and the host guard keys the run under its bootstrap key K0."},
    {"t": 36, "level": "info", "text": "Run 1: both directions are under era keys and the link is up."},
-   {"t": 160, "level": "attack", "text": "The attacker slips a made-up HELLO towards the host guard: a new nonce, the accelerator's role, and the host guard's own nonce copied from its HELLO on the wire."},
+   {"t": 160, "level": "attack", "text": "The attacker slips a made-up HELLO toward the host guard: a new nonce, the accelerator's role, and the host guard's own nonce copied from its HELLO on the wire."},
    {"t": 160, "level": "alarm", "text": "The host guard reads a HELLO with a new nonce: the peer has started over, so run 1 ends."},
    {"t": 161, "level": "alarm", "text": "The accelerator guard reads a HELLO with a new nonce: the peer has started over, so run 1 ends."},
    {"t": 162, "level": "info", "text": "Run 2: the HELLOs have crossed and the host guard keys the run under its bootstrap key K0."},

@@ -31,8 +31,8 @@
 /* ------------------------------------------------------------------------ */
 
 enum {
-    ETHERNET_MTU_BYTES = 1500,  /* largest IP packet in a standard Ethernet frame.
-                                   can be increased to 9000 for networks supporting jumbo frames */
+    ETHERNET_MTU_BYTES = 1500,  /* largest IP packet in a standard Ethernet frame
+                                   (9000 on networks with jumbo frames)                       */
     IPV4_HEADER_BYTES  = 20,    /* minimum IPv4 header size (without options)                 */
     UDP_HEADER_BYTES   = 8,
 
@@ -147,7 +147,7 @@ enum {
      * REORDER_WINDOW   Blocks the receiver holds beyond the one it is waiting
      *                  for, so packets that arrive out of order can still be
      *                  placed.  The Python's reorder_window.
-     *   Range:   1 upwards; each block costs M_MAX * PAYLOAD_BYTES_MAX bytes.
+     *   Range:   1 upward; each block costs M_MAX * PAYLOAD_BYTES_MAX bytes.
      *   Present: 8 (about 190 KB for the window).
      */
     REORDER_WINDOW = 8,
@@ -160,8 +160,10 @@ enum {
      *                       loss_timeout_blocks (2) block times on a clock;
      *                       this receiver counts packets instead, since the
      *                       arrival of later blocks is the same evidence and
-     *                       needs no clock in the data path.
-     *   Range:   1 upwards, at most REORDER_WINDOW.
+     *                       needs no clock in the data path.  Only packets
+     *                       not held before are counted: a repeat is no
+     *                       evidence, and anyone can replay one.
+     *   Range:   1 upward, at most REORDER_WINDOW.
      *   Present: 2.
      */
     LOSS_TIMEOUT_BLOCKS = 2,
@@ -312,7 +314,7 @@ enum {
     /*
      * SOCKET_BUFFER_BYTES   Requested size of the operating system's queue of
      *                       received packets not yet read by the program.
-     *   Range:   PACKET_BYTES_MAX_CHANNEL upwards.  The system may grant less
+     *   Range:   PACKET_BYTES_MAX_CHANNEL upward.  The system may grant less
      *            (on Linux the ceiling is net.core.rmem_max).
      *   Present: 4 MiB.  Linux charges about 2.3 KB for each 1 KB packet, so
      *            this holds about 1,800 packets: 0.9 s at 2,000 packets a
@@ -326,7 +328,7 @@ enum {
      *   loop also looks at the clock then, and after every datagram, for the
      *   silence alarm (PROTOCOL-edge.md 5.6), so with nothing arriving the
      *   alarm fires at most this late.
-     *   Range:   1000 upwards, and well below one era of either channel.
+     *   Range:   1000 upward, and well below one era of either channel.
      *   Only latency to a stop request and to a key that arrived while the
      *   link was quiet, and the resolution of the silence alarm, depend on it.
      */
@@ -345,7 +347,7 @@ enum {
      *   encapsulation in it is made to a fresh peer key (the peer keeps only
      *   KEEP_DK of its own eras' decapsulation keys), early enough that the
      *   snapshot is published before the transmit thread needs it.
-     *   Range:   1 upwards; the work takes well under one block time.
+     *   Range:   1 upward; the work takes well under one block time.
      */
     PREPARE_AHEAD_BLOCKS = 2
 };

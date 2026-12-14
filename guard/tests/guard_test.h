@@ -125,14 +125,14 @@ typedef struct {
 } fw_delay_t;
 
 /*
- * FW_US_*: the default firmware's cost in microseconds: a firmware that just meets the requirement
- * of SPEC/PROTOCOL-guard.md section 4.3, one era's exchange (key pair + encapsulation +
- * decapsulation) in a quarter of a short era: 3.9 ms at the default BRINGUP_ERA_DIVISOR of 64.
+ * FW_US_*: the default firmware's cost in microseconds.  It just meets SPEC/PROTOCOL-guard.md
+ * section 4.3: one era's exchange (key pair + encapsulation + decapsulation) within a quarter of a
+ * short era, 3.9 ms at the default BRINGUP_ERA_DIVISOR of 64.  test_firmware_delay checks the limit.
  *
- * Split as bench_guard section 2 splits it on the development machine (an Apple M3 Pro: key pair
- * 1.1 ms, encapsulation 3.1 ms, decapsulation 2.4 ms with this repository's C, 6.1 to 6.6 ms in
- * all).  So the default is about 1.6 times faster than this repository's C on that machine: a target core
- * needs optimised code or an ML-KEM engine to meet it.  test_firmware_delay checks the limit.
+ * The split follows bench_guard section 2 on an Apple M3 Pro with the in-house code (BACKEND=src):
+ * key pair 1.1 ms, encapsulation 3.1 ms, decapsulation 2.4 ms.  The default is about 1.6 times faster
+ * than that; the default build (vendored X25519) is several times faster again.  A slow target core
+ * may need optimized code or an ML-KEM engine to meet it.
  */
 enum {
     FW_US_POLL    = 50,
@@ -270,14 +270,15 @@ static inline void pair_fw_run(pair_t *p, int i)
     /* What this pass queued: the newest messages, or all of them if the run changed (RESTART empties the queue). */
     unsigned queued = memcmp(run, fw->run_id, sizeof run) != 0 ? dp->ctrl_tx_count
                     : dp->ctrl_tx_count - before;
+    unsigned first  = dp->ctrl_tx_head + dp->ctrl_tx_count - queued;     /* ring index of the oldest of them */
     uint64_t cost   = d->poll;
     for (unsigned k = 0; k < queued; k++) {
-        uint8_t type = dp->ctrl_tx[(dp->ctrl_tx_head + dp->ctrl_tx_count - queued + k) % CTRL_QUEUE_SLOTS].type;
+        uint8_t type = dp->ctrl_tx[(first + k) % CTRL_QUEUE_SLOTS].type;
         cost += type == CTRL_EK ? d->keypair : type == CTRL_CT ? d->encaps : type == CTRL_READY ? d->ct_open : 0;
     }
     if (cost > 0 && queued > 0) {                               /* hold them: they reach the wire when the pass ends */
         for (unsigned k = 0; k < queued; k++) {
-            ctrl_msg_t *m = &dp->ctrl_tx[(dp->ctrl_tx_head + dp->ctrl_tx_count - queued + k) % CTRL_QUEUE_SLOTS];
+            ctrl_msg_t *m = &dp->ctrl_tx[(first + k) % CTRL_QUEUE_SLOTS];
             p->fw_held_msg[i][k] = *m;
             secure_zero(m, sizeof *m);
         }

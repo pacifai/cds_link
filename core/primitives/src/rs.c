@@ -67,6 +67,14 @@ void rs_encode_add(const rs_t *rs, unsigned j, const uint8_t *source, uint8_t *c
 /* Decoding                                                                 */
 /* ------------------------------------------------------------------------ */
 
+/** Copies a received source to its output, unless the caller decodes in place (the same buffer). */
+static void copy_source(uint8_t *dest, const uint8_t *src, size_t length)
+{
+    if (dest != src) {
+        memcpy(dest, src, length);
+    }
+}
+
 /**
  * Inverts a k x k matrix over GF(2^8) in place by Gauss-Jordan elimination.
  * Mirrors `_gf_mat_inv` in secure_link.py.
@@ -132,9 +140,7 @@ bool rs_decode(const rs_t *rs, const uint8_t *const symbol[], size_t length, uin
     /* Fast path: every source is present (use[] is then exactly 0 ... k-1). */
     if (use[k - 1] == k - 1) {
         for (unsigned j = 0; j < k; j++) {
-            if (out[j] != symbol[j]) {
-                memcpy(out[j], symbol[j], length);
-            }
+            copy_source(out[j], symbol[j], length);
         }
         return true;
     }
@@ -158,16 +164,13 @@ bool rs_decode(const rs_t *rs, const uint8_t *const symbol[], size_t length, uin
     /*
      * out[row] = sum over t of A^-1[row][t] * received[t].  For a source
      * that was received, that row of A^-1 is a unit vector and the sum is
-     * the source itself, so it is copied rather than computed (also keeping
-     * out[row] == symbol[row] safe).  Every present source is in use[]:
-     * sources have the lowest indices, so none is passed over.
+     * the source itself, so it is copied rather than computed.  Every present
+     * source is in use[]: sources have the lowest indices, so none is passed over.
      */
     for (unsigned row = 0; row < k; row++) {
         uint8_t *dest = out[row];
         if (symbol[row] != NULL) {
-            if (dest != symbol[row]) {
-                memcpy(dest, symbol[row], length);
-            }
+            copy_source(dest, symbol[row], length);
             continue;
         }
         memset(dest, 0, length);

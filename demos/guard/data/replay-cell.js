@@ -4,7 +4,7 @@ CDSDemo.addTrace({
 "blurb": "The attacker repeats a cell, and later swaps two.",
 "explain": {
   "attacker": "The attacker sends one cell twice. Later, in the next run, it holds one cell back and delivers it after the cell that followed it.",
-  "defence": "A repeated cell arrives at a position the receiver has already passed, a swapped one at a position that is not yet due. Either way it fails its tag, the tag alarm ends the run, and the pair keys a new one.",
+  "defense": "A repeated cell arrives at a position the receiver has already passed, a swapped one at a position that is not yet due. Either way it fails its tag, the tag alarm ends the run, and the pair keys a new one.",
   "why": "A cell opens only at the one position it was sealed for, so the tag that checks content checks order too. Each interference costs one restart.",
   "spec": "SPEC/PROTOCOL-guard.md, sections 1 and 5.4"},
 "recorded": {"seed": 15, "mode": "X25519 + ML-KEM-1024, AES-256-GCM", "params": [

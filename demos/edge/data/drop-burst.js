@@ -4,7 +4,7 @@ CDSDemo.addTrace({
   "blurb":"The attacker drops long bursts, more than the repairs can cover. Those blocks are reported lost; nothing false is delivered.",
   "explain":{
     "attacker":"The attacker drops nine packets in a row out of every 60, so some blocks lose more than their six repair packets can cover.",
-    "defence":"A block with fewer than 16 of its 22 packets cannot be rebuilt. The receiver reports it lost and delivers the blocks after it, in order.",
+    "defense":"A block with fewer than 16 of its 22 packets cannot be rebuilt. The receiver reports it lost and delivers the blocks after it, in order.",
     "why":"A lost block is a gap in the stream, never a corruption. The link does not retransmit, so the application must accept or repair gaps: a denial of service and no more.",
     "spec":"SPEC/PROTOCOL-edge.md, section 5.2"},
   "recorded":{"seed":17,"mode":"quantum-safe","params":[

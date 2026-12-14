@@ -4,11 +4,9 @@
 The key rows of an era are numbered as *slots*, counting from the era's first block: key row `i`
 of block `b` of the era is slot `b * key_rows + i`.  `sender.c` puts carousel fragment
 `s mod cycle` in slot `s`, so the cycle restarts at the era's first block, or at the block in
-which a late snapshot arrives.  (`build_block` takes the next fragment, `carousel_pos`, for each
-key row of a block that it builds.  A block whose every tick is skipped (`skip_tick`) is never
-built, and the carousel resumes in the next block where it left off.  The slots here then count
-only the key rows of built blocks, and each block skipped whole leaves the era with fewer
-of them.)
+which a late snapshot arrives.  (Strictly, slots count only the key rows of blocks that
+`build_block` builds.  A block whose every tick is skipped is never built, so the carousel
+resumes where it left off and the era has fewer slots.)
 
 * `fragment_repeats`: **every fragment of every object appears in every pass**, and an era
   of `slots` key rows holds `slots / cycle` whole passes (`Params.repeatsPerEra`, which is at
@@ -126,7 +124,7 @@ theorem got_iff (lost : Nat → Nat → Bool) (P i : Nat) :
     got lost P i = true ↔ ∃ p, p < P ∧ lost p i = false := by
   simp [got, List.any_eq_true, List.mem_range]
 
-/-- **An object is complete once each of its fragments has got through in some pass**, whatever
+/-- **An object is complete once each of its fragments has gotten through in some pass**, whatever
 was lost in the others. -/
 theorem complete_iff (lost : Nat → Nat → Bool) (P total : Nat) :
     complete lost P total = true ↔ ∀ i, i < total → ∃ p, p < P ∧ lost p i = false := by

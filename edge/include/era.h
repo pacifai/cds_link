@@ -46,13 +46,11 @@ typedef SNAPSHOT_BOX(era_snapshot_t) era_box_t;
 typedef struct {
     uint8_t  run_id[RUN_ID_BYTES];                    /* the peer run it arrived under                      */
     uint8_t  peer_root[32];                           /* that run's root, for deriving the era key          */
-    uint64_t run_epoch;                               /* the receiver's count of peer runs adopted when it was
-                                                         completed: a lower epoch than the engine has seen
-                                                         means the object belongs to a run since replaced */
-    uint64_t heard_counter;                           /* this end's transmit counter when it was completed:
-                                                         when it arrived, in this end's time, so that the
-                                                         engine ages an EK from its arrival however late it
-                                                         takes it (UINT64_MAX: not known; aged from its taking) */
+    uint64_t run_epoch;                               /* peer runs the receiver had adopted at completion:
+                                                         below the engine's epoch, the run has been replaced */
+    uint64_t heard_counter;                           /* this end's transmit counter at completion, so an EK
+                                                         ages from its arrival however late the engine takes
+                                                         it (UINT64_MAX: unknown; ages from when taken)    */
     uint8_t  kind;                                    /* K_EK or K_CT                                       */
     uint64_t num;
     uint16_t length;
@@ -121,7 +119,9 @@ void engine_set_clock(engine_t *e, uint64_t era);
 /**
  * A complete EK(j) arrived from the peer: kept if it is newer than the one
  * held, or from a different peer run (whose numbers may be lower); a repeat
- * of the one held marks it as still current.  An EK not heard for
+ * of the one held (the same EK completing again, which happens only after the
+ * reassembler dropped it: it ignores repeats of a completed object) marks it
+ * as still current.  An EK not heard for
  * KEEP_DK - 1 own eras is dropped at the next era start (the peer has likely
  * wiped its key), so that era is under K0 rather than a key the peer lacks.
  * It is taken as heard now (the later of the clock and the newest era

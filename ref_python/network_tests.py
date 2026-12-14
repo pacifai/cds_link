@@ -85,7 +85,7 @@ def frame(rtype, seq, payload=b"", flags=0):
 
 class RecordParser:
     """Cuts the byte stream back into records.  When the link loses a block the stream has a
-    hole in it, so the parser re-synchronises on the next record that checks out; the bytes it
+    hole in it, so the parser re-synchronizes on the next record that checks out; the bytes it
     had to discard (the damaged records either side of the hole) are counted in .skipped."""
 
     def __init__(self, max_payload):

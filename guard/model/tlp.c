@@ -27,16 +27,20 @@ enum {
     STATUS_UNSUPPORTED_REQUEST = 1
 };
 
+/* The Length field, in words: 10 bits, where 0 means 1024. */
+static unsigned length_words(const uint8_t first[4])
+{
+    unsigned words = ((unsigned)(first[2] & 3) << 8) | first[3];
+    return words == 0 ? 1024 : words;
+}
+
 unsigned tlp_total_bytes(const uint8_t first[4])
 {
     unsigned fmt = first[0] >> 5;
     if (fmt > 3) {
         return 0;                                        /* a prefix, or reserved */
     }
-    unsigned words = ((unsigned)(first[2] & 3) << 8) | first[3];
-    if (words == 0) {
-        words = 1024;
-    }
+    unsigned words = length_words(first);
     unsigned total = (fmt & FMT_4DW) ? 16 : 12;
     if (fmt & FMT_DATA) {
         total += 4 * words;
@@ -58,10 +62,7 @@ bool tlp_parse(const uint8_t *tlp, size_t length, tlp_info_t *info)
 
     info->has_data     = (fmt & FMT_DATA) != 0;
     info->header_bytes = (fmt & FMT_4DW) ? 16 : 12;
-    info->length_words = ((unsigned)(tlp[2] & 3) << 8) | tlp[3];
-    if (info->length_words == 0) {
-        info->length_words = 1024;
-    }
+    info->length_words = length_words(tlp);
     info->payload_bytes = info->has_data ? 4 * info->length_words : 0;
     info->total_bytes   = (unsigned)length;
     info->requester_id  = load_u16_be(tlp + 4);

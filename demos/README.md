@@ -7,8 +7,6 @@ Two web pages that show the project's two secure links under attack.  Each page 
 | **Edge link** (protocol version 9): the link between a weight enclave and the agents that use it, or between data centers | [`edge/index.html`](edge/index.html) | blocks of packets filling in as they arrive, under ten attacks |
 | **Guard** (protocol version 10): the pair of devices on the PCIe link between a host and an accelerator | [`guard/index.html`](guard/index.html) | a tape of encrypted cells, one per time slot, under eleven attacks |
 
-Both pages open on the wire: every packet or cell is the same grey, as seen from outside, and only what the attacker did stands out.  Point at the traffic, or press **X-ray**, to see inside.
-
 The pages need no server and no build step: open them straight from disk in any current browser.  [`index.html`](index.html) is a landing page that links to both.
 
 **Contents:** [Reading a page](#reading-a-page) · [How the recordings are made](#how-the-recordings-are-made) · [The attacks](#the-attacks) · [Regenerating the data](#regenerating-the-data) · [For developers](#for-developers)
@@ -16,15 +14,15 @@ The pages need no server and no build step: open them straight from disk in any 
 ## Reading a page
 
 - **Two lanes, side by side.**  The left lane is the *reference*: the wire untouched.  The right lane is the *attacked* wire.  A few scenarios compare two honest runs instead (an idle link beside a busy one, for example).
-- **The page opens on the wire.**  The traffic is drawn as it looks from outside: the same grey for every packet or cell, because they are all sealed and all the same size.  Three colours carry the story: **grey** is traffic, **magenta** is what the attacker did (dropped, altered, added, held back, read), and **green** or **red** is what became of the data.  (The guard page adds gold for a HELLO, the one kind of cell that travels in the clear.)
-- **Point at the traffic to see inside.**  A round lens follows the pointer and shows, under it, what each packet or cell carried and what the receiver did with it; the other lane shows the same lens at the same spot, so the two wires can be compared place for place.  A tooltip beside the lens tells the story of the mark in its middle.  On a touch screen, tap; with a keyboard, Tab to the drawing and use the arrow keys.
-- **X-ray**, at the end of the control bar, shows the whole drawing that way, and adds what the wire view leaves out: the edge link's return channel and the receiver's reasons for refusing, the guard's runs and key changes, and the tables behind the request and write strips.  Press it again to go back to the wire.
-- **The control bar** stays in view as you scroll.  It holds everything you operate, and the outcome.
-- **The attack picker** is first in the bar, with previous and next buttons on either side.  Choosing an attack replays it from the start.
-- **Play and speed** are beside the picker.  Under them, the clock is *link time*, the time inside the recording, slowed down so you can follow it, and the scrubber goes to any moment: its marks are the events of the attack, and the diamond is the verdict.  The Left and Right keys step one event at a time.
-- **The page plays on its own** from the start, and again each time you pick an attack.  (With reduced motion set, it opens on the finished replay.)
+- **The page opens on the wire**, drawn as an outside observer sees it.  Every packet or cell is the same gray, because they are all sealed and all the same size.  Three colors carry the story: **gray** is traffic, **magenta** is what the attacker did (dropped, altered, added, held back, read), and **green** or **red** is what became of the data.  The guard page adds gold for a HELLO, the one kind of cell that travels in the clear.
+- **Point at the traffic to see inside.**  A round lens follows the pointer and shows what each packet or cell under it carried and what the receiver did with it.  The other lane shows the same lens at the same spot, so the two wires can be compared place for place.  A tooltip beside the lens describes the mark at its center.  On a touch screen, tap; with a keyboard, Tab to the drawing and use the arrow keys.
+- **X-ray**, at the end of the control bar, shows the whole drawing that way.  It also adds what the wire view leaves out: the edge link's return channel and the receiver's reasons for refusing, the guard's runs and key changes, and the tables behind the request and write strips.  Press it again to go back to the wire.
+- **The control bar** stays in view as you scroll.  It holds every control, and the outcome.
+  - **The attack picker** comes first, with previous and next buttons on either side.
+  - **Play and speed** are beside it.  Under them, the clock shows *link time*: the time inside the recording, slowed down so you can follow it.  The scrubber goes to any moment; its marks are the events of the attack, and the diamond is the verdict.  The Left and Right keys step one event at a time.
+- **The page plays on its own** from the start, and again each time you pick an attack.  With reduced motion set, it opens on the finished replay.
 - **The legend**, under the bar, names only the marks that the attack on screen uses.
-- **The verdict** appears when the replay reaches the end of the attack: in the bar, in place of the one-line description of the attack, and with its details in a card under the lanes.  It is one of three words:
+- **The verdict** appears when the replay reaches the end of the attack, in the bar (in place of the attack's one-line description) and in a card under the lanes.  It is one of three words:
 
   | Verdict | Meaning |
   |---|---|
@@ -32,9 +30,9 @@ The pages need no server and no build step: open them straight from disk in any 
   | **contained** | The attack cost something, but the cost was limited and the link reported it (blocks lost, a restart, the link stopped for a while).  Nothing false was delivered and nothing secret leaked. |
   | **known gap** | A known, documented weakness: the attack works under the stated conditions, and the page says what would close it. |
 
-  In the card, one click away, is the list of checks: each is a condition that was tested during the recording.
-- **The counts**, in one table under the lanes, are the receiver's own figures, one row per lane.  When the replay ends, any figure of the second lane that differs from the first is highlighted.
-- **"About this attack", at the bottom**, says in three short parts what the attacker does, how the link responds and why that is enough.  Under them, one click away each, are the step-by-step log and exactly how the recording was made.
+  The card also lists, one click away, the checks: conditions tested during the recording.
+- **The counts**, in one table under the lanes, are the receiver's own figures, one row per lane.  When the replay ends, any figure in the second lane that differs from the first is highlighted.
+- **"About this attack"**, at the bottom, says in three short parts what the attacker does, how the link responds and why that is enough.  Under them, one click away each, are the step-by-step log and how the recording was made.
 
 ## How the recordings are made
 
@@ -43,15 +41,15 @@ Each scenario is two runs of the project's own C code, recorded by a test progra
 | Demo | Recorder | What runs |
 |---|---|---|
 | Edge link | [`edge/tests/demo_record.c`](../edge/tests/demo_record.c) | Both ends of the link, built from the program's real sender and receiver code, joined by a simulated wire with a virtual clock ([`link_sim.h`](../edge/tests/link_sim.h), the threat suite's simulator). |
-| Guard | [`guard/tests/demo_record.c`](../guard/tests/demo_record.c) | Two guards, each the exact software model of its hardware plus its real firmware, joined by a simulated wire ([`guard_test.h`](../guard/tests/guard_test.h), the threat suite's harness).  The firmware's time to compute each key exchange is modelled too. |
+| Guard | [`guard/tests/demo_record.c`](../guard/tests/demo_record.c) | Two guards, each the exact software model of its hardware plus its real firmware, joined by a simulated wire ([`guard_test.h`](../guard/tests/guard_test.h), the threat suite's harness).  The firmware's time to compute each key exchange is modeled too. |
 
 Every attack comes from the threat suites (`edge/tests/test_threats.c`, `guard/tests/test_threats.c`), which test the same attacks as pass/fail.
 
-**What a replay is not.**  It is not a speed measurement: the clock is link time, slowed for reading (speed is measured by `make bench-link` and `make guard-bench`).  It is not hardware either: everything runs in one process on one machine.  Each page says this in its "Recorded run" section, with the recorder, source revision, date, seed and parameters.
+**What a replay is not.**  It is not a speed measurement: the clock is link time, slowed for reading (`make bench-link` and `make guard-bench` measure speed).  Nor is it hardware: everything runs in one process on one machine.  Each page says this in its "Recorded run" section, with the recorder, source revision, date, seed and parameters.
 
 ### Rules the demos follow
 
-These rules make the demos trustworthy.  The recorders and the validator, [`tools/demo_check.py`](../tools/demo_check.py), enforce them.
+The recorders and the validator, [`tools/demo_check.py`](../tools/demo_check.py), enforce these rules.
 
 1. **Every number on a page comes from a recording.**  The page's code contains no figures from a run.  Even the scenario names and explanations are written by the recorder, so page and recording cannot disagree.
 2. **Every recording comes from a real run.**  The recorder writes down what the code did.  It never writes an expected result or fills a gap with a plausible one.
@@ -65,7 +63,7 @@ These rules make the demos trustworthy.  The recorders and the validator, [`tool
 
 ### Edge link
 
-The edge link sends fixed-size packets at a fixed rate.  It groups them in *blocks*: 16 data packets plus 6 *repair* packets, so the receiver can rebuild a block that loses up to 6 packets.  (Blocks on the return channel are 8 data plus 4 repair.)  Keys change every *era*, about a second.  Scenarios run in quantum-safe mode unless stated otherwise, and each recording covers 48 blocks (528 ms of link time) once the first era's keys are in use.
+The edge link sends fixed-size packets at a fixed rate.  It groups them in *blocks* of 16 data packets plus 6 *repair* packets, so the receiver can rebuild a block that loses up to 6 packets.  (Blocks on the return channel are 8 data plus 4 repair.)  Keys change every *era*, about a second.  Scenarios run in quantum-safe mode unless stated otherwise.  Each recording covers 48 blocks (528 ms of link time) once the first era's keys are in use.
 
 | Attack | Scenario | What happens | Verdict |
 |---|---|---|---|
@@ -78,11 +76,11 @@ The edge link sends fixed-size packets at a fixed rate.  It groups them in *bloc
 | | `earlier-run` | A recording of a whole earlier session played back.  Refused as an old session. | held |
 | Watching the wire | `watch` | An idle link beside a busy one.  On the wire they look the same: same packet size, same rate. | held |
 | Keys | `stolen-key` | The pre-shared key is stolen.  The attacker can neither read the traffic nor pose as one end. | held |
-| | `quantum` | A future quantum computer against classical mode (a documented gap), beside quantum-safe mode.  Classical mode is now deprecated and switched off in the programs; the recorder still runs it, in process, to show why.  The simulated attacker is simply handed the classical (X25519) secrets, and the page says so. | known gap |
+| | `quantum` | A future quantum computer against classical mode (a documented gap), beside quantum-safe mode.  Classical mode is deprecated and switched off in the programs; the recorder still runs it, in process, to show why.  The simulated attacker is simply handed the classical (X25519) secrets, and the page says so. | known gap |
 
 ### Guard
 
-The guard sends one encrypted 4,108-byte *cell* per time slot in each direction, busy or not.  Keys change every era.  Any interference ends the current *run* (session), and the two guards start a new one with fresh keys.  The attacker acts once per scenario (twice in `replay-cell`) so you can follow it, and uses only what it can see on the wire.  The recordings use the test suite's short eras of 64 cells so that several fit on screen; the page gives the real-world figures beside them.
+The guard sends one encrypted 4,108-byte *cell* per time slot in each direction, busy or not.  Keys change every era.  Any interference ends the current *run* (session), and the two guards start a new one with fresh keys.  So that you can follow it, the attacker acts once per scenario (twice in `replay-cell`), and uses only what it can see on the wire.  The recordings use the test suite's short eras of 64 cells so that several fit on screen; the page gives the real-world figures beside them.
 
 | Attack | Scenario | What happens | Verdict |
 |---|---|---|---|
@@ -102,7 +100,7 @@ The guard sends one encrypted 4,108-byte *cell* per time slot in each direction,
 
 ## Regenerating the data
 
-Run these from the **repository root** (the directory with the top-level `Makefile`), not from `demos/`:
+Run these from the **repository root**, not from `demos/`:
 
 ```sh
 make demo-data     # build both recorders and re-record everything into demos/edge/data and demos/guard/data (under a minute)
@@ -110,16 +108,16 @@ make demo-check    # validate every recording
 make demos         # both of the above, then build demos/dist for hosting
 ```
 
-Recording is deterministic: the same source code always gives the same files, except for the source label and date written into them (set with `DEMO_SOURCE=` and `DEMO_DATE=`).
+Recording is deterministic: the same source code always gives the same files, except for the source label and date written into them (set them with `DEMO_SOURCE=` and `DEMO_DATE=`; the defaults are `git describe` and today's date).
 
 `make demos` writes `demos/dist/`, containing:
 
-- `index.html`, `edge/` and `guard/`: a static site to upload to any web host as it is;
+- `index.html`, `edge/` and `guard/`: a static site to upload as it is to any web host;
 - `cds_link-edge-demo.html` and `cds_link-guard-demo.html`: each demo as one self-contained file.
 
-To publish the demos unlisted inside another site, as on demo.pacif.ai, use `python3 tools/demo_publish.py --into DIR`: it bundles them with the site's tabs (`--tabs`, default `demos/pacifai-tabs.json`), marks every page noindex, and writes the result into `DIR`.  `DIR` must be new, empty or a folder this tool wrote before: it replaces only what it wrote itself, and refuses any other folder, the repository, the home folder and anything above them.  Its docstring has the details.
+To publish the demos unlisted inside another site, as on demo.pacif.ai, run `python3 tools/demo_publish.py --into DIR`.  It bundles them with the site's tabs (`--tabs`, default `demos/pacifai-tabs.json`), marks every page noindex, and writes the result into `DIR`.  `DIR` must be new, empty or a folder this tool wrote before; the tool refuses any other folder, the repository, the home folder and anything above them.  Its docstring has the details.
 
-The brand text and the links between pages come from [`shared/site.js`](shared/site.js).  To host the demos at separate addresses, pass `tools/demo_bundle.py` the options `--brand`, `--edge-url`, `--guard-url` and `--home-url`, for example `make demos DEMO_BUNDLE_ARGS="--brand 'My site'"`.
+The brand text and the links between pages come from [`shared/site.js`](shared/site.js).  To change them, pass options to `tools/demo_bundle.py` through `DEMO_BUNDLE_ARGS` ([`shared/KIT.md`](shared/KIT.md) section 12), for example `make demos DEMO_BUNDLE_ARGS="--brand 'My site'"`.
 
 ## For developers
 
@@ -130,7 +128,7 @@ demos/
 ├── README.md        this file
 ├── index.html       landing page
 ├── shared/          the replay kit used by both pages:
-│                      demo.css   all styling; every colour and measure is a named token at the top
+│                      demo.css   all styling; every color and measure is a named token at the top
 │                      demo.js    the replay engine
 │                      site.js    brand text and links between pages
 │                      KIT.md     reference for page authors
@@ -164,7 +162,7 @@ demo_record --out DIR [--only ID] [--list] [--source TEXT] [--date YYYY-MM-DD]
 | Option | Effect |
 |---|---|
 | `--out DIR` | where to write `index.js` and one `<id>.js` per scenario |
-| `--only ID` | record one scenario |
+| `--only ID` | record one scenario (`index.js` is left as it was) |
 | `--list` | print the scenario ids |
 | `--source`, `--date` | the source label and date written into the files |
 
@@ -209,7 +207,7 @@ CDSDemo.addTrace({
   "title": "Dropping packets", "blurb": "one sentence",
   "explain": {                                      // the page's question-and-answer section
     "attacker": "what the attacker does, in plain words",
-    "defence":  "what the receiving end does about it",
+    "defense":  "what the receiving end does about it",
     "why":      "why that is enough, and what it costs",
     "spec":     "SPEC/PROTOCOL-edge.md, section 7"
   },
@@ -243,33 +241,34 @@ CDSDemo.addTrace({
 **Names**
 
 - A scenario `id` is lowercase letters, digits and hyphens: it starts with a letter and is 2 to 40 characters (`[a-z][a-z0-9-]{1,39}`).  It equals the file name and appears in the index.
-- The page uses the id as its `#anchor`, so it must not be one that hosting pages reserve for their own use: `settings`, `sidebar`, `customize`, `upgrade`, `downloads`, or anything starting `comment-`.
+- The page uses the id as its `#anchor`, so it must not be `index` or an anchor that hosting pages reserve for their own use: `settings`, `sidebar`, `customize`, `upgrade`, `downloads`, or anything starting `comment-`.
 
 **Lanes**
 
 - Exactly two lanes: `reference` then `attacked`, or two `compare` lanes (idle beside busy, one mode beside another).
 - Both lanes have the same event fields and the same counters, in the same order.
 
-**Events**
+**Events and time**
 
 - The event fields are the columns of a table, and the first is `t`, the time.
 - A field listed in `legend` holds one of the ids listed there, or `null`.  Every other field holds a number or `null`.
 - Rows are sorted by `t`, and every `t` lies between 0 and `time.duration`.
 - At most 6,000 rows per lane.
+- `time.playback_s`, the length of the whole replay at 1x, is 5 to 90 seconds.
 
 **Counters, series, log and markers**
 
 - A counter counts the rows that match its `where` condition (each named field equals the given id, or one of a list of ids).  With `"sum": "<field>"` it adds up that field over the matching rows instead.  `final` is the receiver's own figure, and the validator requires the count from the rows to equal it.
 - A `series` is for a value that is not a count of events, such as the rate limiter's budget or a key's age.  Points are sorted by `t`, and each value holds until the next point.  At most 2,000 points each.
 - `log` is the lane's running commentary: sorted by `t`, at most 60 entries.  Its levels are `info`, `attack` (something the attacker did), `alarm` (something the code raised) and `good`.
-- `markers` are of kind `attack`, `alarm`, `key` or `note`.
+- At most 16 `markers`, each of kind `attack`, `alarm`, `key` or `note`.
 
 **Verdict**
 
-- `outcome` is `held`, `contained` or `gap`, and matches the scenario's entry in the index.
-- There is at least one check.  For `held` and `contained` every check has `ok: true`.  For `gap` at least one check has `ok: false`: the one that states the weakness.
+- `outcome` is `held`, `contained` or `gap` (shown as "known gap"), and matches the scenario's entry in the index.
+- There is at least one check.  For `held` and `contained` every check has `ok: true`.  For `gap` at least one check, the one that states the weakness, has `ok: false`.
 
 **Text and size**
 
-- Text is finished prose: no placeholders, no leading or trailing spaces, sentences end with a full stop, and numbers use thousands separators (1,024).
+- Text is finished prose: no placeholders, no leading or trailing spaces, sentences end with a period, and numbers use thousands separators (1,024).
 - A trace file is at most 700 kB, and one demo's data at most 6 MB.

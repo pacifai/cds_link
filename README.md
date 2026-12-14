@@ -6,19 +6,19 @@
 >
 > To report a weakness, see [`SECURITY.md`](SECURITY.md).
 
-This repository holds three projects from the SL5 cross-domain solution (CDS) work at Pacifai: a secure link between an [SL5](https://sl5.org/) weight enclave and the agents that use it, a guard for the PCIe link between a host and an accelerator, and an instrument for measuring the covert channels such a link must bound.
+[SL5](https://sl5.org/) is the top level of RAND's security levels for AI model weights: protection against the most capable nation-state attackers.  A cross-domain solution (CDS) is a controlled connection between two networks of different trust.  This repository holds three projects from Pacifai's SL5 CDS work:
 
-**The edge link** (protocol version 9) is the cross-domain link.  Its main use joins a weight enclave, which holds the model weights, to an agents subnet, whose agents send the enclave requests and read its answers.  The two are usually on one local network, sometimes a wide-area one.  The same link also joins data centers to one another, or a data center to the Internet, over the open Internet or another network such as a private line.
+**The edge link** (protocol version 9) joins a *weight enclave*, the network that holds the model weights, to an *agents subnet*, whose agents send the enclave requests and read its answers.  The two are usually on one local network, sometimes a wide-area one.  The same link can also join two data centers, or a data center to the Internet.
 
-It is a pair of one-way data diodes.  Each sends fixed-size packets at a constant rate, authenticated and encrypted under keys that change about once a second, and repairs losses by erasure coding, never by acknowledgements.  The key exchange is quantum-safe (X25519 with ML-KEM-768); the older classical mode is deprecated and switched off.  The link carries one byte stream each way; the gateways that would let many agents share it belong to the application and are not built.
+It is a pair of one-way data diodes.  Each sends fixed-size packets at a constant rate, encrypted and authenticated under keys that change about once a second (an *era*).  It repairs losses with erasure coding, never with acknowledgments.  The key exchange is quantum-safe (X25519 with ML-KEM-768); the older classical mode is deprecated and switched off.  The link carries one byte stream each way; the gateways that would let many agents share it belong to the application and are not built.
 
-A channel that leaves an enclave is held to a low rate, and that rate bounds what can be exfiltrated through it; a channel that enters can be much faster.  So the agents' requests go in fast, and the model's answers come out on one channel that all the agents share: 51 kB a second of application data at its preset, or roughly 12,800 tokens a second of text.  Where only one end holds weights, as in the main use, that end's outgoing channel is the low one, and the other runs at or above its floor of 1.8 Mbit/s on the wire.  Where both ends do, as between two data centers, the forward direction runs at that floor and the backward direction at 1 Mbit/s on the wire or lower.
+A channel that leaves an enclave is held to a low rate, and that rate bounds what can be exfiltrated through it.  A channel that enters can be much faster.  So the agents' requests go in fast, and the model's answers come out on one shared channel: 51 kB a second of application data at its preset, roughly 12,800 tokens a second of text.  Where both ends hold weights, as between two data centers, both directions are limited.  The rules and floors are in [Where the link runs](SPEC/PROTOCOL-edge.md#where-the-link-runs).
 
-An enclave's limit, or a data center's, is a budget for the sum of its links.  Each link counts against it at its wire rate (128 kB a second at the limited channel's preset), or only at its application-data rate when its sender is trusted hardware; [`tools/link_budget.py`](tools/link_budget.py) totals an enclave's links.  Both bounds are proved under stated assumptions about the hardware ([`formal/`](formal), `Exfil.lean`).  In a deployment the network designers fix the rates in the link's hardware.  In this prototype they are unenforced start-up options, and whoever runs it is trusted to set every link's rates correctly.
+An enclave's limit is a budget for the sum of its links.  Each link counts against it at its wire rate (128 kB a second for the limited channel at its preset), or only at its application-data rate when its sender is trusted hardware; [`tools/link_budget.py`](tools/link_budget.py) totals an enclave's links.  Both bounds are proved under stated assumptions about the hardware ([`formal/`](formal), `Exfil.lean`).  In a deployment the rates are fixed in the link's hardware.  In this prototype they are unenforced start-up options, and whoever runs it is trusted to set them correctly.
 
-**The guard** (protocol version 10) works inside the enclave.  It sits in the PCIe link between a host and an accelerator, as a pair of devices: one at the host's root port, one at the accelerator.  Between them every byte travels in sealed cells of one size, one per cell time, under the same once-a-second key schedule.  At the accelerator's side a governor sorts what leaves into sealed output, which the host cannot read, and readable output, which is metered.  What is here is the protocol, a bit-exact C model of the datapath, the control plane as firmware, and `softguard`, which runs the two as a program; there is no hardware design yet.  The guard is left as it stands for now.
+**The guard** (protocol version 10) works inside the enclave, on the PCIe link between a host and an accelerator.  It is a pair of devices, one at the host's root port and one at the accelerator.  Between them every byte travels in *cells*: sealed packets of one size, one per cell time, keyed by the same once-a-second schedule.  At the accelerator, a *governor* sorts what leaves into sealed output, which the host cannot read, and readable output, which it meters.  What is here is the protocol, a bit-exact C model of the datapath, the control plane as firmware, and `softguard`, which runs the two as a program; there is no hardware design yet.  The guard is left as it stands for now.
 
-The two links share their key schedule, their primitives and their conventions, but no key.
+The two links share their key schedule, primitives and conventions, but no key.
 
 **The timing-channel testbed** ([`timing_channel/`](timing_channel)) measures how much a network covert channel can carry: what an unshaped path beside the edge link would leak.
 
@@ -26,8 +26,8 @@ The two links share their key schedule, their primitives and their conventions, 
 
 - **The slides**: [`docs/Overview.pptx`](docs/Overview.pptx).
 - **The protocols**: [`SPEC/PROTOCOL-edge.md`](SPEC/PROTOCOL-edge.md) for the edge link, [`SPEC/PROTOCOL-guard.md`](SPEC/PROTOCOL-guard.md) for the guard.
-- **Building and testing** both: [`docs/BUILDING.md`](docs/BUILDING.md).
-- **The demos** need no build: open [`demos/edge/index.html`](demos/edge/index.html) or [`demos/guard/index.html`](demos/guard/index.html) to watch either link under attack.  Each replays recorded runs of the code in this repository, an untouched wire beside an attacked one ([`demos/README.md`](demos/README.md)).
+- **Building and testing**: [`docs/BUILDING.md`](docs/BUILDING.md).
+- **The demos** need no build: open [`demos/edge/index.html`](demos/edge/index.html) or [`demos/guard/index.html`](demos/guard/index.html) to watch either link under attack.  Each replays recorded runs of this code, an untouched wire beside an attacked one ([`demos/README.md`](demos/README.md)).
 
 ## Layout
 
@@ -42,7 +42,7 @@ cds_link/
 │   └── REGISTERS.md          the guard's register map: all that its firmware may do to its datapath
 ├── core/                     shared by both links: C11, no allocation
 │   ├── primitives/           cryptography (by default mostly from vendored libraries), erasure code, key derivations
-│   └── include/, src/        the era exchange, long-term identities, the once-per-era key schedule
+│   └── include/, src/        the per-era key exchange, long-term identities, the key schedule
 ├── edge/                     the edge link's C peer, `cdslink`, and its tests
 ├── guard/                    the guard
 │   ├── model/                the bit-exact C model of the datapath: what will be hardware
@@ -51,14 +51,15 @@ cds_link/
 │   └── tests/                unit tests, a guard pair in one process, the threat suite, a two-process demo
 ├── ref_python/               the Python references the C is checked against byte for byte
 ├── formal/                   Lean 4 proofs of both protocols' properties
-├── demos/                    replay demos of both links: recorded runs, an untouched wire beside an attacked one
+├── demos/                    replay demos of both links
 ├── tools/                    link_budget.py (what can leave an enclave by its edge links), rcalc.py (the guard's
 │                             budgets), guard_keygen (key files), tlp.py (TLP streams), demo_check.py,
 │                             demo_bundle.py and demo_publish.py (the demos' validator, packager and publisher)
-├── timing_channel/           a testbed that measures how much a network covert channel can carry
+├── timing_channel/           the covert-channel testbed
 ├── docs/                     the slides (Overview.pptx and a conference talk), and the build and test guide
-├── data/                     threat-suite and benchmark output saved from one cloud machine on 2026-11-24, before
-│                             classical mode was switched off (so the edge suite ran it first)
+├── data/                     threat-suite and benchmark output from one cloud machine on 2026-11-24, before
+│                             classical mode was switched off (so the edge suite ran it first), and before
+│                             the vendored libraries became the default (so its timings are the in-house code's)
 ├── cds_link.xcworkspace      the Xcode workspace
 └── secure_cds_C.xcodeproj    the Xcode project: the folders above, and schemes all, test, guard and proofs that run `make`
 ```

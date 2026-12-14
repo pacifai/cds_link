@@ -19,7 +19,18 @@ static void start(void)
     key_both(true);
 }
 
-/* Moves every TLP waiting at `to` out and counts them; checks each against test_mwr(seed + index). */
+/*
+ * Write number i of a test stream: test_mwr to 0x1000 + 4096 i, words[i] words, pattern seed + i.
+ * push_writes offers the next ones until `from` refuses; drain takes them out at the far side.
+ */
+static void push_writes(datapath_t *from, unsigned *sent, unsigned count, const unsigned *words, uint32_t seed)
+{
+    while (*sent < count && dp_push_tlp(from, tlp, test_mwr(tlp, 0x1000 + 4096ull * *sent, words[*sent], seed + *sent))) {
+        (*sent)++;
+    }
+}
+
+/* Moves every TLP waiting at `to` out and counts them, checking each against the stream. */
 static unsigned drain(datapath_t *to, unsigned first_index, uint32_t seed, const unsigned *words)
 {
     unsigned n = 0;
@@ -77,12 +88,8 @@ static void test_tlps_cross_intact(void)
     }
     unsigned sent_h = 0, sent_a = 0, got_a = 0, got_h = 0;
     for (unsigned t = 0; t < 4000 && (got_a < COUNT || got_h < COUNT); t++) {
-        while (sent_h < COUNT && dp_push_tlp(H, tlp, test_mwr(tlp, 0x1000 + 4096ull * sent_h, words[sent_h], 100 + sent_h))) {
-            sent_h++;
-        }
-        while (sent_a < COUNT && dp_push_tlp(A, tlp, test_mwr(tlp, 0x1000 + 4096ull * sent_a, words[sent_a], 700 + sent_a))) {
-            sent_a++;
-        }
+        push_writes(H, &sent_h, COUNT, words, 100);
+        push_writes(A, &sent_a, COUNT, words, 700);
         tick();
         got_a += drain(A, got_a, 100, words);
         got_h += drain(H, got_h, 700, words);
@@ -147,9 +154,7 @@ static void test_flow_control(void)
     }
     unsigned sent = 0, received = 0;
     for (unsigned t = 0; t < 400; t++) {                    /* the accelerator side takes nothing */
-        while (sent < COUNT && dp_push_tlp(H, tlp, test_mwr(tlp, 0x1000 + 4096ull * sent, 1024, 300 + sent))) {
-            sent++;
-        }
+        push_writes(H, &sent, COUNT, words, 300);
         tick();
     }
     csr_counters(H, &n);
@@ -165,9 +170,7 @@ static void test_flow_control(void)
     CHECK(n.tx_fill > 50);
 
     for (unsigned t = 0; t < 4000 && received < COUNT; t++) {       /* now it takes them */
-        while (sent < COUNT && dp_push_tlp(H, tlp, test_mwr(tlp, 0x1000 + 4096ull * sent, 1024, 300 + sent))) {
-            sent++;
-        }
+        push_writes(H, &sent, COUNT, words, 300);
         tick();
         received += drain(A, received, 300, words);
     }
@@ -204,6 +207,17 @@ static void test_no_data_under_k0(void)
     CHECK(!st.rx_keyed);
 }
 
+/* Gives the host-to-accelerator direction a next key (the receiver first, as READY guarantees) and arms it. */
+static void switch_h2a_key(uint32_t seed)
+{
+    uint8_t key[32], salt[4];
+    fill_pattern(key, 32, seed);
+    fill_pattern(salt, 4, seed + 1);
+    csr_slot_write(A, DIR_RX, key, salt, true);
+    csr_slot_write(H, DIR_TX, key, salt, true);
+    csr_slot_arm(H);
+}
+
 /* Whether `needle` occurs anywhere in the datapath's memory. */
 static bool holds(const datapath_t *dp, const void *needle, size_t n)
 {
@@ -235,9 +249,7 @@ static void test_key_handover(void)
     unsigned sent = 0, received = 0;
     for (unsigned era = 1; era <= 3; era++) {
         for (unsigned t = 0; t < 20; t++) {
-            while (sent < COUNT && dp_push_tlp(H, tlp, test_mwr(tlp, 0x1000 + 4096ull * sent, 700, 500 + sent))) {
-                sent++;
-            }
+            push_writes(H, &sent, COUNT, words, 500);
             tick();
             received += drain(A, received, 500, words);
         }
@@ -369,16 +381,9 @@ static void test_what_ends_a_run(void)
             fill_pattern(held, sizeof held, 77);            /* a TLP that is not a cell, slipped in between */
             dp_rx_cell(A, held);
             break;
-        case W_DROP_BEFORE_SWITCH: {
-            /* The last cell under the old key is dropped; the next is the first under a new key. */
-            uint8_t key[32], salt[4];
-            fill_pattern(key, 32, 140);
-            fill_pattern(salt, 4, 141);
-            csr_slot_write(A, DIR_RX, key, salt, true);
-            csr_slot_write(H, DIR_TX, key, salt, true);
-            csr_slot_arm(H);
+        case W_DROP_BEFORE_SWITCH:
+            switch_h2a_key(140);            /* the last cell under the old key is dropped; the next is under a new key */
             break;
-        }
         default:
             break;
         }
@@ -406,7 +411,6 @@ static void test_what_ends_a_run(void)
 static void test_drop_before_key_change(void)
 {
     enum { WORDS = (CELL_BODY_BYTES - 12) / 4 };            /* 12-byte header + 4064 bytes = one whole cell body */
-    uint8_t key[32], salt[4];
     start();
     for (unsigned i = 0; i < 6; i++) {
         CHECK(dp_push_tlp(H, tlp, test_mwr(tlp, 0x1000 + 4096ull * i, WORDS, 60 + i)));
@@ -418,11 +422,7 @@ static void test_drop_before_key_change(void)
     for (unsigned i = 0; i < 2; i++) {                      /* writes 2 and 3 are dropped on the hop */
         CHECK(dp_tx_cell(H, cell));
     }
-    fill_pattern(key, 32, 150);
-    fill_pattern(salt, 4, 151);
-    csr_slot_write(A, DIR_RX, key, salt, true);
-    csr_slot_write(H, DIR_TX, key, salt, true);
-    csr_slot_arm(H);
+    switch_h2a_key(150);
     for (unsigned i = 0; i < 4; i++) {                      /* writes 4 and 5, under the new key */
         CHECK(dp_tx_cell(H, cell));
         dp_rx_cell(A, cell);

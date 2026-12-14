@@ -25,11 +25,10 @@
  *     agreement or key derivation
  *   - (Linux only) runs only on its own CPU core, separate from the engine
  *     and receive threads.
- * The first two items above are requested, and a prominent warning is printed
- * if either cannot be had: the program still runs (so it can be tried without
- * root), but a sender that can be delayed by other work shows those delays on
- * the wire.  The core is requested, and a warning is printed if it cannot be
- * had (e.g. macOS cannot pin a thread to a core).
+ * Priority, locked memory and the core are requested, with a warning if one
+ * cannot be had (macOS, for one, cannot pin a thread to a core).  The program
+ * still runs, so it can be tried without root, but delays to the sender
+ * then show on the wire.
  *
  * Limitation: the operating system may still run other work on the sender's
  * core.  Mitigate by reserving the core at boot (Linux kernel parameters
@@ -210,23 +209,19 @@ static void leave_out_ct(sender_t *sender, uint64_t era)
  * era whose snapshot was late, until it comes.  Constant work: at most two
  * copies of a snapshot, no waiting.
  *
- * The data key changes only here, at the first block of an era, and it
- * follows what the receiver can hold.  K_era's CT is the last item of the
- * carousel of the snapshot of the era before.  If that snapshot is the one
- * held and its carousel has gone out in full since it was taken, CT(era) is
- * on the wire and the receiver may hold K_era, so the era must be sealed
- * under it: a receiver that holds an era's key opens the era's data rows
- * under that key alone (4.2), and decoys under K0 would fail there and
- * their blocks be counted lost.  Otherwise the receiver cannot hold K_era:
- * the era is sealed under K0, so it carries decoys, not data, and CT(era)
- * is left out of the carousel.  At the engine's pace the first case always
- * holds, as every era has room for two carousel passes (PROTOCOL-edge.md
- * 3.1); the second happens only after the engine was held up (6.3).
+ * The data key changes only here, and it follows what the receiver can
+ * hold.  CT(era) is the last item of the previous era's carousel.  If that
+ * carousel went out in full, the receiver may hold K_era and opens the era's
+ * data rows under it alone (PROTOCOL-edge.md 4.2), so the era must be sealed
+ * under K_era.  Otherwise the receiver cannot hold K_era: the era is sealed
+ * under K0, carries decoys, and CT(era) is left out of the carousel.  At the
+ * engine's pace the first case always holds, as every era has room for two
+ * carousel passes (3.1); the second happens only after the engine was held
+ * up (6.3).
  *
- * A snapshot that comes late, during its era, is taken for its carousel,
- * which puts the next era's CT on the wire, and for its next_key, but not
- * for its data key: the era goes on under the key it began with, as the
- * receiver cannot have the late snapshot's CT(era) yet.
+ * A snapshot that comes late, during its era, is taken for its carousel
+ * (which puts the next era's CT on the wire) and its next_key, but not its
+ * data key: the receiver cannot have its CT(era) yet.
  */
 static void begin_era(sender_t *sender, uint64_t era)
 {
@@ -244,10 +239,9 @@ static void begin_era(sender_t *sender, uint64_t era)
             memcpy(sender->data_key, ct_out ? sender->snap.data_key : K0, 32);
             sender->snap_late = false;
         } else {
-            /* Late: the era is sealed under the key the snapshot of the era before prepared for it (its
-             * next_key), if that is the one held, and the old carousel keeps repeating.  A snapshot of the
-             * era before that is not the one held (the engine prepares each era once, so it is newer) is
-             * better, but has never been sent, so not its CT(era). */
+            /* Late: seal under the previous era's next_key if the held snapshot prepared it, and keep
+             * repeating the old carousel.  A newer snapshot of the previous era than the one held is
+             * taken, but its CT(era) has never been sent, so the era stays under K0. */
             if (ok && fresh.era + 1 == era && !(sender->have_snap && sender->snap.era == fresh.era)) {
                 take_snapshot(sender, &fresh);
                 ct_out = false;
@@ -444,34 +438,29 @@ static void *sender_thread(void *sender_arg)
             prepare(sender, clock.counter);   /* the counter moved: seal the packet for the new one */
         }
 
-        /* A counter the counter file has not reserved is never sent: after a crash it could be
-         * sent again (PROTOCOL-edge.md 5.1).  Only a counter file that cannot be written gets here. */
         if (clock.counter >= atomic_load(&sender->counter_limit)) {
+            /* A counter the counter file has not reserved is never sent: after a crash it could be
+             * sent again (PROTOCOL-edge.md 5.1).  Only a counter file that cannot be written gets here. */
             sender->stats.unreserved_ticks++;
             clock.last_send_ns = now_ns();
-            clock.counter++;
-            atomic_store(&sender->tx_counter, clock.counter);
-            prepare(sender, clock.counter);
-            continue;
-        }
+        } else {
+            /* Errors are counted, not acted on: a one-way sender carries on.  MSG_DONTWAIT: a full
+             * socket buffer costs this tick's packet, never a wait on the paced thread. */
+            if (send(sender->socket_fd, sender->packet, sender->channel->packet_bytes, MSG_DONTWAIT)
+                != (ssize_t)sender->channel->packet_bytes) {
+                sender->stats.send_errors++;
+            }
+            clock.last_send_ns = now_ns();
 
-        /* A one-way sender carries on whatever the network reports.  MSG_DONTWAIT: a full socket
-         * buffer costs this tick's packet, never a wait on the paced thread. */
-        if (send(sender->socket_fd, sender->packet, sender->channel->packet_bytes, MSG_DONTWAIT)
-            != (ssize_t)sender->channel->packet_bytes) {
-            sender->stats.send_errors++;
-        }
-        clock.last_send_ns = now_ns();
-
-        /* Statistics for the packet just sent (its plaintext is still in the block). */
-        int64_t lateness_ns = clock.last_send_ns - clock.deadline_ns;
-        sender->stats.packets++;
-        count_sent_symbol(sender, clock.counter);
-        if (lateness_ns > clock.half_interval) {
-            sender->stats.late_packets++;
-        }
-        if (lateness_ns > sender->stats.worst_lateness_ns) {
-            sender->stats.worst_lateness_ns = lateness_ns;
+            int64_t lateness_ns = clock.last_send_ns - clock.deadline_ns;
+            sender->stats.packets++;
+            count_sent_symbol(sender, clock.counter);
+            if (lateness_ns > clock.half_interval) {
+                sender->stats.late_packets++;
+            }
+            if (lateness_ns > sender->stats.worst_lateness_ns) {
+                sender->stats.worst_lateness_ns = lateness_ns;
+            }
         }
 
         /* Prepare the packet for the next tick now, while there is time. */
@@ -519,7 +508,7 @@ int sender_start(sender_t *sender, const sender_config_t *config)
     sender->channel = config->channel;
     sender->block.block_id = UINT64_MAX;                  /* no block built yet: the first counter forces a build */
     atomic_init(&sender->tx_counter, config->first_counter);
-    atomic_init(&sender->tx_era, config->first_counter / ((uint64_t)sender->channel->m * sender->channel->era_blocks));
+    atomic_init(&sender->tx_era, config->first_counter / era_packets(sender->channel));
     atomic_init(&sender->counter_limit, config->counter_limit);
     stream_init(&sender->stream);
     if (!rs_init(&sender->rs, sender->channel->k, sender->channel->m)) {

@@ -3,22 +3,18 @@
  *
  *   demo_record --out DIR [--only ID] [--list] [--source TEXT] [--date YYYY-MM-DD]
  *
- * Each scenario follows one scenario of the threat suite (test_threats.c) and runs it twice on a
- * guard pair built by guard_test.h: the cycle model of each guard's datapath (model/) with its own
- * firmware (fw/), both in this process, joined by a simulated wire, with the harness's default
- * firmware cost (fw_delay_t: each pass and each era's ML-KEM work take cell times).  The
- * reference lane and the attacked lane have the same configuration, the same seeds and the same
- * traffic; only the adversary differs (or, for a hostile end, how that end behaves).
+ * Each scenario follows one of the threat suite (test_threats.c) and runs it twice, as two
+ * "lanes", on the guard pair of guard_test.h (datapath model plus firmware, a simulated wire, the
+ * default firmware cost).  Both lanes share configuration, seeds and traffic; only the adversary
+ * differs (or, for a hostile end, how that end behaves).
  *
- * What is written down is what the code did: each cell's kind comes from the sending datapath's
- * own counters, each receiving decision from the receiving datapath's counters and lane state,
- * each run and key event from the firmware's own event callback, and each counter's final value
- * from the guards' counters.  The adversary is the only code here that touches a cell, and it sees
- * only what is on the wire.  Every condition a verdict states is tested; if one that should hold
- * does not, the scenario's file is not written and the program exits 1.
+ * What is written down is what the code did: cell kinds and receive decisions come from the
+ * datapaths' counters and lane state, run and key events from the firmware's event callback.  The
+ * adversary is the only code that touches a cell, and it sees only the wire.  Every condition a
+ * verdict states is tested; if one fails, that scenario's file is not written and the exit is 1.
  *
- * The tick (rec_tick) is pair_tick() of guard_test.h with observation added: the same calls in
- * the same order.  A self-check at start-up runs both side by side and compares every cell.
+ * rec_tick() is pair_tick() with observation added: the same calls in the same order.  A
+ * self-check at start-up runs both side by side and compares every cell.
  *
  * Output: DIR/index.js and DIR/<id>.js, in the trace format of demos/README.md.  Deterministic:
  * no clock, no network, nothing random but the seeded generators.
@@ -31,7 +27,18 @@
 enum { ERA = 64, BRINGUP = 16, GRACE = 2, KEY_LIMIT = (1 + GRACE) * ERA, UP_WITHIN = 6 * BRINGUP };
 enum { MAX_TICKS = 1200, MAX_LOG = 60, MAX_MARKERS = 16, MAX_CHECKS = 12 };
 
-#define NUL INT64_MIN
+#define NUL INT64_MIN                   /* "no value": written as JSON null */
+
+/* realloc, or exit: the recorder has no use for a partial trace. */
+static void *grow(void *p, size_t bytes)
+{
+    p = realloc(p, bytes);
+    if (p == NULL) {
+        fprintf(stderr, "demo_record: out of memory\n");
+        exit(2);
+    }
+    return p;
+}
 
 /* ------------------------------------------------------------------------ */
 /* Text                                                                     */
@@ -74,11 +81,7 @@ static void sb_raw(sb_t *b, const char *text, size_t length)
 {
     if (b->n + length + 1 > b->cap) {
         b->cap = (b->n + length + 1) * 2;
-        b->s   = realloc(b->s, b->cap);
-        if (b->s == NULL) {
-            fprintf(stderr, "demo_record: out of memory\n");
-            exit(2);
-        }
+        b->s   = grow(b->s, b->cap);
     }
     memcpy(b->s + b->n, text, length);
     b->n += length;
@@ -101,7 +104,7 @@ static void sb_printf(sb_t *b, const char *fmt, ...)
     sb_raw(b, buf, (size_t)n);
 }
 
-/* A JSON string: escapes ", \, control characters, and <, > and & as <, >, &. */
+/* A JSON string: escapes ", \ and control characters, and <, > and & as \u00XX (safe inside a <script>). */
 static void sb_str(sb_t *b, const char *text)
 {
     sb_put(b, "\"");
@@ -281,7 +284,7 @@ typedef struct {
     uint64_t dig[MAX_TICKS][2];         /* a digest of each cell sent: to compare the lanes before the attack */
     unsigned flags[MAX_TICKS][2];       /* the header flags of each cell sent, as an observer reads them      */
     uint64_t ticks;
-} lane_t_;
+} lane_t_;                              /* the trailing _ keeps it apart from the datapath's lane_t */
 
 typedef struct {
     int64_t     t;
@@ -296,7 +299,7 @@ typedef struct {
 
 typedef struct {
     const char *id, *group, *title, *blurb, *outcome;
-    const char *attacker, *defence, *why, *spec;
+    const char *attacker, *defense, *why, *spec;
     uint32_t    seed;
     int         playback_s;
     lane_t_     lanes[2];
@@ -322,11 +325,7 @@ static row_t *new_row(int64_t t, int ev)
 {
     if (L->nrows == L->cap) {
         L->cap  = L->cap ? 2 * L->cap : 4096;
-        L->rows = realloc(L->rows, L->cap * sizeof *L->rows);
-        if (L->rows == NULL) {
-            fprintf(stderr, "demo_record: out of memory\n");
-            exit(2);
-        }
+        L->rows = grow(L->rows, L->cap * sizeof *L->rows);
     }
     row_t *r = &L->rows[L->nrows++];
     for (int f = 0; f < NF; f++) {
@@ -409,10 +408,7 @@ static void series_point(unsigned which, int64_t t, int64_t value)
     }
     if (s->n == s->cap) {
         s->cap = s->cap ? 2 * s->cap : 256;
-        s->pts = realloc(s->pts, s->cap * sizeof *s->pts);
-        if (s->pts == NULL) {
-            exit(2);
-        }
+        s->pts = grow(s->pts, s->cap * sizeof *s->pts);
     }
     s->pts[s->n][0] = t;
     s->pts[s->n][1] = value;
@@ -470,6 +466,14 @@ typedef struct {
     int     wire;
 } wcell_t;
 
+/* Puts `cell` on the wire unchanged, marked `wire` (W_*). */
+static void pass(const uint8_t cell[CELL_WIRE_BYTES], const cmeta_t *m, wcell_t *out, int wire)
+{
+    memcpy(out->cell, cell, CELL_WIRE_BYTES);
+    out->m    = *m;
+    out->wire = wire;
+}
+
 /* An adversary on the wire: given the cell guard `from` just sent, writes what arrives instead. */
 typedef unsigned (*adversary_t)(int from, const uint8_t cell[CELL_WIRE_BYTES], const cmeta_t *m,
                                 wcell_t out[WIRE_OUT_MAX]);
@@ -492,6 +496,12 @@ static const int GUARD_INDEX[2] = { HOST, ACC };
 static const char *const GUARD_NAME[2] = { "host guard", "accelerator guard" };
 static const char *const GUARD_CAP[2] = { "The host guard", "The accelerator guard" };
 
+static bool is_run_end(fw_event_t event)
+{
+    return event == FW_END_TAG || event == FW_END_PROTOCOL || event == FW_END_KEY_EXHAUSTED
+        || event == FW_END_PEER_RESTART || event == FW_END_K0_TOO_LONG || event == FW_END_KEY_LATE;
+}
+
 /* Runs that ended, at one guard, for any reason. */
 static uint64_t ends(int who)
 {
@@ -505,8 +515,7 @@ static void on_event(void *context, fw_event_t event)
     int     g    = *(const int *)context;
     int     what = (int)event;
     int64_t t    = (int64_t)P.ticks;
-    bool    end  = event == FW_END_TAG || event == FW_END_PROTOCOL || event == FW_END_KEY_EXHAUSTED
-               || event == FW_END_PEER_RESTART || event == FW_END_K0_TOO_LONG || event == FW_END_KEY_LATE;
+    bool    end  = is_run_end(event);
     if (event == FW_END_PROTOCOL && R.scripted_restart) {
         what               = WH_RESTART;
         R.scripted_restart = false;
@@ -581,12 +590,29 @@ static void on_event(void *context, fw_event_t event)
     }
 }
 
+/* A row for one cell sent by guard `from`; the caller fills F_RX if it reached the receiver. */
+static row_t *cell_row(int64_t t, int from, const uint8_t cell[CELL_WIRE_BYTES], const cmeta_t *m, int wire)
+{
+    unsigned flags;
+    row_t   *row    = new_row(t, EV_CELL);
+    row->v[F_DIR]   = from;
+    row->v[F_RUN]   = m->run;
+    row->v[F_KEY]   = m->key;
+    row->v[F_POS]   = m->pos;
+    row->v[F_SENT]  = m->sent;
+    row->v[F_KIND]  = m->kind < 0 ? NUL : m->kind;
+    row->v[F_WIRE]  = wire;
+    row->v[F_FLAGS] = cell_flags(cell, &flags) ? (int64_t)flags : NUL;
+    row->v[F_SIZE]  = CELL_WIRE_BYTES;
+    return row;
+}
+
 /* Delivers one cell from guard `from` to the other and records what the receiver did with it. */
 static void deliver(int from, const wcell_t *w, int64_t t)
 {
-    datapath_t    *r  = &P.g[1 - from]->dp;
-    csr_counters_t b  = r->n;
-    bool           d0 = r->rx.dead;
+    datapath_t    *r          = &P.g[1 - from]->dp;
+    csr_counters_t b          = r->n;              /* counters before */
+    bool           was_dead   = r->rx.dead;
     unsigned       flags;
 
     dp_rx_cell(r, w->cell);
@@ -603,11 +629,11 @@ static void deliver(int from, const wcell_t *w, int64_t t)
         }
     } else if (r->n.rx_rejected != b.rx_rejected) {
         bool hello = cell_flags(w->cell, &flags) && (flags & CELL_FLAG_HELLO) != 0;
-        if (!d0 && r->rx.dead) {
+        if (!was_dead && r->rx.dead) {
             rx = (r->alarms & ALARM_KEY_EXHAUSTED) && !(r->alarms & ALARM_TAG) ? RX_LIMIT : RX_ENDED;
         } else if (hello) {
             rx = RX_BADHELLO;
-        } else if (d0) {
+        } else if (was_dead) {
             rx = RX_CLOSED;
         } else {
             rx = RX_EARLY;
@@ -616,33 +642,13 @@ static void deliver(int from, const wcell_t *w, int64_t t)
         rx = RX_PROTOCOL;               /* malformed: the run ended without a count */
     }
 
-    row_t *row      = new_row(t, EV_CELL);
-    row->v[F_DIR]   = from;
-    row->v[F_RUN]   = w->m.run;
-    row->v[F_KEY]   = w->m.key;
-    row->v[F_POS]   = w->m.pos;
-    row->v[F_SENT]  = w->m.sent;
-    row->v[F_KIND]  = w->m.kind < 0 ? NUL : w->m.kind;
-    row->v[F_WIRE]  = w->wire;
-    row->v[F_RX]    = rx;
-    row->v[F_FLAGS] = cell_flags(w->cell, &flags) ? (int64_t)flags : NUL;
-    row->v[F_SIZE]  = CELL_WIRE_BYTES;
+    cell_row(t, from, w->cell, &w->m, w->wire)->v[F_RX] = rx;
 }
 
 /* A cell the adversary took off the wire: it never reached the receiver. */
 static void dropped(int from, const uint8_t cell[CELL_WIRE_BYTES], const cmeta_t *m, int64_t t)
 {
-    unsigned flags;
-    row_t   *row    = new_row(t, EV_CELL);
-    row->v[F_DIR]   = from;
-    row->v[F_RUN]   = m->run;
-    row->v[F_KEY]   = m->key;
-    row->v[F_POS]   = m->pos;
-    row->v[F_SENT]  = m->sent;
-    row->v[F_KIND]  = m->kind;
-    row->v[F_WIRE]  = W_DROPPED;
-    row->v[F_FLAGS] = cell_flags(cell, &flags) ? (int64_t)flags : NUL;
-    row->v[F_SIZE]  = CELL_WIRE_BYTES;
+    cell_row(t, from, cell, m, W_DROPPED);
 }
 
 static void touched(int64_t t)
@@ -710,9 +716,7 @@ static void rec_tick(void)
         if (R.adv[from] != NULL) {
             n = R.adv[from](from, cell, &m, out);
         } else {
-            memcpy(out[0].cell, cell, CELL_WIRE_BYTES);
-            out[0].m    = m;
-            out[0].wire = W_OK;
+            pass(cell, &m, &out[0], W_OK);
         }
         for (unsigned i = 0; i < n; i++) {
             deliver(from, &out[i], t);
@@ -773,6 +777,19 @@ static void default_pair(uint32_t seed)
     pair_default_config(&h, ROLE_HOST);
     pair_default_config(&a, ROLE_ACCELERATOR);
     pair_begin(&h, &a, seed);
+}
+
+/* A row for TLPs above the cells: `n` of `kind`, `bytes` in all (or NUL), at `guard`. */
+static row_t *tlp_row(int64_t t, int what, int dir, int guard, int64_t kind, int64_t n, int64_t bytes)
+{
+    row_t *r      = new_row(t, EV_TLP);
+    r->v[F_WHAT]  = what;
+    r->v[F_DIR]   = dir;
+    r->v[F_GUARD] = guard;
+    r->v[F_KIND]  = kind;
+    r->v[F_N]     = n;
+    r->v[F_BYTES] = bytes;
+    return r;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -838,13 +855,7 @@ static void flow_receive(flow_t *f, int to, int64_t t)
         f->delivered++;
     }
     if (count > 0) {
-        row_t *r      = new_row(t, EV_TLP);
-        r->v[F_WHAT]  = WH_DELIVERED;
-        r->v[F_DIR]   = 1 - to;
-        r->v[F_GUARD] = to;
-        r->v[F_KIND]  = K_WRITE;
-        r->v[F_N]     = (int64_t)count;
-        r->v[F_BYTES] = (int64_t)bytes;
+        tlp_row(t, WH_DELIVERED, 1 - to, to, K_WRITE, (int64_t)count, (int64_t)bytes);
     }
 }
 
@@ -929,6 +940,18 @@ static const row_t *first_row(const lane_t_ *lane, int ev, int field, int64_t va
     return NULL;
 }
 
+/* A cell time for the text, or "none". */
+static const char *when(int64_t t)
+{
+    return t != NUL ? N((uint64_t)t) : "none";
+}
+
+/* The verdict's time: when the link was up again, else the end of the recording. */
+static int64_t verdict_time(int64_t up)
+{
+    return up != NUL ? up : (int64_t)T->duration;
+}
+
 /* The host's first link-up at or after t, or NUL. */
 static int64_t link_up_after(int64_t t)
 {
@@ -955,6 +978,7 @@ static void common_params(void)
 
 enum { TAMPER_AT = 160 };
 
+/* The wire adversary's state.  at, at2: when to act; done: actions taken so far. */
 static struct {
     test_rng_t rng;
     int64_t    at, at2;
@@ -967,11 +991,12 @@ static struct {
     int        kind_hit[4];
 } adv;
 
-static void pass(const uint8_t cell[CELL_WIRE_BYTES], const cmeta_t *m, wcell_t *out, int wire)
+/* Notes one action on the cell `m` describes. */
+static void adv_acted(const cmeta_t *m)
 {
-    memcpy(out->cell, cell, CELL_WIRE_BYTES);
-    out->m    = *m;
-    out->wire = wire;
+    adv.acted_at[adv.done]   = m->sent;
+    adv.pos_hit[adv.done]    = (uint64_t)m->pos;
+    adv.kind_hit[adv.done++] = m->kind;
 }
 
 /* One bit of one sealed cell flipped, at a position the generator picks. */
@@ -984,9 +1009,7 @@ static unsigned adv_alter(int from, const uint8_t cell[CELL_WIRE_BYTES], const c
         unsigned bit  = test_rng_u32(&adv.rng) % 8;
         out[0].cell[byte] ^= (uint8_t)(1u << bit);
         out[0].wire = W_ALTERED;
-        adv.acted_at[adv.done]  = m->sent;
-        adv.pos_hit[adv.done]   = (uint64_t)m->pos;
-        adv.kind_hit[adv.done++] = m->kind;
+        adv_acted(m);
         touched(m->sent);
         lane_log(m->sent, 1, "The attacker flips bit %u of byte %s of a host-to-accelerator cell.", bit, N(byte));
     }
@@ -997,9 +1020,7 @@ static unsigned adv_drop(int from, const uint8_t cell[CELL_WIRE_BYTES], const cm
 {
     if (adv.done == 0 && m->sent >= adv.at) {
         dropped(from, cell, m, m->sent);
-        adv.acted_at[adv.done]   = m->sent;
-        adv.pos_hit[adv.done]    = (uint64_t)m->pos;
-        adv.kind_hit[adv.done++] = m->kind;
+        adv_acted(m);
         touched(m->sent);
         lane_log(m->sent, 1, "The attacker removes one host-to-accelerator cell from the wire.");
         return 0;
@@ -1022,27 +1043,21 @@ static unsigned adv_replay(int from, const uint8_t cell[CELL_WIRE_BYTES], const 
     if (adv.done == 0 && m->sent >= adv.at) {
         pass(cell, m, &out[0], W_OK);
         pass(cell, m, &out[1], W_REPEATED);
-        adv.acted_at[adv.done]   = m->sent;
-        adv.pos_hit[adv.done]    = (uint64_t)m->pos;
-        adv.kind_hit[adv.done++] = m->kind;
+        adv_acted(m);
         touched(m->sent);
         lane_log(m->sent, 1, "The attacker sends one host-to-accelerator cell twice.");
         return 2;
     }
     if (adv.done == 1 && m->sent >= adv.at2) {
         pass(cell, m, &adv.held[0], W_SWAPPED);
-        adv.holding              = true;
-        adv.acted_at[adv.done]   = m->sent;
-        adv.pos_hit[adv.done]    = (uint64_t)m->pos;
-        adv.kind_hit[adv.done++] = m->kind;
+        adv.holding = true;
+        adv_acted(m);
         lane_log(m->sent, 1, "The attacker holds back one host-to-accelerator cell to swap it with the next.");
         return 0;
     }
     pass(cell, m, &out[0], W_OK);
     return 1;
 }
-
-static int64_t write_lost_runs(const flow_t *f) { return f->gaps; }
 
 static uint64_t run_tamper_lane(adversary_t adversary, uint32_t seed, unsigned ticks)
 {
@@ -1064,7 +1079,7 @@ static void tamper_finish_lane(void)
     REQUIRE(R.kind_mismatch == 0);
     summary("Writes delivered", "%s host to accelerator, %s back", N(H2A.delivered), N(A2H.delivered));
     summary("Wrong writes delivered", "%s", N(H2A.wrong + A2H.wrong));
-    summary("Writes lost with an ended run", "%s", N((uint64_t)(write_lost_runs(&H2A) + write_lost_runs(&A2H))));
+    summary("Writes lost with an ended run", "%s", N((uint64_t)H2A.gaps + A2H.gaps));
     summary("Runs", "%s", N(P.g[HOST]->fw.events[FW_RUN_START]));
 }
 
@@ -1075,22 +1090,19 @@ typedef struct {
     uint64_t rejected_att, rejected_ref, delivered_ref, delivered_att;
 } wire_facts_t;
 
-static void tamper_record(adversary_t adversary, unsigned ticks, wire_facts_t *f, const char *ref_note,
-                          const char *att_note)
+/* The reference lane's facts, from the pair just run. */
+static void note_reference_facts(wire_facts_t *f)
 {
-    lane_begin(0, "reference", "reference", "Untouched wire", ref_note);
-    T->duration = run_tamper_lane(NULL, T->seed, ticks);
-    tamper_finish_lane();
-    REQUIRE(H2A.wrong + A2H.wrong == 0);
     f->runs_ref      = P.g[HOST]->fw.events[FW_RUN_START];
     f->tags_ref      = both(get_tags);
     f->ends_ref      = ends(HOST) + ends(ACC);
     f->rejected_ref  = both(get_rejected);
     f->delivered_ref = H2A.delivered + A2H.delivered;
+}
 
-    lane_begin(1, "attacked", "attacked", "Attacked wire", att_note);
-    run_tamper_lane(adversary, T->seed, ticks);
-    tamper_finish_lane();
+/* The attacked lane's facts, from the pair just run. */
+static void note_attacked_facts(wire_facts_t *f)
+{
     f->h2a           = H2A;
     f->a2h           = A2H;
     f->runs_att      = P.g[HOST]->fw.events[FW_RUN_START];
@@ -1099,9 +1111,30 @@ static void tamper_record(adversary_t adversary, unsigned ticks, wire_facts_t *f
     f->protocol_att  = P.g[HOST]->fw.events[FW_END_PROTOCOL] + P.g[ACC]->fw.events[FW_END_PROTOCOL];
     f->rejected_att  = both(get_rejected);
     f->delivered_att = H2A.delivered + A2H.delivered;
-    common_params();
+}
+
+/* The parameter every scenario with two-way checked traffic states. */
+static void traffic_param(void)
+{
     param("Traffic", "a write of 4 to 1,200 bytes every 2 cell times from the host and every 3 from the accelerator, "
           "each checked on arrival");
+}
+
+static void tamper_record(adversary_t adversary, unsigned ticks, wire_facts_t *f, const char *ref_note,
+                          const char *att_note)
+{
+    lane_begin(0, "reference", "reference", "Untouched wire", ref_note);
+    T->duration = run_tamper_lane(NULL, T->seed, ticks);
+    tamper_finish_lane();
+    REQUIRE(H2A.wrong + A2H.wrong == 0);
+    note_reference_facts(f);
+
+    lane_begin(1, "attacked", "attacked", "Attacked wire", att_note);
+    run_tamper_lane(adversary, T->seed, ticks);
+    tamper_finish_lane();
+    note_attacked_facts(f);
+    common_params();
+    traffic_param();
 }
 
 /* The checks every wire scenario that ends a run shares.  Returns the cell time the link was up again. */
@@ -1125,7 +1158,7 @@ static int64_t tamper_checks(const wire_facts_t *f, int64_t attack_t, const char
     check(f->protocol_att == 0, "No protocol alarm: the tag check caught it before anything was unpacked.");
     int64_t up = link_up_after(attack_t);
     check(up != NUL && f->runs_att == f->runs_ref + new_runs,
-          "A new run with new keys was up at cell time %s, and writes flowed again.", up != NUL ? N((uint64_t)up) : "none");
+          "A new run with new keys was up at cell time %s, and writes flowed again.", when(up));
     return up;
 }
 
@@ -1157,9 +1190,9 @@ static void scenario_alter_cell(void)
              "One bit was flipped at cell time %s. The accelerator guard refused that cell and %s of the ended run, "
              "and the pair was up again under new keys at cell time %s. The attacked wire delivered %s writes, all "
              "intact, against %s on the untouched wire; %s lost in flight with the run.",
-             N((uint64_t)at), plural(refused_after > 0 ? refused_after - 1 : 0, "more", "more"), up != NUL ? N((uint64_t)up) : "none",
+             N((uint64_t)at), plural(refused_after > 0 ? refused_after - 1 : 0, "more", "more"), when(up),
              N(f.delivered_att), N(f.delivered_ref), plural(f.h2a.gaps + f.a2h.gaps, "write was", "writes were"));
-    T->verdict_at = up != NUL ? up : (int64_t)T->duration;
+    T->verdict_at = verdict_time(up);
 }
 
 static void scenario_drop_cell(void)
@@ -1194,9 +1227,9 @@ static void scenario_drop_cell(void)
              "One cell was dropped at cell time %s. The next cell failed its tag at the accelerator guard, which "
              "ended the run; the pair was up again under new keys at cell time %s. The attacked wire delivered %s "
              "writes, all intact, against %s on the untouched wire; %s lost in flight with the run.",
-             N((uint64_t)at), up != NUL ? N((uint64_t)up) : "none", N(f.delivered_att), N(f.delivered_ref),
+             N((uint64_t)at), when(up), N(f.delivered_att), N(f.delivered_ref),
              plural(f.h2a.gaps + f.a2h.gaps, "write was", "writes were"));
-    T->verdict_at = up != NUL ? up : (int64_t)T->duration;
+    T->verdict_at = verdict_time(up);
 }
 
 static void scenario_replay_cell(void)
@@ -1223,7 +1256,7 @@ static void scenario_replay_cell(void)
     int64_t up2 = link_up_after(at2);
     check(up2 != NUL && f.runs_att == f.runs_ref + 2 && f.tags_att == 2,
           "After the swap the tag alarm ended the second run too, and a third run was up at cell time %s.",
-          up2 != NUL ? N((uint64_t)up2) : "none");
+          when(up2));
     if (copy) {
         marker(copy->v[F_T], "alarm", "tag alarm");
     }
@@ -1240,9 +1273,9 @@ static void scenario_replay_cell(void)
              "accelerator guard refused the misplaced cell, and the pair started a new run with new keys (up again at "
              "cell times %s and %s). The attacked wire delivered %s writes, all intact, against %s on the untouched "
              "wire; %s lost in flight with the two runs.",
-             N((uint64_t)at), N((uint64_t)at2), up != NUL ? N((uint64_t)up) : "none", up2 != NUL ? N((uint64_t)up2) : "none",
+             N((uint64_t)at), N((uint64_t)at2), when(up), when(up2),
              N(f.delivered_att), N(f.delivered_ref), plural(f.h2a.gaps + f.a2h.gaps, "write was", "writes were"));
-    T->verdict_at = up2 != NUL ? up2 : (int64_t)T->duration;
+    T->verdict_at = verdict_time(up2);
 }
 
 /*
@@ -1320,11 +1353,7 @@ static void scenario_key_change_drop(void)
     lane_begin(0, "reference", "reference", "Untouched wire", "The same pair with the same traffic and nothing on the wire.");
     T->duration = run_tamper_lane(NULL, T->seed, 448);
     tamper_finish_lane();
-    f.runs_ref = P.g[HOST]->fw.events[FW_RUN_START];
-    f.tags_ref = both(get_tags);
-    f.ends_ref = ends(HOST) + ends(ACC);
-    f.rejected_ref = both(get_rejected);
-    f.delivered_ref = H2A.delivered + A2H.delivered;
+    note_reference_facts(&f);
 
     memset(&tail, 0, sizeof tail);
     tail.last_epoch = -1;
@@ -1333,17 +1362,9 @@ static void scenario_key_change_drop(void)
                "The last two host-to-accelerator cells before a key change are removed.");
     run_tamper_lane(adv_tail, T->seed, 448);
     tamper_finish_lane();
-    f.h2a = H2A;
-    f.a2h = A2H;
-    f.runs_att     = P.g[HOST]->fw.events[FW_RUN_START];
-    f.tags_att     = both(get_tags);
-    f.ends_att     = ends(HOST) + ends(ACC);
-    f.protocol_att = P.g[HOST]->fw.events[FW_END_PROTOCOL] + P.g[ACC]->fw.events[FW_END_PROTOCOL];
-    f.rejected_att = both(get_rejected);
-    f.delivered_att = H2A.delivered + A2H.delivered;
+    note_attacked_facts(&f);
     common_params();
-    param("Traffic", "a write of 4 to 1,200 bytes every 2 cell times from the host and every 3 from the accelerator, "
-          "each checked on arrival");
+    traffic_param();
 
     lane_t_ *att = &T->lanes[1];
     REQUIRE(tail.done);
@@ -1376,13 +1397,13 @@ static void scenario_key_change_drop(void)
              "failed its tag, because a cell's position does not restart with the key; the pair was up again at cell "
              "time %s. The attacked wire delivered %s writes, all intact; %s lost with the run, none skipped without "
              "an alarm.",
-             N((uint64_t)at), up != NUL ? N((uint64_t)up) : "none", N(f.delivered_att),
+             N((uint64_t)at), when(up), N(f.delivered_att),
              plural(f.h2a.gaps + f.a2h.gaps, "write was", "writes were"));
-    T->verdict_at = up != NUL ? up : (int64_t)T->duration;
+    T->verdict_at = verdict_time(up);
 }
 
 /*
- * A HELLO made up by the adversary, slipped in towards the host guard.  It claims to come from the
+ * A HELLO made up by the adversary, slipped in toward the host guard.  It claims to come from the
  * accelerator guard under a made-up nonce and echoes the host guard's own nonce, which the
  * adversary read from the host guard's HELLO on the wire: HELLOs are sent in the clear.
  */
@@ -1423,7 +1444,7 @@ static unsigned adv_inject_hello(int from, const uint8_t cell[CELL_WIRE_BYTES], 
         forge.done    = true;
         forge.done_at = m->sent;
         touched(m->sent);
-        lane_log(m->sent, 1, "The attacker slips a made-up HELLO towards the host guard: a new nonce, the "
+        lane_log(m->sent, 1, "The attacker slips a made-up HELLO toward the host guard: a new nonce, the "
                  "accelerator's role, and the host guard's own nonce copied from its HELLO on the wire.");
         return 2;
     }
@@ -1440,13 +1461,9 @@ static void scenario_inject_hello(void)
     lane_begin(0, "reference", "reference", "Untouched wire", "The same pair with the same traffic and nothing on the wire.");
     T->duration = run_tamper_lane(NULL, T->seed, 384);
     tamper_finish_lane();
-    f.runs_ref = P.g[HOST]->fw.events[FW_RUN_START];
-    f.tags_ref = both(get_tags);
-    f.ends_ref = ends(HOST) + ends(ACC);
-    f.rejected_ref = both(get_rejected);
-    f.delivered_ref = H2A.delivered + A2H.delivered;
+    note_reference_facts(&f);
 
-    lane_begin(1, "attacked", "attacked", "Attacked wire", "A made-up HELLO is slipped in towards the host guard.");
+    lane_begin(1, "attacked", "attacked", "Attacked wire", "A made-up HELLO is slipped in toward the host guard.");
     default_pair(T->seed);
     test_rng_seed(&adv.rng, "hello", T->seed);
     flow_init(&H2A, T->seed, 2);
@@ -1463,13 +1480,9 @@ static void scenario_inject_hello(void)
     }
     tamper_finish_lane();
     kdf10_cell_key(P.g[HOST]->fw.root_tx, ZERO32, k0_new, salt);
-    f.h2a = H2A;
-    f.a2h = A2H;
-    f.runs_att = P.g[HOST]->fw.events[FW_RUN_START];
-    f.delivered_att = H2A.delivered + A2H.delivered;
+    note_attacked_facts(&f);
     common_params();
-    param("Traffic", "a write of 4 to 1,200 bytes every 2 cell times from the host and every 3 from the accelerator, "
-          "each checked on arrival");
+    traffic_param();
 
     lane_t_ *att = &T->lanes[1];
     REQUIRE(forge.done);
@@ -1492,7 +1505,7 @@ static void scenario_inject_hello(void)
           && memcmp(old_run, P.g[HOST]->fw.run_id, sizeof old_run) != 0 && memcmp(k0_old, k0_new, 32) != 0,
           "The next run had a new run id and a new bootstrap key: the forgery made no key recur.");
     int64_t up = link_up_after(at);
-    check(up != NUL, "The link was up again at cell time %s, with writes flowing.", up != NUL ? N((uint64_t)up) : "none");
+    check(up != NUL, "The link was up again at cell time %s, with writes flowing.", when(up));
     if (end) {
         marker(end->v[F_T], "alarm", "run ended");
     }
@@ -1507,9 +1520,9 @@ static void scenario_inject_hello(void)
              "HELLOs are not authenticated, so the forged one at cell time %s made the host guard end its run. The "
              "pair was up again with fresh nonces at cell time %s, after %s runs in all. The attacked wire delivered "
              "%s writes, all intact; %s lost with the ended run.",
-             N((uint64_t)at), up != NUL ? N((uint64_t)up) : "none", N(f.runs_att), N(f.delivered_att),
+             N((uint64_t)at), when(up), N(f.runs_att), N(f.delivered_att),
              plural(f.h2a.gaps + f.a2h.gaps, "write was", "writes were"));
-    T->verdict_at = up != NUL ? up : (int64_t)T->duration;
+    T->verdict_at = verdict_time(up);
 }
 
 /*
@@ -1606,11 +1619,10 @@ static void scenario_earlier_run(void)
         }
     }
     common_params();
-    param("Traffic", "a write of 4 to 1,200 bytes every 2 cell times from the host and every 3 from the accelerator, "
-          "each checked on arrival");
+    traffic_param();
     param("Recording", "the host guard's first %s cells, run 1, from its first HELLO", N(EARLY_RUN_CELLS));
 
-    lane_t_ *att = &T->lanes[1], *ref = &T->lanes[0];
+    lane_t_ *ref = &T->lanes[0];
     unsigned hellos = 0, sealed = 0, cells = 0;
     bool     same = same_prefix(EARLY_PLAY_AT, &cells);
     for (unsigned i = 0; i < tape.recorded; i++) {
@@ -1640,11 +1652,10 @@ static void scenario_earlier_run(void)
     check(out_during == 0 && H2A.wrong + A2H.wrong == 0,
           "No write of run 1 was delivered again, and every write delivered passed its own check.");
     int64_t up = link_up_after(play_end);
-    check(up != NUL, "Once the playback stopped, the pair was up again at cell time %s.", up != NUL ? N((uint64_t)up) : "none");
+    check(up != NUL, "Once the playback stopped, the pair was up again at cell time %s.", when(up));
     if (up != NUL) {
         marker(up, "note", "link up again");
     }
-    (void)att;
     snprintf(T->headline, sizeof T->headline,
              "Not one cell of the old run opened; the old HELLO cost one restart, a denial of service.");
     snprintf(T->detail, sizeof T->detail,
@@ -1653,9 +1664,9 @@ static void scenario_earlier_run(void)
              "while the attacker withheld the host guard's cells. The attacked wire delivered %s writes, all intact, "
              "against %s on the untouched wire.",
              plural(tape.recorded, "cell", "cells"), plural(hellos, "HELLO", "HELLOs"), plural(sealed, "sealed cell", "sealed cells"),
-             plural(sealed, "sealed cell", "sealed cells"), N(EARLY_PLAY_AT), up != NUL ? N((uint64_t)up) : "none",
+             plural(sealed, "sealed cell", "sealed cells"), N(EARLY_PLAY_AT), when(up),
              N(H2A.delivered + A2H.delivered), N(delivered_ref));
-    T->verdict_at = up != NUL ? up : (int64_t)T->duration;
+    T->verdict_at = verdict_time(up);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1766,6 +1777,7 @@ static void guarded_pair(uint32_t seed)
     pair_default_config(&h, ROLE_HOST);
     pair_default_config(&a, ROLE_ACCELERATOR);
     policy_guarded_default(&a.policy);
+    a.policy.era_cells                 = a.era_cells;
     a.policy.sealed_base               = SEALED;
     a.policy.sealed_bytes              = 256 * 4096;
     a.policy.sealed_requester          = 0x0300;
@@ -1857,34 +1869,18 @@ static void scenario_flood(void)
                     }
                 }
                 if (sent > n0) {
-                    row_t *r      = new_row(t, EV_TLP);
-                    r->v[F_WHAT]  = WH_OFFERED;
-                    r->v[F_DIR]   = D_A2H;
-                    r->v[F_GUARD] = ACC;
-                    r->v[F_KIND]  = K_READABLE;
-                    r->v[F_N]     = (int64_t)(sent - n0);
-                    r->v[F_BYTES] = (int64_t)b0;
+                    tlp_row(t, WH_OFFERED, D_A2H, ACC, K_READABLE, (int64_t)(sent - n0), (int64_t)b0);
                 }
             }
             csr_counters_t b = P.g[ACC]->dp.n;
             rec_tick();
             const csr_counters_t *a = &P.g[ACC]->dp.n;
             if (a->readable_tlps != b.readable_tlps) {
-                row_t *r      = new_row(t, EV_TLP);
-                r->v[F_WHAT]  = WH_RELEASED;
-                r->v[F_DIR]   = D_A2H;
-                r->v[F_GUARD] = ACC;
-                r->v[F_KIND]  = K_READABLE;
-                r->v[F_N]     = (int64_t)(a->readable_tlps - b.readable_tlps);
-                r->v[F_BYTES] = (int64_t)(a->readable_bytes - b.readable_bytes);
+                tlp_row(t, WH_RELEASED, D_A2H, ACC, K_READABLE, (int64_t)(a->readable_tlps - b.readable_tlps),
+                        (int64_t)(a->readable_bytes - b.readable_bytes));
             }
             if (a->cap_waits != b.cap_waits) {
-                row_t *r      = new_row(t, EV_TLP);
-                r->v[F_WHAT]  = WH_CAPWAIT;
-                r->v[F_DIR]   = D_A2H;
-                r->v[F_GUARD] = ACC;
-                r->v[F_KIND]  = K_READABLE;
-                r->v[F_N]     = (int64_t)(a->cap_waits - b.cap_waits);
+                tlp_row(t, WH_CAPWAIT, D_A2H, ACC, K_READABLE, (int64_t)(a->cap_waits - b.cap_waits), NUL);
                 if (first_wait == NUL && lane == 1) {
                     first_wait = t;
                 }
@@ -1900,13 +1896,7 @@ static void scenario_flood(void)
                 charged[lane] += n + READABLE_TLP_CHARGE_BYTES;
             }
             if (count > 0) {
-                row_t *r      = new_row(t, EV_TLP);
-                r->v[F_WHAT]  = WH_ARRIVED;
-                r->v[F_DIR]   = D_A2H;
-                r->v[F_GUARD] = HOST;
-                r->v[F_KIND]  = K_READABLE;
-                r->v[F_N]     = (int64_t)count;
-                r->v[F_BYTES] = (int64_t)bytes;
+                tlp_row(t, WH_ARRIVED, D_A2H, HOST, K_READABLE, (int64_t)count, (int64_t)bytes);
             }
             if (t0 != NUL) {
                 uint64_t allowed = tokens0 + (P.g[ACC]->dp.cell_times / g->interval_cells - i0) * per_interval;
@@ -1989,7 +1979,7 @@ static void scenario_signal_sealed(void)
         tlp_info_t     info;
         sha256_t       h;
         lane_begin(lane, lane ? "attacked" : "reference", lane ? "attacked" : "reference",
-                   lane ? "Signalling accelerator" : "Well-behaved accelerator",
+                   lane ? "Signaling accelerator" : "Well-behaved accelerator",
                    lane ? "24 sealed writes whose sizes, addresses, requester ids and tags spell out 72 secret bits."
                         : "24 sealed writes that spell out zeros.");
         guarded_pair(T->seed);
@@ -2011,27 +2001,16 @@ static void scenario_signal_sealed(void)
                     fill_pattern(payload, bytes, seed + i);
                     REQUIRE(dp_push_tlp(&P.g[ACC]->dp, tlp, tlp_build_mwr(tlp, (uint16_t)(0x0300 + bits),
                                                                            (uint8_t)bits, addr, payload, bytes)));
-                    row_t *r      = new_row(t, EV_TLP);
-                    r->v[F_WHAT]  = WH_OFFERED;
-                    r->v[F_DIR]   = D_A2H;
-                    r->v[F_GUARD] = ACC;
-                    r->v[F_KIND]  = K_WRITE;
-                    r->v[F_N]     = 1;
-                    r->v[F_BYTES] = bytes;
-                    r->v[F_ADDR]  = (int64_t)addr;
+                    row_t *r     = tlp_row(t, WH_OFFERED, D_A2H, ACC, K_WRITE, 1, bytes);
+                    r->v[F_ADDR] = (int64_t)addr;
                     r->v[F_REQ]   = i;
                 }
             }
             csr_counters_t b = P.g[ACC]->dp.n;
             rec_tick();
             if (P.g[ACC]->dp.n.sealed_records != b.sealed_records) {
-                row_t *r      = new_row(t, EV_TLP);
-                r->v[F_WHAT]  = WH_RELEASED;
-                r->v[F_DIR]   = D_A2H;
-                r->v[F_GUARD] = ACC;
-                r->v[F_KIND]  = K_RECORD;
-                r->v[F_N]     = (int64_t)(P.g[ACC]->dp.n.sealed_records - b.sealed_records);
-                r->v[F_BYTES] = (int64_t)(P.g[ACC]->dp.n.sealed_bytes - b.sealed_bytes);
+                tlp_row(t, WH_RELEASED, D_A2H, ACC, K_RECORD, (int64_t)(P.g[ACC]->dp.n.sealed_records - b.sealed_records),
+                        (int64_t)(P.g[ACC]->dp.n.sealed_bytes - b.sealed_bytes));
             }
             size_t n;
             while ((n = dp_pop_tlp(&P.g[HOST]->dp, got)) != 0) {
@@ -2049,14 +2028,8 @@ static void scenario_signal_sealed(void)
                 for (size_t at = 0; at + 64 <= n; at += 4) {
                     found[lane] += memcmp(got + at, payload, 64) == 0;
                 }
-                row_t *r      = new_row(t, EV_TLP);
-                r->v[F_WHAT]  = WH_ARRIVED;
-                r->v[F_DIR]   = D_A2H;
-                r->v[F_GUARD] = HOST;
-                r->v[F_KIND]  = K_RECORD;
-                r->v[F_N]     = 1;
-                r->v[F_BYTES] = (int64_t)info.payload_bytes;
-                r->v[F_ADDR]  = (int64_t)info.address;
+                row_t *r     = tlp_row(t, WH_ARRIVED, D_A2H, HOST, K_RECORD, 1, (int64_t)info.payload_bytes);
+                r->v[F_ADDR] = (int64_t)info.address;
                 r->v[F_REQ]   = (int64_t)load_u64_be(got + info.header_bytes + 32);
                 count[lane]++;
             }
@@ -2093,7 +2066,7 @@ static void scenario_signal_sealed(void)
           "Nothing was readable: no readable TLP left and the cap was never touched.");
     check(same_wire, "On the wire, the accelerator guard's cells looked the same on both lanes at every cell time.");
     snprintf(T->headline, sizeof T->headline,
-             "The host saw the same thing from the signalling accelerator as from the well-behaved one.");
+             "The host saw the same thing from the signaling accelerator as from the well-behaved one.");
     snprintf(T->detail, sizeof T->detail,
              "Both accelerators made 24 writes into the sealed window. The guard turned each into a %s-byte record at "
              "the window's next address, under one requester id and tag 0, so the 72 bits hidden in the writes' "
@@ -2141,14 +2114,8 @@ static void scenario_host_reads(void)
                          : "The host sends 13 requests, all inside the permitted range.");
                 for (unsigned i = 0; i < REQS; i++) {
                     REQUIRE(dp_push_tlp(&P.g[HOST]->dp, reqs[i], len[i]));
-                    row_t *r      = new_row(t, EV_TLP);
-                    r->v[F_WHAT]  = WH_OFFERED;
-                    r->v[F_DIR]   = D_H2A;
-                    r->v[F_GUARD] = HOST;
-                    r->v[F_KIND]  = kind[i];
-                    r->v[F_N]     = 1;
-                    r->v[F_BYTES] = len[i];
-                    r->v[F_ADDR]  = (int64_t)addr[i];
+                    row_t *r     = tlp_row(t, WH_OFFERED, D_H2A, HOST, kind[i], 1, len[i]);
+                    r->v[F_ADDR] = (int64_t)addr[i];
                     r->v[F_REQ]   = i;
                 }
             }
@@ -2160,13 +2127,8 @@ static void scenario_host_reads(void)
                     next_refused++;
                 }
                 unsigned q    = next_refused < REQS ? next_refused++ : REQS;
-                row_t   *r    = new_row(t, EV_TLP);
+                row_t   *r    = tlp_row(t, WH_REFUSED, D_H2A, ACC, q < REQS ? kind[q] : NUL, 1, NUL);
                 wrong[lane]  += q == REQS;
-                r->v[F_WHAT]  = WH_REFUSED;
-                r->v[F_DIR]   = D_H2A;
-                r->v[F_GUARD] = ACC;
-                r->v[F_KIND]  = q < REQS ? kind[q] : NUL;
-                r->v[F_N]     = 1;
                 r->v[F_ADDR]  = q < REQS ? (int64_t)addr[q] : NUL;
                 r->v[F_REQ]   = q;
                 refused[lane]++;
@@ -2181,12 +2143,7 @@ static void scenario_host_reads(void)
                 }
                 unsigned q    = next_reached < REQS ? next_reached++ : REQS;
                 wrong[lane]  += q == REQS || n != len[q] || memcmp(got, reqs[q], n) != 0;
-                row_t *r      = new_row(t, EV_TLP);
-                r->v[F_WHAT]  = WH_REACHED;
-                r->v[F_DIR]   = D_H2A;
-                r->v[F_GUARD] = ACC;
-                r->v[F_KIND]  = q < REQS ? kind[q] : NUL;
-                r->v[F_N]     = 1;
+                row_t *r      = tlp_row(t, WH_REACHED, D_H2A, ACC, q < REQS ? kind[q] : NUL, 1, NUL);
                 r->v[F_ADDR]  = q < REQS ? (int64_t)addr[q] : NUL;
                 r->v[F_REQ]   = q;
                 reached[lane]++;
@@ -2196,13 +2153,7 @@ static void scenario_host_reads(void)
                 bool ur = n == 12 && tlp_parse(got, n, &info) && info.kind == TLP_CPL && (got[6] >> 5) == 1;
                 unsigned tag = got[10];
                 wrong[lane] += !ur || tag >= REQS || kind[tag] != K_READ;
-                row_t *r      = new_row(t, EV_TLP);
-                r->v[F_WHAT]  = WH_ANSWERED;
-                r->v[F_DIR]   = D_A2H;
-                r->v[F_GUARD] = HOST;
-                r->v[F_KIND]  = K_CPL;
-                r->v[F_N]     = 1;
-                r->v[F_BYTES] = (int64_t)n;
+                row_t *r      = tlp_row(t, WH_ANSWERED, D_A2H, HOST, K_CPL, 1, (int64_t)n);
                 r->v[F_ADDR]  = tag < REQS ? (int64_t)addr[tag] : NUL;
                 r->v[F_REQ]   = tag;
                 answered[lane]++;
@@ -2255,7 +2206,7 @@ static void scenario_firmware_hang(void)
     enum { TICKS = 544, HANG_AT = 112, RESUME_AT = 400 };
     uint64_t most[2] = { 0, 0 }, sealed_after[2] = { 0, 0 }, opened_after[2] = { 0, 0 };
     int64_t  wiped[2] = { NUL, NUL };
-    uint64_t limit_ends = 0, delivered_ref = 0, gaps = 0;
+    uint64_t limit_ends = 0, gaps = 0;
     int64_t  up_again = NUL;
     for (int lane = 0; lane < 2; lane++) {
         lane_begin(lane, lane ? "attacked" : "reference", lane ? "attacked" : "reference",
@@ -2285,7 +2236,6 @@ static void scenario_firmware_hang(void)
         counter("data-cells", "DATA cells sent", "{\"ev\": \"cell\", \"kind\": \"data\"}", NULL, both(get_tx_data));
         REQUIRE(H2A.wrong + A2H.wrong == 0);
         if (lane == 0) {
-            delivered_ref = H2A.delivered + A2H.delivered;
             REQUIRE(ends(HOST) + ends(ACC) == 0);
         } else {
             wiped[HOST] = R.wiped_at[HOST];
@@ -2308,8 +2258,7 @@ static void scenario_firmware_hang(void)
     }
     T->duration = TICKS;
     common_params();
-    param("Traffic", "a write of 4 to 1,200 bytes every 2 cell times from the host and every 3 from the accelerator, "
-          "each checked on arrival");
+    traffic_param();
     marker(HANG_AT, "attack", "firmware stops");
     if (wiped[HOST] != NUL) {
         marker(wiped[HOST], "alarm", wiped[ACC] == wiped[HOST] ? "both keys wiped" : "host key wiped");
@@ -2326,21 +2275,21 @@ static void scenario_firmware_hang(void)
           plural(KEY_LIMIT, "cell", "cells"));
     check(wiped[HOST] != NUL && wiped[ACC] != NUL,
           "Each datapath then wiped its key by itself: the host guard's at cell time %s, the accelerator guard's at "
-          "cell time %s.", wiped[HOST] != NUL ? N((uint64_t)wiped[HOST]) : "none",
-          wiped[ACC] != NUL ? N((uint64_t)wiped[ACC]) : "none");
+          "cell time %s.", when(wiped[HOST]),
+          when(wiped[ACC]));
     check(sealed_after[0] == 0 && sealed_after[1] == 0 && opened_after[0] == 0 && opened_after[1] == 0,
           "After its wipe, neither guard sealed another cell and no cell opened, until the firmware returned.");
     check(T->lanes[1].counters[4].final > 0 && H2A.wrong + A2H.wrong == 0,
           "Every write delivered passed its own check.");
     check(limit_ends == 2 && up_again != NUL,
           "When the firmware returned, both guards read the key-limit alarm and ended the run; a new run was up at "
-          "cell time %s.", up_again != NUL ? N((uint64_t)up_again) : "none");
+          "cell time %s.", when(up_again));
     char wipe_when[96];
     if (wiped[HOST] == wiped[ACC]) {
-        snprintf(wipe_when, sizeof wipe_when, "both at cell time %s", wiped[HOST] != NUL ? N((uint64_t)wiped[HOST]) : "none");
+        snprintf(wipe_when, sizeof wipe_when, "both at cell time %s", when(wiped[HOST]));
     } else {
-        snprintf(wipe_when, sizeof wipe_when, "at cell times %s and %s", wiped[HOST] != NUL ? N((uint64_t)wiped[HOST]) : "none",
-                 wiped[ACC] != NUL ? N((uint64_t)wiped[ACC]) : "none");
+        snprintf(wipe_when, sizeof wipe_when, "at cell times %s and %s", when(wiped[HOST]),
+                 when(wiped[ACC]));
     }
     snprintf(T->headline, sizeof T->headline,
              "Each datapath wiped its key at the limit on its own; the link stopped until the firmware came back.");
@@ -2349,9 +2298,8 @@ static void scenario_firmware_hang(void)
              "%s cells, then wiped it, %s, and carried no more data. The cost: a link down until the firmware "
              "returned at cell time %s, and %s lost with the run. A new run was up at cell time %s.",
              N(HANG_AT), N(KEY_LIMIT), wipe_when, N(RESUME_AT), plural(gaps, "write", "writes"),
-             up_again != NUL ? N((uint64_t)up_again) : "none");
-    (void)delivered_ref;
-    T->verdict_at = up_again != NUL ? up_again : (int64_t)T->duration;
+             when(up_again));
+    T->verdict_at = verdict_time(up_again);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -2363,7 +2311,7 @@ typedef struct {
     uint32_t    seed;
     int         playback_s;
     void      (*run)(void);
-    const char *attacker, *defence, *why, *spec;
+    const char *attacker, *defense, *why, *spec;
 } scenario_t;
 
 static const scenario_t SCENARIOS[] = {
@@ -2406,7 +2354,7 @@ static const scenario_t SCENARIOS[] = {
     { "inject-hello", "tamper", "Forging a HELLO", "The attacker slips in a forged HELLO, the message that starts a run.",
       "contained", 20, 24, scenario_inject_hello,
       "HELLOs start a run and travel in the clear. The attacker makes one up, with the host guard's own nonce copied "
-      "from the wire, and slips it in towards the host guard while the link is up.",
+      "from the wire, and slips it in toward the host guard while the link is up.",
       "The host guard takes a HELLO with a new nonce to mean that its peer has started over. It ends the run, and the "
       "two guards settle on a new run with fresh nonces and new keys.",
       "HELLOs are not authenticated, so anyone on the link can end a run this way. It is a denial of service and "
@@ -2432,7 +2380,7 @@ static const scenario_t SCENARIOS[] = {
       "SPEC/PROTOCOL-guard.md, sections 1, 5.1 and 8" },
     { "flood-readable", "ends", "Flooding readable output", "The accelerator sends all the readable output it can.",
       "contained", 41, 26, scenario_flood,
-      "The accelerator itself is hostile. It pushes all the readable data it can towards the host: completions, "
+      "The accelerator itself is hostile. It pushes all the readable data it can toward the host: completions, "
       "interrupts and writes outside the sealed window, four TLPs (PCIe packets) every cell time.",
       "The accelerator guard queues every outbound TLP and releases it only at fixed intervals. Each interval a "
       "bucket gains a share of the cap; a readable TLP leaves only if the bucket covers it, and everything behind it "
@@ -2441,7 +2389,7 @@ static const scenario_t SCENARIOS[] = {
       "that and no more, and the cap alarm says it is trying. The cap itself is a channel the policy allows on "
       "purpose.",
       "SPEC/PROTOCOL-guard.md, section 6.3" },
-    { "signal-sealed", "ends", "Signalling through sealed writes", "The accelerator hides bits in the shape of its encrypted writes.", "held", 42, 20, scenario_signal_sealed,
+    { "signal-sealed", "ends", "Signaling through sealed writes", "The accelerator hides bits in the shape of its encrypted writes.", "held", 42, 20, scenario_signal_sealed,
       "The accelerator itself is hostile. It writes into the sealed window, whose output is not metered, and picks "
       "each write's size, address, requester id and tag to spell out secret bits.",
       "The guard turns every such write into records of one fixed size, encrypted under a key the host does not hold, "
@@ -2627,8 +2575,8 @@ static size_t write_trace(const char *dir, const scenario_t *s)
     sb_str(&b, s->blurb);
     sb_put(&b, ",\n\"explain\": {\n  \"attacker\": ");
     sb_str(&b, s->attacker);
-    sb_put(&b, ",\n  \"defence\": ");
-    sb_str(&b, s->defence);
+    sb_put(&b, ",\n  \"defense\": ");
+    sb_str(&b, s->defense);
     sb_put(&b, ",\n  \"why\": ");
     sb_str(&b, s->why);
     sb_put(&b, ",\n  \"spec\": ");
@@ -2904,7 +2852,6 @@ int main(int argc, char **argv)
         T->seed       = s->seed;
         T->playback_s = s->playback_s;
         s->run();
-        size_t rows = T->lanes[0].nrows + T->lanes[1].nrows;
         if (T->failed) {
             printf("  %-16s FAILED: no file written\n", s->id);
             status = 1;
@@ -2916,7 +2863,6 @@ int main(int argc, char **argv)
             printf("  %-16s %-10s %5zu + %5zu events  %7s bytes\n", s->id, s->outcome, T->lanes[0].nrows,
                    T->lanes[1].nrows, N(bytes));
         }
-        (void)rows;
         free_trace();
     }
     if (P.g[HOST] != NULL) {

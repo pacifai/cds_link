@@ -4,7 +4,7 @@ CDSDemo.addTrace({
   "blurb":"The attacker drops up to six packets of a block. The repair packets rebuild them.",
   "explain":{
     "attacker":"The attacker drops 12 percent of the packets at random, never more than six of any one block.",
-    "defence":"Any 16 of a block's 22 packets are enough. The receiver rebuilds the missing data from the six repair packets and delivers the block in order.",
+    "defense":"Any 16 of a block's 22 packets are enough. The receiver rebuilds the missing data from the six repair packets and delivers the block in order.",
     "why":"Six repair packets can stand in for any six lost ones. They are sent with every block, needed or not, so the price is paid up front, in bandwidth.",
     "spec":"SPEC/PROTOCOL-edge.md, section 5.2"},
   "recorded":{"seed":16,"mode":"quantum-safe","params":[

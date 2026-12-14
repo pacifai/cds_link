@@ -208,6 +208,8 @@ static void test_key_files(void)
     CHECK(!session_load_keys(host_key, share, ROLE_HOST, MODE_PQ, &other));
     CHECK(!session_load_keys(host_key, share, ROLE_ENCLAVE, MODE_PQ1024, &other));
     CHECK(!guard_keygen(dir, test_rng_bytes, &rng));
+    CHECK(session_load_keys(host_key, share, ROLE_HOST, MODE_PQ1024, &other));       /* and left the first run's files */
+    CHECK(session_load_keys(acc_key, share, ROLE_ACCELERATOR, MODE_PQ1024, &other));
 
     snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
     CHECK_EQ(system(cmd), 0);

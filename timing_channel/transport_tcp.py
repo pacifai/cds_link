@@ -9,7 +9,7 @@ does, so measure over the path you actually care about.
 
 Carrier = one crafted packet. Independent covert dimensions stacked on it:
 
-  dimension   field / behaviour                     bits/carrier
+  dimension   field / behavior                     bits/carrier
   ---------   -----------------------------------   ------------
   timing      inter-packet gap, base-M              log2(M)
   ipid        IP identification                     16
@@ -23,9 +23,8 @@ Carrier = one crafted packet. Independent covert dimensions stacked on it:
 
 With timing + the five header fields that is ~86 bits + log2(M) per packet: a
 single innocuous-looking stream carrying ~11 bytes/packet in fields many
-middleboxes pass through untouched. The behavioural trio (rst/retx/frag) add at
-most 1 bit each and are throughput-marginal -- included because they were asked
-for and because measuring their *survival* is the point.
+middleboxes pass through untouched. The behaviors (rst/retx/frag) add at most
+1 bit each; they are included to measure whether they *survive* the path.
 
 Alignment: the TCP source port carries the carrier index (marker = port 0,
 carriers = 1..N, so a run has at most 65,535 carriers), so capture can re-order

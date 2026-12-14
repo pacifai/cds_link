@@ -30,7 +30,7 @@ def test_coder_roundtrip():
         [2], [3], [5], [6], [7], [16], [17],            # single timing alphabet, any M
         [6, 1024],                                       # udp: timing + length
         [4, 1 << 16, 1 << 32, 1 << 16, 1 << 6],          # tcp: timing + 4 fields
-        [3, 1 << 16, 2, 2, 2],                           # odd M + behaviours
+        [3, 1 << 16, 2, 2, 2],                           # odd M + behaviors
     ]
     for radices in radix_sets:
         for _ in range(20):

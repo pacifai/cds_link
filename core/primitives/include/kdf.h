@@ -10,11 +10,10 @@
  *
  * where static_ss is the X25519 secret between the two identity keys, run_id
  * the sender run's 16 random bytes, ee, es and se the X25519 terms of the era
- * exchange and the kem_ terms its ML-KEM shared secrets (quantum-safe mode only).  K0 seals the
- * key rows and any data sent before a peer key is known; K_g seals the data
- * rows and repairs of era g.  PROTOCOL-edge.md section 2;
- * the Python is ref_python/secure_link.py (derive_root, packet_key,
- * era_secret).
+ * exchange and the kem_ terms its ML-KEM shared secrets (quantum-safe mode
+ * only).  K0 seals the key rows and anything sent before a peer key is known;
+ * K_g seals the data rows and repairs of era g.  PROTOCOL-edge.md section 2;
+ * in the Python, ref_python/secure_link.py (derive_root, packet_key, era_secret).
  *
  * See src/kdf.c.
  */
@@ -91,9 +90,9 @@ void kdf_era_secret(const uint8_t ee[KDF_KEY_BYTES], const uint8_t es[KDF_KEY_BY
  * pq_static_secret: the static secret of quantum-safe mode, the X25519 static
  * secret mixed with the pair secret held in both ends' key files:
  * HKDF(salt = none, ikm = x25519_static || pair, "udp-link/v9 pq static").
- * A quantum computer computes the X25519 static secret from the two identity
- * public keys; nothing public determines the pair secret, so the run root, K0
- * and every packet key need it, that is one end's key file, and the PSK.
+ * A quantum computer could compute the X25519 static secret from the two
+ * public identity keys, but not the pair secret: with it mixed in, every run
+ * root and packet key needs one end's key file as well as the PSK.
  *
  * @param x25519_static  X25519(own identity secret, peer identity public)
  * @param pair           the 32-byte pair secret
@@ -127,9 +126,8 @@ void nonce_from_counter(uint64_t counter, uint8_t nonce[KDF_NONCE_BYTES]);
 
 /*
  * The Python's --secret mode (derive_psk, derive_identity) derives the PSK and
- * both identities from one passphrase so that nothing but the phrase has to be
- * copied between machines.  As its comment says, this is a testing convenience
- * and not a substitute for real keys.
+ * both identities from one passphrase, so only the phrase has to be copied
+ * between machines.  A testing convenience, not a substitute for real keys.
  *
  * A role label is at most KDF_ROLE_BYTES_MAX bytes (the roles are "enclave",
  * "external", "host" and "accelerator").  A longer one is refused: the

@@ -122,8 +122,7 @@ def handle_client(conn, args, data):
     w = conn.makefile("w", encoding="utf-8")
 
     def send(m):
-        w.write(json.dumps(m) + "\n")
-        w.flush()
+        common.send_json(w, m)
 
     def recv():
         line = r.readline()

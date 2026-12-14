@@ -62,13 +62,26 @@ static void start_with(const fw_config_t *h, const fw_config_t *a, uint32_t seed
     EXPECT(pair_start(&P, h, a, PHRASE, seed));
 }
 
-static void start(uint32_t seed)
+/* A pair with the default configuration (pair_default_config), not yet run. */
+static void start_default(uint32_t seed)
 {
     fw_config_t h, a;
     pair_default_config(&h, ROLE_HOST);
     pair_default_config(&a, ROLE_ACCELERATOR);
     start_with(&h, &a, seed);
+}
+
+/* A default pair, run until the link is up. */
+static void start(uint32_t seed)
+{
+    start_default(seed);
     EXPECT(pair_run_until_up(&P, UP_WITHIN));
+}
+
+/* The long-term secrets a guard of `role` derives from the suite's passphrase. */
+static bool phrase_identity(role_t role, identity_t *id)
+{
+    return session_identity((const uint8_t *)PHRASE, strlen(PHRASE), role, MODE_PQ1024, id);
 }
 
 /* Runs that ended, at one guard, for any reason. */
@@ -103,6 +116,14 @@ static unsigned hook_tap(pair_t *p, int from, const uint8_t cell[CELL_WIRE_BYTES
     tap_record(from, cell);
     memcpy(out[0], cell, CELL_WIRE_BYTES);
     return 1;
+}
+
+/* Whether a recorded cell is a HELLO (anything that is not a cell counts as sealed). */
+static bool is_hello(const uint8_t cell[CELL_WIRE_BYTES])
+{
+    unsigned flags = 0;
+    cell_flags(cell, &flags);
+    return (flags & CELL_FLAG_HELLO) != 0;
 }
 
 /* What the test harness, unlike an attacker, can do: open a cell just sent with its sender's own key. */
@@ -205,6 +226,13 @@ static bool contains(const uint8_t *hay, size_t hay_len, const uint8_t *needle, 
         }
     }
     return false;
+}
+
+/* Whether a TLP is a guard's refusal: a 12-byte completion with status Unsupported Request. */
+static bool is_refusal(const uint8_t *t, size_t n)
+{
+    tlp_info_t info;
+    return n == 12 && tlp_parse(t, n, &info) && info.kind == TLP_CPL && (t[6] >> 5) == 1;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -374,7 +402,7 @@ static unsigned hook_attack(pair_t *p, int from, const uint8_t cell[CELL_WIRE_BY
 /*
  * The common shape of the six interference scenarios: with traffic flowing, one host-to-accelerator
  * cell in `every` is interfered with for a while.  Nothing wrong may be delivered; each interference
- * with an established run must end that run with the tag alarm; and afterwards the pair recovers.
+ * with an established run must end that run with the tag alarm; and afterward the pair recovers.
  */
 static verdict_t interference(attack_t kind, const char *what, uint32_t seed)
 {
@@ -414,9 +442,9 @@ static verdict_t replaying_cells(void)          { return interference(A_REPEAT, 
 static verdict_t reordering_cells(void)         { return interference(A_REORDER, "swapped with the next", 16); }
 
 /*
- * Drops the last cells a guard sends under one key, just before its next key takes over.  The hook
- * holds every cell back by HOLD cells (order is kept, so this alone changes nothing) and, when it sees
- * the first cell under a new era key, discards the HOLD cells it is holding instead of passing them on.
+ * Drops the last HOLD cells a guard sends under one key.  The hook delays every cell by HOLD cells
+ * (order kept, so harmless by itself) and, at the first cell under a new era key, discards the
+ * cells it holds instead of passing them on.
  */
 enum { HOLD = 2 };
 static struct {
@@ -551,10 +579,9 @@ static verdict_t replaying_an_earlier_run(void)
 
     /* The recording is played at the accelerator guard in place of the host's cells. */
     for (unsigned i = 0; i < recorded; i++) {
-        unsigned flags = 0;
-        cell_flags(tap.cells[i], &flags);
-        hellos += (flags & CELL_FLAG_HELLO) != 0;
-        sealed += (flags & CELL_FLAG_HELLO) == 0;
+        bool hello = is_hello(tap.cells[i]);
+        hellos += hello;
+        sealed += !hello;
         dp_rx_cell(&P.g[ACC]->dp, tap.cells[i]);
         if (dp_tx_cell(&P.g[ACC]->dp, reply)) {
             dp_rx_cell(&P.g[HOST]->dp, reply);
@@ -576,7 +603,7 @@ static verdict_t replaying_an_earlier_run(void)
              "accelerator guard in a later run: the old HELLO made it start over (%llu restart: a denial of service, as "
              "cutting the link is) under a fresh nonce of its own, so the old run's keys did not recur: 0 of the %u "
              "sealed cells opened, no run was keyed from the recording, 0 of its writes were delivered again; link up "
-             "and data intact afterwards", hellos, sealed, (unsigned long long)restarts, sealed);
+             "and data intact afterward", hellos, sealed, (unsigned long long)restarts, sealed);
     return PASS;
 }
 
@@ -597,7 +624,7 @@ static verdict_t reflecting_cells(void)
     flow_init(&h2a, 1);
     flow_init(&a2h, 2);
     run_with_traffic(&h2a, &a2h, ERA);
-    uint64_t opened = P.g[HOST]->dp.rx_opened, rejected = P.g[HOST]->dp.n.rx_rejected;
+    uint64_t rejected = P.g[HOST]->dp.n.rx_rejected;
     P.hook[HOST] = hook_reflect;
     pair_tick(&P);
     P.hook[HOST] = NULL;
@@ -605,7 +632,6 @@ static verdict_t reflecting_cells(void)
     EXPECT(P.g[HOST]->dp.n.rx_rejected > rejected);         /* refused: the other direction has its own key and flag */
     pair_settle(&P);                                        /* the firmware reads the alarm at its next pass */
     EXPECT(P.g[HOST]->fw.events[FW_END_TAG] == 1);
-    (void)opened;
     EXPECT(a2h.wrong == 0);
     expect_recovery(70);
     snprintf(detail, sizeof detail, "a host guard's own sealed cell sent back to it: refused (each direction has its "
@@ -681,14 +707,19 @@ static bool memory_holds(const void *memory, size_t size, const uint8_t key[32])
     return false;
 }
 
-/* The key a transmit lane is using now, as bytes. */
-static void live_key(int who, uint8_t key[32], uint8_t salt[4])
+/* A slot's cell key and salt as bytes: the first eight round-key words are the key itself. */
+static void slot_key(const key_slot_t *slot, uint8_t key[32], uint8_t salt[4])
 {
-    const key_slot_t *slot = &P.g[who]->dp.tx.cur;
     for (unsigned i = 0; i < 8; i++) {
         store_u32_be(key + 4 * i, slot->key.round_keys[i]);
     }
     memcpy(salt, slot->salt, 4);
+}
+
+/* The key a transmit lane is using now. */
+static void live_key(int who, uint8_t key[32], uint8_t salt[4])
+{
+    slot_key(&P.g[who]->dp.tx.cur, key, salt);
 }
 
 /* Tries to open a recorded host cell with a key at its position (its counter), under the flags it carries. */
@@ -708,8 +739,7 @@ static verdict_t recording_now_decrypting_later(void)
     uint8_t  era_key[32], era_salt[4], k0[32], k0_salt[4], root[32], run[KDF10_RUN_ID_BYTES];
     unsigned k0_cells = 0, k0_opened = 0, data_cells = 0, data_opened = 0, first_data = 0;
     flow_t   h2a, a2h;
-    start_with(&(fw_config_t){ .role = ROLE_HOST, .era_cells = ERA, .bringup_era_cells = BRINGUP, .grace_eras = 2 },
-               &(fw_config_t){ .role = ROLE_ACCELERATOR, .era_cells = ERA, .bringup_era_cells = BRINGUP, .grace_eras = 2 }, 21);
+    start_default(21);
     tap.count = 0;
     P.hook[HOST] = hook_tap;                                /* the whole run is recorded, from the first HELLO */
     EXPECT(pair_run_until_up(&P, UP_WITHIN));
@@ -724,14 +754,12 @@ static verdict_t recording_now_decrypting_later(void)
     run_with_traffic(&h2a, &a2h, 4 * ERA);                  /* four eras on */
 
     /* Later, every long-term secret of both guards is stolen. */
-    EXPECT(session_identity((const uint8_t *)PHRASE, strlen(PHRASE), ROLE_HOST, MODE_PQ1024, &host_id));
-    EXPECT(session_identity((const uint8_t *)PHRASE, strlen(PHRASE), ROLE_ACCELERATOR, MODE_PQ1024, &acc_id));
+    EXPECT(phrase_identity(ROLE_HOST, &host_id));
+    EXPECT(phrase_identity(ROLE_ACCELERATOR, &acc_id));
     kdf10_root(host_id.psk, run, host_id.static_ss, KDF10_HOST_TO_ACCELERATOR, root);
     kdf10_cell_key(root, ZERO32, k0, k0_salt);
     for (unsigned i = 0; i < recorded; i++) {
-        unsigned flags = 0;
-        cell_flags(tap.cells[i], &flags);
-        if (flags & CELL_FLAG_HELLO) {
+        if (is_hello(tap.cells[i])) {
             continue;
         }
         if (i < up_at - 2) {                                /* before the link was up: the bootstrap key */
@@ -764,9 +792,9 @@ static verdict_t recording_now_decrypting_later(void)
 }
 
 /*
- * A copy of the accelerator guard's whole state, and every cell key it holds or can derive: for the host's
- * cells, its two receive slots and the keys in the host's later CTs that answer key pairs it kept; for the
- * accelerator's, its two transmit slots.  The copy has no part of the guard's source of randomness.
+ * A copy of the accelerator guard's whole state (but not its randomness), and every cell key the copy
+ * holds or can derive.  keys[0] opens the host's cells: the two receive slots, plus keys from later host
+ * CTs that answer key pairs the copy kept.  keys[1] opens the accelerator's: its two transmit slots.
  */
 enum { COPY_KEYS_MAX = 16, COPY_ERAS = 8 };
 static struct {
@@ -779,10 +807,8 @@ static struct {
 static void breakin_slot(int d, const key_slot_t *slot)
 {
     if (slot->valid && breakin.count[d] < COPY_KEYS_MAX) {
-        for (unsigned w = 0; w < 8; w++) {
-            store_u32_be(breakin.keys[d][breakin.count[d]] + 4 * w, slot->key.round_keys[w]);
-        }
-        memcpy(breakin.salts[d][breakin.count[d]++], slot->salt, 4);
+        slot_key(slot, breakin.keys[d][breakin.count[d]], breakin.salts[d][breakin.count[d]]);
+        breakin.count[d]++;
     }
 }
 
@@ -799,7 +825,7 @@ static unsigned hook_breakin(pair_t *p, int from, const uint8_t cell[CELL_WIRE_B
     }
     if (from == HOST && peek(HOST, cell, &plain) && plain.type == CELL_CTRL && ctrl_from_cell(&plain, &msg)
         && msg.type == CTRL_CT) {
-        /* The CT names the key pair it answers (payload: its era, then j, then the CT). */
+        /* Payload: the era it is for (8), the number j of the EK it answers (8), the CT. */
         for (unsigned i = 0; i < KEEP_DK + 1; i++) {
             uint8_t ss[32];
             if (breakin.copy.fw.schedule.dks[i].used && breakin.copy.fw.schedule.dks[i].j == load_u64_be(msg.payload + 8)
@@ -887,8 +913,8 @@ static void start_impostor(void (*fix)(identity_t *impostor, const identity_t *r
     pair_default_config(&h, ROLE_HOST);
     pair_default_config(&a, ROLE_ACCELERATOR);
     start_with(&h, &a, seed);
-    EXPECT(session_identity((const uint8_t *)PHRASE, strlen(PHRASE), ROLE_HOST, MODE_PQ1024, &real_host));
-    EXPECT(session_identity((const uint8_t *)PHRASE, strlen(PHRASE), ROLE_ACCELERATOR, MODE_PQ1024, &real_acc));
+    EXPECT(phrase_identity(ROLE_HOST, &real_host));
+    EXPECT(phrase_identity(ROLE_ACCELERATOR, &real_acc));
     EXPECT(session_identity((const uint8_t *)"somebody else", 13, ROLE_ACCELERATOR, MODE_PQ1024, &fake));
     fix(&fake, &real_host, &real_acc);
     EXPECT(guard_init(P.g[ACC], &a, &fake, test_rng_bytes, &P.rng[ACC]));
@@ -931,15 +957,14 @@ static verdict_t stealing_the_psk_decrypt(void)
     uint8_t  root[32], key[32], salt[4], guess[32] = { 0 };
     unsigned cells = 0, opened = 0, opened_real = 0;
     flow_t   h2a, a2h;
-    start_with(&(fw_config_t){ .role = ROLE_HOST, .era_cells = ERA, .bringup_era_cells = BRINGUP, .grace_eras = 2 },
-               &(fw_config_t){ .role = ROLE_ACCELERATOR, .era_cells = ERA, .bringup_era_cells = BRINGUP, .grace_eras = 2 }, 23);
+    start_default(23);
     tap.count = 0;
     P.hook[HOST] = hook_tap;
     EXPECT(pair_run_until_up(&P, UP_WITHIN));
     flow_init(&h2a, 1);
     flow_init(&a2h, 2);
     run_with_traffic(&h2a, &a2h, ERA / 2);
-    EXPECT(session_identity((const uint8_t *)PHRASE, strlen(PHRASE), ROLE_HOST, MODE_PQ1024, &host_id));
+    EXPECT(phrase_identity(ROLE_HOST, &host_id));
 
     /* With the PSK and the run id (public), and guesses for the static secret: zeros, the PSK itself. */
     for (int attempt = 0; attempt < 3; attempt++) {
@@ -947,9 +972,7 @@ static verdict_t stealing_the_psk_decrypt(void)
         kdf10_root(host_id.psk, P.g[HOST]->fw.run_id, static_ss, KDF10_HOST_TO_ACCELERATOR, root);
         kdf10_cell_key(root, ZERO32, key, salt);
         for (unsigned i = 0; i < tap.count; i++) {
-            unsigned flags = 0;
-            cell_flags(tap.cells[i], &flags);
-            if (flags & CELL_FLAG_HELLO) {
+            if (is_hello(tap.cells[i])) {
                 continue;
             }
             if (attempt < 2) {
@@ -1056,10 +1079,7 @@ static verdict_t quantum_adversary_passive(void)
     uint8_t           ee[32], es[32], se[32], kem[3][32], S[32], real_root[32];
     bool              have_ct = false, have_cell = false, have_dk = false;
     uint64_t          ct_key = 0, era_cell_position = 0;
-    fw_config_t       h, a;
-    pair_default_config(&h, ROLE_HOST);
-    pair_default_config(&a, ROLE_ACCELERATOR);
-    start_with(&h, &a, 27);
+    start_default(27);
     tap.count = 0;
 
     /* Record the host's bootstrap cells, the CT of its first era key, and a cell under that key. */
@@ -1094,8 +1114,8 @@ static verdict_t quantum_adversary_passive(void)
         fw_step(&P.g[ACC]->fw);
     }
     EXPECT(have_ct && have_cell && have_dk);
-    EXPECT(session_identity((const uint8_t *)PHRASE, strlen(PHRASE), ROLE_HOST, MODE_PQ1024, &host_id));
-    EXPECT(session_identity((const uint8_t *)PHRASE, strlen(PHRASE), ROLE_ACCELERATOR, MODE_PQ1024, &acc_id));
+    EXPECT(phrase_identity(ROLE_HOST, &host_id));
+    EXPECT(phrase_identity(ROLE_ACCELERATOR, &acc_id));
 
     /* 1. The bootstrap: the X25519 static secret is computable, the pair secret is not. */
     unsigned k0_opened = 0, k0_cells = 0;
@@ -1105,9 +1125,7 @@ static verdict_t quantum_adversary_passive(void)
         kdf10_root(host_id.psk, P.g[HOST]->fw.run_id, attempt == 0 ? guess : x_static, KDF10_HOST_TO_ACCELERATOR, root);
         kdf10_cell_key(root, ZERO32, key, salt);
         for (unsigned i = 0; i < tap.count; i++) {
-            unsigned flags = 0;
-            cell_flags(tap.cells[i], &flags);
-            if ((flags & CELL_FLAG_HELLO) == 0) {
+            if (!is_hello(tap.cells[i])) {
                 k0_cells += attempt == 0;
                 k0_opened += opens(tap.cells[i], key, salt, tap.position[i]);
             }
@@ -1230,15 +1248,12 @@ static verdict_t firmware_never_replaces_a_key(void)
 
 static verdict_t data_before_era_keys(void)
 {
-    fw_config_t  h, a;
     key_slot_t   k0;
     cell_plain_t plain;
     uint8_t      key[32], salt[4];
     static uint8_t cell[CELL_WIRE_BYTES];
     unsigned     refused = 0, offered = 0;
-    pair_default_config(&h, ROLE_HOST);
-    pair_default_config(&a, ROLE_ACCELERATOR);
-    start_with(&h, &a, 32);
+    start_default(32);
     while (!P.g[HOST]->dp.tx.cur.valid || !P.g[ACC]->dp.rx.cur.valid) {
         pair_tick(&P);
     }
@@ -1277,6 +1292,7 @@ static void start_guarded(uint32_t seed)
     pair_default_config(&h, ROLE_HOST);
     pair_default_config(&a, ROLE_ACCELERATOR);
     policy_guarded_default(&a.policy);
+    a.policy.era_cells                 = a.era_cells;
     a.policy.sealed_base               = SEALED;
     a.policy.sealed_bytes              = 256 * 4096;
     a.policy.sealed_requester          = 0x0300;
@@ -1315,7 +1331,7 @@ static verdict_t host_reads_protected_memory(void)
             allowed += tlp_parse(got, n, &info) && info.kind == TLP_MRD && info.address == BAR + 0x40;
         }
         while ((n = dp_pop_tlp(&P.g[HOST]->dp, got)) != 0) {
-            refusals += n == 12 && tlp_parse(got, n, &info) && info.kind == TLP_CPL && (got[6] >> 5) == 1;
+            refusals += is_refusal(got, n);
         }
     }
     EXPECT(reached == 1 && allowed == 1);
@@ -1504,7 +1520,6 @@ enum { SIGNAL_BITS = 1000, SIGNAL_FILL = 300, SIGNAL_LAGS = 8 };
 
 static void taking_view(bool credit, const uint8_t *secret, uint8_t *view, uint64_t *lost)
 {
-    tlp_info_t info;
     start_guarded(credit ? 45 : 44);                        /* the same run for every secret: same nonces, same clock */
     if (credit) {
         for (unsigned t = 0; t < SIGNAL_FILL; t++) {        /* the accelerator takes nothing yet */
@@ -1530,7 +1545,7 @@ static void taking_view(bool credit, const uint8_t *secret, uint8_t *view, uint6
             size_t n;
             view[t] = 0;
             while ((n = dp_pop_tlp(&P.g[HOST]->dp, got)) != 0) {
-                view[t] += n == 12 && tlp_parse(got, n, &info) && info.kind == TLP_CPL && (got[6] >> 5) == 1;
+                view[t] += is_refusal(got, n);
             }
         }
     }
@@ -1706,8 +1721,8 @@ static const struct {
     { "Data before era keys",                       data_before_era_keys, true },
     { "Host reads protected memory",                host_reads_protected_memory, true },
     { "Accelerator floods readable output",         accelerator_floods_readable_output, true },
-    { "Signalling through sealed traffic",          signalling_through_sealed_traffic, true },
-    { "Signalling by when TLPs are taken",          signalling_by_when_tlps_are_taken, true },
+    { "Signaling through sealed traffic",          signalling_through_sealed_traffic, true },
+    { "Signaling by when TLPs are taken",          signalling_by_when_tlps_are_taken, true },
     { "Tampering with sealed records",              tampering_with_sealed_records, true },
 };
 

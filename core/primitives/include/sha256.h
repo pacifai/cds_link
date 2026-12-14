@@ -1,8 +1,8 @@
 /*
  * sha256.h -- SHA-256 (FIPS 180-4), the protocol's only hash function.
  *
- * Used directly for the quantum-safe key-exchange secrets and the response
- * binding (kdf.h), and through HMAC and HKDF for every key derivation.  Its
+ * Used directly for the era secrets (kdf.h), and through HMAC and HKDF for
+ * every key derivation.  Its
  * 256-bit output keeps 128 bits of preimage resistance against a quantum
  * adversary (Grover's algorithm halves the exponent), which is why the
  * protocol does not need a different hash in its quantum-safe variant.

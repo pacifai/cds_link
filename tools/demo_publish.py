@@ -7,11 +7,10 @@ Bundles demos/edge and demos/guard as one site with tools/demo_bundle.py (the la
 with the tabs of --tabs, default demos/pacifai-tabs.json), adds <meta name="robots" content="noindex, nofollow">
 to every page so search engines leave it out, and replaces DIR with the result.
 
-DIR must be a new or empty folder, or one this tool wrote.  Its index.html carries the comment below (MARK),
-copied before anything else, and every other entry is a demo folder, whose shared/site.js starts with
-demo_bundle.py's header; that is checked again just before the old entries are removed.  A DIR holding anything
-else is refused and left as it is, as are the home directory, the repository and any folder above either.
-(An index.html written before the comment existed is recognised by the site.js header inlined in it.)
+DIR must be new, empty, or written by this tool: an index.html carrying MARK (below) or demo_bundle.py's
+site.js header, and otherwise only demo folders.  This is checked again just before the old entries are
+removed.  Anything else is refused and left alone, as are the home directory, the repository and any
+folder above either.
 
 For demo.pacif.ai, DIR is public/<folder>/ in a checkout of pacifai/compute-verification-demo: Vite copies
 public/ into the site unchanged, so the demos are served at https://demo.pacif.ai/<folder>/ and linked from
@@ -42,9 +41,7 @@ def load_bundle():
 BUNDLE = load_bundle()
 
 
-def read(path):
-    with open(path, encoding="utf-8") as handle:
-        return handle.read()
+read = BUNDLE.read
 
 
 def add_to_head(path, tag):

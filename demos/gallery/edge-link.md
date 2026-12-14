@@ -4,7 +4,7 @@
 
 # Edge link under attack
 
-Protocol version 9 · recorded 2026-12-02 from source `457a911`
+Protocol version 9 · recorded 2026-12-03 from source `f848618-dirty`
 
 **[▶ Play the interactive replay](https://demo.pacif.ai/cds-link/edge/)** · [all demos](README.md)
 
@@ -190,7 +190,7 @@ The attacker slipped in 234 forged packets. The receiver refused them all (118 o
 
 **What the attacker does.** Beside 30 percent of the packets the attacker slips in a forgery of the right size: half are random bytes, half a copied header with a made-up body.
 
-**How the link responds.** The receiver checks a packet's size and header bytes, then its authentication tag. Nothing changes the receiver's state until a packet authenticates.
+**How the link responds.** The receiver checks a packet's size and header bytes, then its authentication tag. Until a packet authenticates it changes nothing but counters: the statistics, and those that pace trials of a new run.
 
 **Why that is enough.** Without the keys a forgery cannot carry a valid tag. Each costs the receiver one decryption check at most, and the real traffic is not disturbed.
 
@@ -242,7 +242,7 @@ The attacker sent 264 packets twice and later replayed 40 of them again. The rec
 
 **How the link responds.** A packet's counter fixes its place. A copy of a packet already held is opened and discarded; one from a block already delivered is set aside unopened.
 
-**Why that is enough.** The receiver remembers what it holds and how far delivery has got, so no byte is delivered twice. A copy costs it one decryption at most.
+**Why that is enough.** The receiver remembers what it holds and how far delivery has progressed, so no byte is delivered twice. A copy costs it one decryption at most.
 
 **Checks tested during the recording:**
 
@@ -447,7 +447,7 @@ _An attacker that holds some of the secrets._
 
 <sub>[▶ Replay this attack](https://demo.pacif.ai/cds-link/edge/#stolen-key)</sub>
 
-The attacker tried its derived key on 1,056 packets and opened none. The receiver refused all 76 of its forgeries on the authentication tag and delivered all 500,000 bytes.
+The attacker tried its derived key on 1,056 packets and opened none. The receiver refused all 76 of its forgeries on the authentication tag or the trial budget and delivered all 500,000 bytes.
 
 **What the attacker does.** The attacker holds the whole pre-shared key but neither end's key file. It tries the key it can derive on every packet, and slips in packets forged under keys it can derive.
 
@@ -555,4 +555,4 @@ Both ends run the link's own C code (peer.c, sender.c, receiver.c) in one proces
 - The attackers are those of the threat suite, edge/tests/test_threats.c, run with fixed seeds.
 - The quantum attacker is simulated by reading the X25519 secrets out of the receiving end; no quantum computation is run.
 
-Recorder: `edge/tests/demo_record.c` · source `457a911` · 2026-12-02. Regenerate with `make demo-data`, then `python3 demos/gallery/make_gallery.py`.
+Recorder: `edge/tests/demo_record.c` · source `f848618-dirty` · 2026-12-03. Regenerate with `make demo-data`, then `python3 demos/gallery/make_gallery.py`.

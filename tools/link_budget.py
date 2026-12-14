@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""link_budget.py -- what can leave an enclave through its edge links, from the numbers in
-edge/include/constants.h: for each link the channel that leaves, on the wire and as application
-data, what the link counts for, the sum over the links, and how long the weights would take to
-leave at that rate.  It also checks each link's two rates against PROTOCOL-edge.md 3.1 and 4.1.
+"""link_budget.py -- how much can leave an enclave through its edge links, from the numbers in
+edge/include/constants.h: per link, the outgoing channel's rate on the wire and as application
+data, the total over all links, and how long the weights would take to leave at that rate.  It
+also checks each link's two rates against PROTOCOL-edge.md 3.1 and 4.1.
 
     python3 tools/link_budget.py                          the presets and the floors, one link each
     python3 tools/link_budget.py enclave:500:2000 enclave:250:2000 external:220:500
@@ -17,13 +17,12 @@ with (cdslink --role ROLE --pps PPS --peer-pps PEER_PPS).  The enclave sends the
 and the external the forward one, so PPS is the rate of the channel that leaves this enclave
 and PEER_PPS the rate of the one that enters (the preset when left out).
 
-An enclave is a network that holds weights: a weight enclave, whose link to its agents subnet is
-the main use, or a data center.  Everything is arithmetic on stated inputs.  Nothing here is
-measured, and nothing here enforces anything.  It is the network designers' tool for dividing an enclave's budget among its
-links: they choose each link's rates and bake them into the link's hardware (PROTOCOL-edge.md
-section 8).  In this prototype the rates are start-up options that stand in for that, and nothing
-enforces them.  Holding an enclave to the sum would be the work of the boundary controls of
-PROTOCOL-edge.md 5.6, which are not built.  The model (PROTOCOL-edge.md, "An enclave's budget"):
+An enclave is a network that holds weights (a weight enclave, or a data center).  This is a
+planning tool for dividing an enclave's budget among its links: pure arithmetic, nothing measured
+or enforced.  In deployment each link's rates would be fixed in hardware (PROTOCOL-edge.md
+section 8); in this prototype they are start-up options, and holding an enclave to the total
+needs the boundary controls of PROTOCOL-edge.md 5.6, which are not built.  The model
+(PROTOCOL-edge.md, "An enclave's budget"):
 
   on the wire   packets a second times the packet size: every byte of the link's own packets,
                 before the IP and UDP headers.  A sender on a host that may be compromised can
@@ -36,13 +35,13 @@ PROTOCOL-edge.md 5.6, which are not built.  The model (PROTOCOL-edge.md, "An enc
                 the assumptions of formal/CdsLink/Exfil.lean (gate_bound, exfil_bound, bounds_add).
   the budget    the size of the weights divided by the time the enclave must hold out.
   the rates     two checks on each link's pair of rates, in quantum-safe mode:
-                  the floor (3.1): the eras of the two ends must stay within a factor of two of
-                  each other, or the key exchange does not keep up and data waits;
+                  the floor (3.1): the two ends' eras must be within a factor of two of each
+                  other, or the key exchange falls behind and data waits;
                   the timing (4.1): (KEEP_DK - 1) x era > era + the two carousel cycles + the
-                  round trip (--rtt, default 0: a local network), for both ends.  Where it fails
-                  the link still runs, down to the floor, but an outage of the other channel can
-                  cost an era of data ("measured only"); the line then says from which rate of
-                  either channel, the other's kept, it would hold.
+                  round trip (--rtt, default 0: a local network), for both ends.  If only this
+                  fails ("measured only") the link runs, but an outage of the other channel can
+                  cost an era of data; the output gives the rate of either channel at which it
+                  would hold.
 
 The exit status is 1 when a link is below its floor or the sum is over the budget, 2 for a
 command line it cannot read, and 0 otherwise.
@@ -53,9 +52,8 @@ import sys
 from collections import namedtuple
 from fractions import Fraction
 
-# edge/include/constants.h; the presets of ref_python/secure_link.py are the same, and ref_python/unit_tests.py
-# (TestLinkBudget) holds these numbers to them.  Key rows and carousel fragments are the
-# quantum-safe mode's, the only mode in use.
+# From edge/include/constants.h (the same as ref_python/secure_link.py's presets; TestLinkBudget in
+# ref_python/unit_tests.py checks this).  Key rows and carousel fragments are for quantum-safe mode.
 OVERHEAD = 32 + 16          # the packet header and the tag
 SYMBOL_HEADER = 3           # a symbol's length and type
 KEEP_DK = 3                 # eras an end keeps the secret half of each EK
@@ -118,11 +116,9 @@ def exact(seconds):
 
 
 def timing_spare(fwd_pps, bwd_pps, rtt=0):
-    """Seconds the timing of PROTOCOL-edge.md 4.1 has to spare, in exact arithmetic, at the end with
-    the shorter era (the one it binds):  (KEEP_DK - 1) x era > era + the carousel cycle sent + the
-    carousel cycle received + the round trip, so the spare is (KEEP_DK - 2) x era - both cycles - rtt.
-    Across a path the EK crosses it one way and the CT the other, so the round trip comes out of the
-    room to spare; on a local network it is about 0.  Negative: the timing fails by that much."""
+    """Seconds to spare in the timing of PROTOCOL-edge.md 4.1, exactly, at the end with the shorter
+    era: (KEEP_DK - 1) x era > era + both carousel cycles + rtt, so the spare is (KEEP_DK - 2) x era
+    - both cycles - rtt.  Negative: the timing fails by that much."""
     era = min(Fraction(era_blocks(FORWARD, fwd_pps) * FORWARD.block, fwd_pps),
               Fraction(era_blocks(BACKWARD, bwd_pps) * BACKWARD.block, bwd_pps))
     cycles = (Fraction(cycle_blocks(FORWARD) * FORWARD.block, fwd_pps)

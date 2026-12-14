@@ -10,7 +10,7 @@ Here the attacker shifts data it cannot read.  On an idle link the dropped data 
 decoy, whose contents are public, so the same shift can make the rebuilt row any
 application data the attacker chooses: injection, not only alteration (SPEC/PROTOCOL-edge.md 5.6).
 
-    ~/.venvs/cds-vectors/bin/python3 -I formal/scripts/k0_keyrow_malleability.py ref_python
+    python3 -I formal/scripts/k0_keyrow_malleability.py ref_python
 """
 import sys
 

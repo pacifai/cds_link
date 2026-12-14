@@ -1,8 +1,8 @@
 /*
  * hkdf_sha256.c -- HKDF-SHA256 key derivation (one output block).
  *
- * See hkdf_sha256.h.  RFC 5869 §2.2 (Extract) and §2.3
- * (Expand, first block only).
+ * See hkdf_sha256.h.  RFC 5869 §2.2 (Extract) and §2.3 (Expand, first
+ * block only).
  *
  * How it works.  HKDF turns secret input material (which may be unevenly
  * random, such as a Diffie-Hellman result) into a key of up to 32 bytes.  It

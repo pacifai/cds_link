@@ -3,8 +3,8 @@ CDSDemo.addTrace({
 "title": "Flooding readable output",
 "blurb": "The accelerator sends all the readable output it can.",
 "explain": {
-  "attacker": "The accelerator itself is hostile. It pushes all the readable data it can towards the host: completions, interrupts and writes outside the sealed window, four TLPs (PCIe packets) every cell time.",
-  "defence": "The accelerator guard queues every outbound TLP and releases it only at fixed intervals. Each interval a bucket gains a share of the cap; a readable TLP leaves only if the bucket covers it, and everything behind it waits.",
+  "attacker": "The accelerator itself is hostile. It pushes all the readable data it can toward the host: completions, interrupts and writes outside the sealed window, four TLPs (PCIe packets) every cell time.",
+  "defense": "The accelerator guard queues every outbound TLP and releases it only at fixed intervals. Each interval a bucket gains a share of the cap; a readable TLP leaves only if the bucket covers it, and everything behind it waits.",
   "why": "What the host can learn through the guard is bounded by the burst plus the cap per era. The flood gets exactly that and no more, and the cap alarm says it is trying. The cap itself is a channel the policy allows on purpose.",
   "spec": "SPEC/PROTOCOL-guard.md, section 6.3"},
 "recorded": {"seed": 41, "mode": "X25519 + ML-KEM-1024, AES-256-GCM", "params": [

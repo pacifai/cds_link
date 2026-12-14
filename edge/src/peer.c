@@ -6,7 +6,6 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <time.h>
 
 #include "bytes.h"
@@ -19,20 +18,12 @@
 /* Eras                                                                     */
 /* ------------------------------------------------------------------------ */
 
-/** @return packets (counters) per era of a channel: m * era_blocks */
-static uint64_t era_packets(const channel_t *channel)
-{
-    return (uint64_t)channel->m * channel->era_blocks;
-}
-
 /**
- * The engine's clock (schedule_set_clock): the era it would be preparing with
- * the transmit thread at `counter`, as prepare_ahead prepares era g + 1 from
- * PREPARE_AHEAD_BLOCKS blocks before g + 1 begins.  While the engine keeps up
- * this is the era it has prepared, so a peer EK ages exactly as it did when
- * its age was counted in eras prepared; while the engine is held up it runs
- * on with the transmit thread, so a stall neither keeps a key alive nor
- * stops its age (PROTOCOL-edge.md 4.1).
+ * The engine's clock (schedule_set_clock): the era the engine should be
+ * preparing when the transmit thread is at `counter` (prepare_ahead starts
+ * each era PREPARE_AHEAD_BLOCKS blocks early).  It follows the transmit
+ * thread, not the engine, so a held-up engine neither keeps a peer EK alive
+ * nor stops it ageing (PROTOCOL-edge.md 4.1).
  */
 static uint64_t prepare_clock(const peer_t *peer, uint64_t counter)
 {
@@ -140,24 +131,32 @@ static void take_objects(peer_t *peer)
 /* The persisted counters                                                   */
 /* ------------------------------------------------------------------------ */
 
+/* Counters reserved by one write of the counter file. */
+static const uint64_t COUNTER_RESERVE = (uint64_t)1 << COUNTER_RESERVE_LOG2;
+
+/** Reports a failed write the engine retries every step: once a second at most (every 1000 steps). */
+static void report_write_error(peer_t *peer, const char *path, int err, const char *consequence)
+{
+    if (peer->stats.file_errors++ % 1000 == 0) {
+        fprintf(stderr, "cannot write %s: %s%s\n", path, strerror(err), consequence);
+    }
+}
+
 /** Keeps the counter file at least half a reserve ahead of the transmit thread (PROTOCOL-edge.md 5.1). */
 static void keep_counter_reserved(peer_t *peer)
 {
     if (peer->config.counter_file == NULL) {
         return;
     }
-    const uint64_t reserve = (uint64_t)1 << COUNTER_RESERVE_LOG2;
-    uint64_t       next    = atomic_load(&peer->sender.tx_counter);
+    uint64_t next = atomic_load(&peer->sender.tx_counter);
     /* Written as a sum, not reserved_to - next: if writes keep failing, next can pass
      * reserved_to (the transmit thread then stops sending), and the difference would wrap. */
-    if (next + reserve / 2 >= peer->reserved_to) {
-        uint64_t to  = peer->reserved_to + reserve;
+    if (next + COUNTER_RESERVE / 2 >= peer->reserved_to) {
+        uint64_t to  = peer->reserved_to + COUNTER_RESERVE;
         int      err = persist_write_u64(peer->config.counter_file, to);
         if (err != 0) {
-            if (peer->stats.file_errors++ % 1000 == 0) {    /* retried every step: report once a second */
-                fprintf(stderr, "cannot write %s: %s (the transmit thread sends nothing past the reserve "
-                                "until it can be written)\n", peer->config.counter_file, strerror(err));
-            }
+            report_write_error(peer, peer->config.counter_file, err,
+                               " (the transmit thread sends nothing past the reserve until it can be written)");
         } else {
             peer->reserved_to = to;
             atomic_store(&peer->sender.counter_limit, to);   /* only now may transmit use these counters */
@@ -183,9 +182,7 @@ static void persist_high_water(peer_t *peer, bool force)
     if (due && (!peer->have_high_persisted || high > peer->high_persisted)) {
         int err = persist_write_u64(peer->config.high_water_file, high);
         if (err != 0) {
-            if (peer->stats.file_errors++ % 1000 == 0) {
-                fprintf(stderr, "cannot write %s: %s\n", peer->config.high_water_file, strerror(err));
-            }
+            report_write_error(peer, peer->config.high_water_file, err, "");
         } else {
             peer->high_persisted      = high;
             peer->high_persisted_era  = era;
@@ -219,13 +216,13 @@ static void prepare_ahead(peer_t *peer)
 }
 
 /**
- * One step of the engine.  The order matters: a new run of the peer is
- * followed, and every key object that has arrived is taken, before the next
- * era is prepared, so its reply goes to the peer's newest EK of its current
- * run.  An engine back from a stall would otherwise reply first to the key
- * it held before the stall, which the peer may have wiped meanwhile, and
- * lose that era's data.  Retiring first is harmless: a CT can only use a key
- * pair still held, and preparing never needs one taken in the same step.
+ * One step of the engine.  The order matters: a new peer run is followed,
+ * and the key objects that have arrived are taken, before the next era is
+ * prepared, so its reply goes to the peer's newest EK.  Otherwise an engine
+ * back from a stall would first reply to the EK it held before, which the
+ * peer may have wiped, and lose that era's data.  Retiring first is
+ * harmless: a CT can only use a key pair still held, and preparing never
+ * needs one taken in the same step.
  */
 void peer_step(peer_t *peer)
 {
@@ -271,16 +268,24 @@ static bool choose_first_counter(peer_t *peer)
     uint64_t counter;
     if (peer->config.counter_file != NULL) {
         int err = persist_read_u64(peer->config.counter_file, &counter);
-        if (err != 0) {
+        if (err == ENOENT) {
+            /* No file: the counter starts at 0 (PROTOCOL-edge.md 5.1).  Right for a first start, but a
+             * mistyped or deleted file would reuse the counters of earlier runs (under new keys, so
+             * never a nonce, but a lock-out until they pass the peer's mark): say so. */
+            fprintf(stderr, "WARNING: %s does not exist: the counter starts at 0 and the file is created; "
+                            "if this end has run before with a counter file, check the path\n",
+                    peer->config.counter_file);
+            counter = 0;
+        } else if (err != 0) {
             fprintf(stderr, "cannot read %s: %s\n", peer->config.counter_file, strerror(err));
             return false;
         }
-        if (counter > UINT64_MAX - ((uint64_t)1 << COUNTER_RESERVE_LOG2) - era_packets(peer->send_channel)) {
+        if (counter > UINT64_MAX - COUNTER_RESERVE - era_packets(peer->send_channel)) {
             fprintf(stderr, "%s: the counter is too close to 2^64 to continue; this end needs new keys\n",
                     peer->config.counter_file);
             return false;
         }
-        peer->reserved_to = counter + ((uint64_t)1 << COUNTER_RESERVE_LOG2);
+        peer->reserved_to = counter + COUNTER_RESERVE;
         err = persist_write_u64(peer->config.counter_file, peer->reserved_to);
         if (err != 0) {
             fprintf(stderr, "cannot write %s: %s\n", peer->config.counter_file, strerror(err));
@@ -303,17 +308,13 @@ static bool read_high_water(peer_t *peer, bool *have, uint64_t *high)
     if (peer->config.high_water_file == NULL) {
         return true;
     }
-    struct stat st;
-    if (stat(peer->config.high_water_file, &st) != 0) {
-        if (errno == ENOENT) {
-            return true;                               /* no file yet: nothing is known */
-        }
-        /* Any other error must not start the receiver without its mark: replays would be accepted. */
-        fprintf(stderr, "cannot read %s: %s\n", peer->config.high_water_file, strerror(errno));
-        return false;
-    }
     int err = persist_read_u64(peer->config.high_water_file, high);
+    if (err == ENOENT) {
+        *high = 0;
+        return true;                                   /* no file yet: nothing is known */
+    }
     if (err != 0) {
+        /* Any other error must not start the receiver without its mark: replays would be accepted. */
         fprintf(stderr, "cannot read %s: %s\n", peer->config.high_water_file, strerror(err));
         return false;
     }
@@ -338,6 +339,7 @@ void peer_stop(peer_t *peer)
         sender_stop(&peer->sender);
         peer->sender_started = false;
     }
+    /* Keep the schedule's statistics: the engine is wiped next. */
     peer->stats.peer_eks        = peer->engine.sch.stats.peer_eks;
     peer->stats.peer_cts        = peer->engine.sch.stats.peer_cts;
     peer->stats.cts_unknown_key = peer->engine.sch.stats.cts_unknown_key;
@@ -361,7 +363,7 @@ int peer_start(peer_t *peer, const peer_config_t *config)
     const channel_t *send_preset = channel_for(config->role, true);
     const channel_t *recv_preset = channel_for(config->role, false);
     long             recv_pps    = config->peer_packets_per_second > 0 ? config->peer_packets_per_second
-                                                                       : 1000000L / recv_preset->interval_us;
+                                                                       : preset_pps(recv_preset);
     if (!era_channel_at_rate(send_preset, config->packets_per_second, &peer->send_at_rate) ||
         !era_channel_at_rate(recv_preset, recv_pps, &peer->recv_at_rate)) {
         fprintf(stderr, "a packet rate is too high for the era schedule: an era would need more than %u blocks\n",
@@ -440,7 +442,7 @@ int peer_start(peer_t *peer, const peer_config_t *config)
     }
 
     /* The receive side.  Its thread starts after the transmit thread's: sender_start keeps this thread off the
-     * transmit thread's core, and a thread created afterwards inherits that, with or without real-time
+     * transmit thread's core, and a thread created afterward inherits that, with or without real-time
      * priority; and the transmit counter, which stamps key objects, is set by then. */
     receiver_config_t rc;
     memset(&rc, 0, sizeof rc);

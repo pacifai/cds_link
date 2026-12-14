@@ -4,7 +4,7 @@
 
 # Guard under attack
 
-Protocol version 10 · recorded 2026-12-02 from source `457a911`
+Protocol version 10 · recorded 2026-12-03 from source `f848618-dirty`
 
 **[▶ Play the interactive replay](https://demo.pacif.ai/cds-link/guard/)** · [all demos](README.md)
 
@@ -20,7 +20,7 @@ Each attack is two runs of the project's own C code with the same seed and traff
 | 6 | [Playing back an earlier run](#6-playing-back-an-earlier-run) | 🟨 contained | Not one cell of the old run opened; the old HELLO cost one restart, a denial of service. |
 | 7 | [Idle and busy, side by side](#7-idle-and-busy-side-by-side) | ✅ held | An observer sees the same thing on the idle link and the busy one: one cell per cell time, all alike. |
 | 8 | [Flooding readable output](#8-flooding-readable-output) | 🟨 contained | The governor held the flood to the cap: the host received the readable output the cap allows and no more. |
-| 9 | [Signalling through sealed writes](#9-signalling-through-sealed-writes) | ✅ held | The host saw the same thing from the signalling accelerator as from the well-behaved one. |
+| 9 | [Signaling through sealed writes](#9-signaling-through-sealed-writes) | ✅ held | The host saw the same thing from the signaling accelerator as from the well-behaved one. |
 | 10 | [Reading outside the allow-list](#10-reading-outside-the-allow-list) | ✅ held | None of the 12 requests outside the allow-list reached the accelerator. |
 | 11 | [Firmware hangs](#11-firmware-hangs) | 🟨 contained | Each datapath wiped its key at the limit on its own; the link stopped until the firmware came back. |
 
@@ -235,7 +235,7 @@ The two cells before the key change at cell time 226 were dropped. The first cel
 
 HELLOs are not authenticated, so the forged one at cell time 160 made the host guard end its run. The pair was up again with fresh nonces at cell time 197, after 2 runs in all. The attacked wire delivered 260 writes, all intact; 0 writes were lost with the ended run.
 
-**What the attacker does.** HELLOs start a run and travel in the clear. The attacker makes one up, with the host guard's own nonce copied from the wire, and slips it in towards the host guard while the link is up.
+**What the attacker does.** HELLOs start a run and travel in the clear. The attacker makes one up, with the host guard's own nonce copied from the wire, and slips it in toward the host guard while the link is up.
 
 **How the link responds.** The host guard takes a HELLO with a new nonce to mean that its peer has started over. It ends the run, and the two guards settle on a new run with fresh nonces and new keys.
 
@@ -391,7 +391,7 @@ _The host or the accelerator misbehaves, or the guards' own firmware stops._
 
 The accelerator offered 999 readable TLPs. 146 reached the host, 49,998 bytes with their charges, against a bound of 50,880 bytes; the rest waited in order. The cost: up to 6,400 bytes per era can still leave as readable output, which the cap allows by design.
 
-**What the attacker does.** The accelerator itself is hostile. It pushes all the readable data it can towards the host: completions, interrupts and writes outside the sealed window, four TLPs (PCIe packets) every cell time.
+**What the attacker does.** The accelerator itself is hostile. It pushes all the readable data it can toward the host: completions, interrupts and writes outside the sealed window, four TLPs (PCIe packets) every cell time.
 
 **How the link responds.** The accelerator guard queues every outbound TLP and releases it only at fixed intervals. Each interval a bucket gains a share of the cap; a readable TLP leaves only if the bucket covers it, and everything behind it waits.
 
@@ -429,11 +429,11 @@ The accelerator offered 999 readable TLPs. 146 reached the host, 49,998 bytes wi
 
 </details>
 
-### 9. Signalling through sealed writes
+### 9. Signaling through sealed writes
 
-**✅ Held.** The host saw the same thing from the signalling accelerator as from the well-behaved one.
+**✅ Held.** The host saw the same thing from the signaling accelerator as from the well-behaved one.
 
-[![Signalling through sealed writes, replay at its end](img/guard-signal-sealed.png)](https://demo.pacif.ai/cds-link/guard/#signal-sealed)
+[![Signaling through sealed writes, replay at its end](img/guard-signal-sealed.png)](https://demo.pacif.ai/cds-link/guard/#signal-sealed)
 
 <sub>[▶ Replay this attack](https://demo.pacif.ai/cds-link/guard/#signal-sealed)</sub>
 
@@ -453,7 +453,7 @@ Both accelerators made 24 writes into the sealed window. The guard turned each i
 - ✔ Nothing was readable: no readable TLP left and the cap was never touched.
 - ✔ On the wire, the accelerator guard's cells looked the same on both lanes at every cell time.
 
-| Counter | Well-behaved accelerator | Signalling accelerator |
+| Counter | Well-behaved accelerator | Signaling accelerator |
 |---|---:|---:|
 | Encrypted writes | 24 | 24 |
 | Records sent | 24 | 24 |
@@ -584,4 +584,4 @@ Two guards run in one process through the pair harness guard/tests/guard_test.h:
 - The firmware takes time, as the pair harness models it: each pass of its loop costs 1 cell time, and the key pair, the encapsulation and the decapsulation of an era's exchange cost 1, 1 and 1 cell times more. That is a firmware that just meets the protocol's requirement of one era's exchange in a quarter of a short era, rounded up to whole cell times at these short eras.
 - The attacker is code in the same process that sees every cell between the two guards and acts only on what is on the wire.
 
-Recorder: `guard/tests/demo_record.c` · source `457a911` · 2026-12-02. Regenerate with `make demo-data`, then `python3 demos/gallery/make_gallery.py`.
+Recorder: `guard/tests/demo_record.c` · source `f848618-dirty` · 2026-12-03. Regenerate with `make demo-data`, then `python3 demos/gallery/make_gallery.py`.

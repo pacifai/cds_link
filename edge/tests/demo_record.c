@@ -225,22 +225,6 @@ static const char *mode_text(link_mode_t mode)
     return mode == MODE_CLASSICAL ? "classical" : "quantum-safe";
 }
 
-/** @return whether `key` authenticates the packet (as test_threats.c, opens) */
-static bool opens(const uint8_t key[32], const uint8_t *packet, const channel_t *ch)
-{
-    uint8_t symbol[PAYLOAD_BYTES_MAX];
-    return wire_open(key, packet, ch->packet_bytes, symbol);
-}
-
-/** A packet made by hand: HDR || AEAD(key, nonce(counter), symbol, aad = HDR) (as test_threats.c, seal_by_hand) */
-static void seal_by_hand(uint8_t *out, const uint8_t key[32], const uint8_t run_id[RUN_ID_BYTES], uint64_t counter,
-                         uint8_t type, const void *body, size_t length, const channel_t *ch)
-{
-    uint8_t symbol[PAYLOAD_BYTES_MAX];
-    symbol_make(symbol, ch->payload_bytes, type, body, length);
-    wire_seal(key, run_id, counter, symbol, ch->payload_bytes, out);
-}
-
 static void hex16(const uint8_t *d, char *out)
 {
     for (int i = 0; i < 8; i++) {
@@ -498,7 +482,7 @@ static receiver_stats_t stats_sub(const receiver_stats_t *a, const receiver_stat
     return r;
 }
 
-/** What the receiver did with one packet, from the change in its counters.  @return -1 if unrecognised */
+/** What the receiver did with one packet, from the change in its counters.  @return -1 if unrecognized */
 static int classify(const receiver_stats_t *d)
 {
     if (d->packets == 1) {
@@ -726,7 +710,7 @@ static int pass(chan_t *c, const uint8_t *p, size_t size, const pkt_t *k, int wi
     receiver_stats_t d  = stats_sub(rx_stats(c->rx), &a);
     int              rx = classify(&d);
     if (rx < 0) {
-        fail_lane(L, "the receiver's counters changed in an unrecognised way for one packet");
+        fail_lane(L, "the receiver's counters changed in an unrecognized way for one packet");
         rx = R_BAD_TAG;
     }
     row_t r = row_blank(now(L), c->ch);
@@ -813,7 +797,7 @@ typedef struct {
 
 struct scenario {
     const char *id, *group, *title, *blurb, *outcome;
-    const char *attacker, *defence, *why, *spec;
+    const char *attacker, *defense, *why, *spec;
     const char *attack_log;            /* the log line as the attack starts                         */
     const char *attack_mark;
     uint64_t    seed, adv_seed;
@@ -1638,7 +1622,7 @@ static const scenario_t SCENARIOS[] = {
     {"inject", "tamper", "Injecting forgeries", "The attacker slips forged packets in beside the real ones. All are refused.",
      "held",
      "Beside 30 percent of the packets the attacker slips in a forgery of the right size: half are random bytes, half a copied header with a made-up body.",
-     "The receiver checks a packet's size and header bytes, then its authentication tag. Nothing changes the receiver's state until a packet authenticates.",
+     "The receiver checks a packet's size and header bytes, then its authentication tag. Until a packet authenticates it changes nothing but counters: the statistics, and those that pace trials of a new run.",
      "Without the keys a forgery cannot carry a valid tag. Each costs the receiver one decryption check at most, and the real traffic is not disturbed.",
      "SPEC/PROTOCOL-edge.md, section 4.2",
      "The attacker starts injecting forged packets.", "injection begins",
@@ -1648,7 +1632,7 @@ static const scenario_t SCENARIOS[] = {
      "held",
      "The attacker sends every packet of blocks 2 to 13 twice, keeps the first 40, and replays them one by one from block 20 on.",
      "A packet's counter fixes its place. A copy of a packet already held is opened and discarded; one from a block already delivered is set aside unopened.",
-     "The receiver remembers what it holds and how far delivery has got, so no byte is delivered twice. A copy costs it one decryption at most.",
+     "The receiver remembers what it holds and how far delivery has progressed, so no byte is delivered twice. A copy costs it one decryption at most.",
      "SPEC/PROTOCOL-edge.md, section 4.2",
      "The attacker starts sending every packet twice.", "replays begin",
      18, 0xd5, {REF(MODE_PQ, REF_NOTE), ATK(MODE_PQ, NULL)},
@@ -2209,8 +2193,8 @@ static void write_trace(str_t *s, const trace_t *T)
     j_str(s, sc->blurb);
     s_cat(s, ",\n  \"explain\":{\n    \"attacker\":");
     j_str(s, sc->attacker);
-    s_cat(s, ",\n    \"defence\":");
-    j_str(s, sc->defence);
+    s_cat(s, ",\n    \"defense\":");
+    j_str(s, sc->defense);
     s_cat(s, ",\n    \"why\":");
     j_str(s, sc->why);
     s_cat(s, ",\n    \"spec\":");

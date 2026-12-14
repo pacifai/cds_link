@@ -20,16 +20,16 @@ The model covers one direction of the tunnel hop, starting from the first sealed
   same counter.  If the cell opens, the receiver delivers its contents.  (The C picks which slot
   to try by the epoch bit.  With ideal cryptography, that is the same as trying both.)  Once a
   cell has opened, the run is *established*.  From then on, a cell that does not open ends the
-  run (`dead`; `rx_end_run`), and nothing is delivered afterwards (`dp_pop_tlp` delivers only
+  run (`dead`; `rx_end_run`), and nothing is delivered afterward (`dp_pop_tlp` delivers only
   while `dp_link_up`).
 
 The C also ends a run on a malformed cell, a flow-control breach, a full control queue or a key
 past `key_cells_max`.  Each of these only cuts delivery short, and the model leaves them out.
 The model also leaves out HELLO cells, which are not sealed and do not touch the lane.
 
-The results below hold for the counter rule that the guard now uses.  Under that rule the
-counter is the cell's position in the run, `lane->position`, which `lane_switch` does not reset.
-`lane_switch` resets only the key's own cell count, `lane->counter`.
+The results below hold for the guard's counter rule: the counter is the cell's position in the
+run, `lane->position`, which `lane_switch` does not reset (it resets only the key's own cell
+count, `lane->counter`).
 
 * `delivered_prefix`: whatever the wire does and whenever the next key is held, the receiver
   delivers a prefix of what was sent: in order, each cell once, and nothing else.
@@ -81,10 +81,9 @@ structure Rx (α : Type) where
 def Rx.init {α : Type} : Rx α :=
   { key := 0, ctr := 0, pos := 0, established := false, dead := false, out := [] }
 
-/-- The result of opening one wire item, where `none` is a forgery and `nx` says whether the next
-key is held.  This is `cell_open` under `lane->cur` or `lane->next`, at the expected counter.  It
-returns whether the next key was used, together with the cell's contents, or `none` if the item
-does not open. -/
+/-- Open one wire item (`none` is a forgery; `nx` says whether the next key is held): `cell_open`
+under `lane->cur` or `lane->next`, at the expected counter.  Returns whether the next key was
+used and the cell's contents, or `none` if the item does not open. -/
 def openItem {α : Type} (restart : Bool) (sent : List (Cell α)) (r : Rx α) (nx : Bool) :
     Option Nat → Option (Bool × α)
   | none => none

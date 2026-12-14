@@ -4,7 +4,7 @@ CDSDemo.addTrace({
 "blurb": "The host reaches outside its permitted memory.",
 "explain": {
   "attacker": "The host itself is hostile. It reads and writes accelerator addresses the policy does not permit: the restore target, the sealed window, low memory, either side of the permitted range, and above 4 GiB.",
-  "defence": "The accelerator guard checks each request against its allow-list before the accelerator sees it. A refused write is dropped; a refused read is answered Unsupported Request by the guard itself, and the filter alarm is raised.",
+  "defense": "The accelerator guard checks each request against its allow-list before the accelerator sees it. A refused write is dropped; a refused read is answered Unsupported Request by the guard itself, and the filter alarm is raised.",
   "why": "The allow-list sits in the accelerator guard, which the host cannot reach or reconfigure: the guard's firmware loads the policy, and the host can only read it.",
   "spec": "SPEC/PROTOCOL-guard.md, section 6.4"},
 "recorded": {"seed": 40, "mode": "X25519 + ML-KEM-1024, AES-256-GCM", "params": [

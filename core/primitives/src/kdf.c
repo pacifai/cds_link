@@ -2,8 +2,7 @@
  * kdf.c -- the protocol's named key derivations and nonce.
  *
  * See kdf.h.  Each function is one line of secure_link.py made explicit; the
- * label strings follow the Python byte for byte, which is what makes the two
- * implementations interoperate.
+ * labels match the Python byte for byte, so the two implementations interoperate.
  *
  *   - Root (one per sender run):
  *       HKDF(salt = run id, ikm = pre-shared key || static secret, "udp-link/v9 root").
@@ -33,6 +32,34 @@
 
 const uint8_t ZERO32[KDF_KEY_BYTES] = {0};
 
+/** HKDF(salt, ikm = a || b, info) to 32 bytes: the shape of every two-key derivation below. */
+static void hkdf_pair(const uint8_t *salt, size_t salt_len, const uint8_t a[KDF_KEY_BYTES],
+                      const uint8_t b[KDF_KEY_BYTES], const uint8_t *info, size_t info_len, uint8_t out[KDF_KEY_BYTES])
+{
+    uint8_t ikm[2 * KDF_KEY_BYTES];
+    memcpy(ikm, a, KDF_KEY_BYTES);
+    memcpy(ikm + KDF_KEY_BYTES, b, KDF_KEY_BYTES);
+    hkdf_sha256(salt, salt_len, ikm, sizeof ikm, info, info_len, out, KDF_KEY_BYTES);
+    secure_zero(ikm, sizeof ikm);
+}
+
+/** SHA-256(label || ee || es || se || the first kem_terms of kem): both versions' era secret. */
+static void era_hash(const uint8_t *label, size_t label_len, const uint8_t ee[KDF_KEY_BYTES],
+                     const uint8_t es[KDF_KEY_BYTES], const uint8_t se[KDF_KEY_BYTES],
+                     const uint8_t kem[][KDF_KEY_BYTES], unsigned kem_terms, uint8_t S[KDF_KEY_BYTES])
+{
+    sha256_t h;
+    sha256_init(&h);
+    sha256_update(&h, label, label_len);
+    sha256_update(&h, ee, KDF_KEY_BYTES);
+    sha256_update(&h, es, KDF_KEY_BYTES);
+    sha256_update(&h, se, KDF_KEY_BYTES);
+    for (unsigned i = 0; i < kem_terms; i++) {
+        sha256_update(&h, kem[i], KDF_KEY_BYTES);
+    }
+    sha256_final(&h, S);
+}
+
 /* ------------------------------------------------------------------------ */
 /* Run and era keys                                                         */
 /* ------------------------------------------------------------------------ */
@@ -41,11 +68,7 @@ void kdf_root(const uint8_t psk[KDF_KEY_BYTES], const uint8_t run_id[KDF_RUN_ID_
               const uint8_t static_ss[KDF_KEY_BYTES], uint8_t root[KDF_KEY_BYTES])
 {
     /* HKDF(salt=run_id, info=b"udp-link/v9 root").derive(psk + static_ss) */
-    uint8_t ikm[2 * KDF_KEY_BYTES];
-    memcpy(ikm, psk, KDF_KEY_BYTES);
-    memcpy(ikm + KDF_KEY_BYTES, static_ss, KDF_KEY_BYTES);
-    hkdf_sha256(run_id, KDF_RUN_ID_BYTES, ikm, sizeof ikm, LABEL("udp-link/v9 root"), root, KDF_KEY_BYTES);
-    secure_zero(ikm, sizeof ikm);
+    hkdf_pair(run_id, KDF_RUN_ID_BYTES, psk, static_ss, LABEL("udp-link/v9 root"), root);
 }
 
 void kdf_packet_key(const uint8_t root[KDF_KEY_BYTES], const uint8_t S[KDF_KEY_BYTES], uint8_t key[KDF_KEY_BYTES])
@@ -58,38 +81,22 @@ void kdf_era_secret(const uint8_t ee[KDF_KEY_BYTES], const uint8_t es[KDF_KEY_BY
                     const uint8_t kem[][KDF_KEY_BYTES], unsigned kem_terms, uint8_t S[KDF_KEY_BYTES])
 {
     /* sha256(b"udp-link/v9 era secret" + ee + es + se + kem_ee + kem_es + kem_se) */
-    sha256_t h;
-    sha256_init(&h);
-    sha256_update(&h, LABEL("udp-link/v9 era secret"));
-    sha256_update(&h, ee, KDF_KEY_BYTES);
-    sha256_update(&h, es, KDF_KEY_BYTES);
-    sha256_update(&h, se, KDF_KEY_BYTES);
-    for (unsigned i = 0; kem != NULL && i < kem_terms && i < KDF_ERA_KEM_TERMS; i++) {
-        sha256_update(&h, kem[i], KDF_KEY_BYTES);
-    }
-    sha256_final(&h, S);
+    unsigned terms = kem == NULL ? 0 : kem_terms < KDF_ERA_KEM_TERMS ? kem_terms : KDF_ERA_KEM_TERMS;
+    era_hash(LABEL("udp-link/v9 era secret"), ee, es, se, kem, terms, S);
 }
 
 void kdf_pq_static_secret(const uint8_t x25519_static[KDF_KEY_BYTES], const uint8_t pair[KDF_KEY_BYTES],
                           uint8_t out[KDF_KEY_BYTES])
 {
     /* HKDF(salt=None, info=b"udp-link/v9 pq static").derive(x25519_static + pair) */
-    uint8_t ikm[2 * KDF_KEY_BYTES];
-    memcpy(ikm, x25519_static, KDF_KEY_BYTES);
-    memcpy(ikm + KDF_KEY_BYTES, pair, KDF_KEY_BYTES);
-    hkdf_sha256(NULL, 0, ikm, sizeof ikm, LABEL("udp-link/v9 pq static"), out, KDF_KEY_BYTES);
-    secure_zero(ikm, sizeof ikm);
+    hkdf_pair(NULL, 0, x25519_static, pair, LABEL("udp-link/v9 pq static"), out);
 }
 
 void kdf_psk_from_shares(const uint8_t share_a[KDF_KEY_BYTES], const uint8_t share_b[KDF_KEY_BYTES],
                          uint8_t psk[KDF_KEY_BYTES])
 {
     /* HKDF(salt=None, info=b"udp-link/v9 psk").derive(share_a + share_b) */
-    uint8_t ikm[2 * KDF_KEY_BYTES];
-    memcpy(ikm, share_a, KDF_KEY_BYTES);
-    memcpy(ikm + KDF_KEY_BYTES, share_b, KDF_KEY_BYTES);
-    hkdf_sha256(NULL, 0, ikm, sizeof ikm, LABEL("udp-link/v9 psk"), psk, KDF_KEY_BYTES);
-    secure_zero(ikm, sizeof ikm);
+    hkdf_pair(NULL, 0, share_a, share_b, LABEL("udp-link/v9 psk"), psk);
 }
 
 void nonce_from_counter(uint64_t counter, uint8_t nonce[KDF_NONCE_BYTES])
@@ -120,41 +127,55 @@ void kdf_demo_pair_secret(const uint8_t *secret, size_t length, uint8_t pair[KDF
     demo_kdf(secret, length, LABEL("pair"), pair);
 }
 
-bool kdf_demo_x25519_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
-                              uint8_t secret_key[KDF_KEY_BYTES], uint8_t public_key[KDF_KEY_BYTES])
+/** _kdf(secret, prefix || label); false for a label longer than KDF_ROLE_BYTES_MAX. */
+static bool demo_kdf_role(const uint8_t *secret, size_t length, const char *prefix, const uint8_t *label,
+                          size_t label_len, uint8_t out[KDF_KEY_BYTES])
 {
-    /* x_sk = _kdf(secret, b"id/x25519/" + label); x_pk = its public key */
-    enum { PREFIX_BYTES = 10 };
-    uint8_t info[PREFIX_BYTES + KDF_ROLE_BYTES_MAX];
-    if (label_len > KDF_ROLE_BYTES_MAX) {
-        secure_zero(secret_key, KDF_KEY_BYTES);   /* refused rather than cut short: another label, another key */
+    enum { PREFIX_BYTES_MAX = 20 };
+    uint8_t info[PREFIX_BYTES_MAX + KDF_ROLE_BYTES_MAX];
+    size_t  prefix_len = strlen(prefix);
+    if (prefix_len > PREFIX_BYTES_MAX || label_len > KDF_ROLE_BYTES_MAX) {
+        return false;   /* refused rather than cut short: another label, another key */
+    }
+    memcpy(info, prefix, prefix_len);
+    memcpy(info + prefix_len, label, label_len);
+    demo_kdf(secret, length, info, prefix_len + label_len, out);
+    return true;
+}
+
+/** x_sk = _kdf(secret, prefix || label); x_pk = its public key.  Both zeroed if the label is refused. */
+static bool demo_x25519_identity(const uint8_t *secret, size_t length, const char *prefix, const uint8_t *label,
+                                 size_t label_len, uint8_t secret_key[KDF_KEY_BYTES],
+                                 uint8_t public_key[KDF_KEY_BYTES])
+{
+    if (!demo_kdf_role(secret, length, prefix, label, label_len, secret_key)) {
+        secure_zero(secret_key, KDF_KEY_BYTES);
         secure_zero(public_key, KDF_KEY_BYTES);
         return false;
     }
-    memcpy(info, "id/x25519/", PREFIX_BYTES);
-    memcpy(info + PREFIX_BYTES, label, label_len);
-    demo_kdf(secret, length, info, PREFIX_BYTES + label_len, secret_key);
     x25519_base(public_key, secret_key);
     return true;
+}
+
+bool kdf_demo_x25519_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
+                              uint8_t secret_key[KDF_KEY_BYTES], uint8_t public_key[KDF_KEY_BYTES])
+{
+    return demo_x25519_identity(secret, length, "id/x25519/", label, label_len, secret_key, public_key);
 }
 
 bool kdf_demo_mlkem_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
                              uint8_t *ek, uint8_t *dk)
 {
     /* d = _kdf(secret, b"id/mlkem-d/" + label); z = _kdf(secret, b"id/mlkem-z/" + label); KeyGen_internal(d, z) */
-    enum { PREFIX_BYTES = 11 };
-    uint8_t info[PREFIX_BYTES + KDF_ROLE_BYTES_MAX], d[KDF_KEY_BYTES], z[KDF_KEY_BYTES];
-    if (label_len > KDF_ROLE_BYTES_MAX) {
+    uint8_t d[KDF_KEY_BYTES], z[KDF_KEY_BYTES];
+    bool ok = demo_kdf_role(secret, length, "id/mlkem-d/", label, label_len, d)
+           && demo_kdf_role(secret, length, "id/mlkem-z/", label, label_len, z);
+    if (ok) {
+        ok = mlkem768_keygen(d, z, ek, dk);
+    } else {
         secure_zero(ek, MLKEM768_EK_BYTES);
         secure_zero(dk, MLKEM768_DK_BYTES);
-        return false;
     }
-    memcpy(info + PREFIX_BYTES, label, label_len);
-    memcpy(info, "id/mlkem-d/", PREFIX_BYTES);
-    demo_kdf(secret, length, info, PREFIX_BYTES + label_len, d);
-    memcpy(info, "id/mlkem-z/", PREFIX_BYTES);
-    demo_kdf(secret, length, info, PREFIX_BYTES + label_len, z);
-    bool ok = mlkem768_keygen(d, z, ek, dk);
     secure_zero(d, sizeof d);
     secure_zero(z, sizeof z);
     return ok;
@@ -167,35 +188,23 @@ bool kdf_demo_mlkem_identity(const uint8_t *secret, size_t length, const uint8_t
 void kdf10_psk_from_shares(const uint8_t share_a[KDF_KEY_BYTES], const uint8_t share_b[KDF_KEY_BYTES],
                            uint8_t psk[KDF_KEY_BYTES])
 {
-    uint8_t ikm[2 * KDF_KEY_BYTES];
-    memcpy(ikm, share_a, KDF_KEY_BYTES);
-    memcpy(ikm + KDF_KEY_BYTES, share_b, KDF_KEY_BYTES);
-    hkdf_sha256(NULL, 0, ikm, sizeof ikm, LABEL("cds-link/v10 psk"), psk, KDF_KEY_BYTES);
-    secure_zero(ikm, sizeof ikm);
+    hkdf_pair(NULL, 0, share_a, share_b, LABEL("cds-link/v10 psk"), psk);
 }
 
 void kdf10_static_secret(const uint8_t x25519_static[KDF_KEY_BYTES], const uint8_t pair[KDF_KEY_BYTES],
                          uint8_t out[KDF_KEY_BYTES])
 {
-    uint8_t ikm[2 * KDF_KEY_BYTES];
-    memcpy(ikm, x25519_static, KDF_KEY_BYTES);
-    memcpy(ikm + KDF_KEY_BYTES, pair, KDF_KEY_BYTES);
-    hkdf_sha256(NULL, 0, ikm, sizeof ikm, LABEL("cds-link/v10 static"), out, KDF_KEY_BYTES);
-    secure_zero(ikm, sizeof ikm);
+    hkdf_pair(NULL, 0, x25519_static, pair, LABEL("cds-link/v10 static"), out);
 }
 
 void kdf10_root(const uint8_t psk[KDF_KEY_BYTES], const uint8_t run_id[KDF10_RUN_ID_BYTES],
                 const uint8_t static_ss[KDF_KEY_BYTES], kdf10_direction_t direction, uint8_t root[KDF_KEY_BYTES])
 {
-    uint8_t ikm[2 * KDF_KEY_BYTES];
-    memcpy(ikm, psk, KDF_KEY_BYTES);
-    memcpy(ikm + KDF_KEY_BYTES, static_ss, KDF_KEY_BYTES);
     if (direction == KDF10_HOST_TO_ACCELERATOR) {
-        hkdf_sha256(run_id, KDF10_RUN_ID_BYTES, ikm, sizeof ikm, LABEL("cds-link/v10 root h2a"), root, KDF_KEY_BYTES);
+        hkdf_pair(run_id, KDF10_RUN_ID_BYTES, psk, static_ss, LABEL("cds-link/v10 root h2a"), root);
     } else {
-        hkdf_sha256(run_id, KDF10_RUN_ID_BYTES, ikm, sizeof ikm, LABEL("cds-link/v10 root a2h"), root, KDF_KEY_BYTES);
+        hkdf_pair(run_id, KDF10_RUN_ID_BYTES, psk, static_ss, LABEL("cds-link/v10 root a2h"), root);
     }
-    secure_zero(ikm, sizeof ikm);
 }
 
 void kdf10_cell_key(const uint8_t root[KDF_KEY_BYTES], const uint8_t S[KDF_KEY_BYTES],
@@ -209,16 +218,7 @@ void kdf10_cell_key(const uint8_t root[KDF_KEY_BYTES], const uint8_t S[KDF_KEY_B
 void kdf10_era_secret(const uint8_t ee[KDF_KEY_BYTES], const uint8_t es[KDF_KEY_BYTES], const uint8_t se[KDF_KEY_BYTES],
                       const uint8_t kem[][KDF_KEY_BYTES], uint8_t S[KDF_KEY_BYTES])
 {
-    sha256_t h;
-    sha256_init(&h);
-    sha256_update(&h, LABEL("cds-link/v10 era secret"));
-    sha256_update(&h, ee, KDF_KEY_BYTES);
-    sha256_update(&h, es, KDF_KEY_BYTES);
-    sha256_update(&h, se, KDF_KEY_BYTES);
-    for (unsigned i = 0; i < KDF_ERA_KEM_TERMS; i++) {
-        sha256_update(&h, kem[i], KDF_KEY_BYTES);
-    }
-    sha256_final(&h, S);
+    era_hash(LABEL("cds-link/v10 era secret"), ee, es, se, kem, KDF_ERA_KEM_TERMS, S);
 }
 
 void kdf10_seal_key(const uint8_t storage_key[KDF_KEY_BYTES], const uint8_t run_id[KDF10_RUN_ID_BYTES],
@@ -251,32 +251,10 @@ void kdf10_demo_storage_key(const uint8_t *secret, size_t length, uint8_t key[KD
     demo_kdf(secret, length, LABEL("v10/storage"), key);
 }
 
-/** _kdf(secret, prefix || label), where prefix is one of the role prefixes below: false for a label longer than KDF_ROLE_BYTES_MAX. */
-static bool demo_kdf_role(const uint8_t *secret, size_t length, const char *prefix, const uint8_t *label,
-                          size_t label_len, uint8_t out[KDF_KEY_BYTES])
-{
-    enum { PREFIX_BYTES_MAX = 20 };
-    uint8_t info[PREFIX_BYTES_MAX + KDF_ROLE_BYTES_MAX];
-    size_t  prefix_len = strlen(prefix);
-    if (prefix_len > PREFIX_BYTES_MAX || label_len > KDF_ROLE_BYTES_MAX) {
-        return false;
-    }
-    memcpy(info, prefix, prefix_len);
-    memcpy(info + prefix_len, label, label_len);
-    demo_kdf(secret, length, info, prefix_len + label_len, out);
-    return true;
-}
-
 bool kdf10_demo_x25519_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,
                                 uint8_t secret_key[KDF_KEY_BYTES], uint8_t public_key[KDF_KEY_BYTES])
 {
-    if (!demo_kdf_role(secret, length, "v10/id/x25519/", label, label_len, secret_key)) {
-        secure_zero(secret_key, KDF_KEY_BYTES);
-        secure_zero(public_key, KDF_KEY_BYTES);
-        return false;
-    }
-    x25519_base(public_key, secret_key);
-    return true;
+    return demo_x25519_identity(secret, length, "v10/id/x25519/", label, label_len, secret_key, public_key);
 }
 
 bool kdf10_demo_mlkem_identity(const uint8_t *secret, size_t length, const uint8_t *label, size_t label_len,

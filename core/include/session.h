@@ -5,7 +5,7 @@
  *
  *   static_ss = X25519(own identity secret, peer identity public)      once
  *   root      = HKDF(salt = run id, psk || static_ss)                  per run
- *   K0        = HKDF(salt = ZERO32, root)                               per run: key rows, and data before a peer key
+ *   K0        = HKDF(salt = ZERO32, root)                               per run: key rows, and decoys before a peer key
  *   K_g       = HKDF(salt = era secret, root)                           per era (exchange.h)
  *
  * Keys can also come from a passphrase, exactly as in the Python's --secret
@@ -51,24 +51,20 @@ typedef struct {
 /* The long-term secrets of one end (PROTOCOL-edge.md 2). */
 typedef struct {
     uint8_t             psk[32];         /* the pre-shared key                                         */
-    uint8_t             static_ss[32];   /* the static secret the run roots are derived from:
-                                            X25519(ex.own_sk, ex.peer_pk), and in pq mode that mixed with
-                                            the pair secret of the key files (kdf_pq_static_secret)   */
-    exchange_identity_t ex;              /* the identity keys: this end's secrets, the peer's public
-                                            keys; X25519, and in pq mode the static ML-KEM keys        */
+    uint8_t             static_ss[32];   /* what run roots are derived from: X25519(ex.own_sk, ex.peer_pk),
+                                            in the pq modes mixed with the key files' pair secret     */
+    exchange_identity_t ex;              /* identity keys: this end's secrets, the peer's public keys  */
 } identity_t;
 
 /**
  * Testing only: every long-term secret of one role from a shared passphrase,
- * as the Python reference's --secret does.  One phrase gives the PSK and both
- * identities (X25519 and ML-KEM, and in pq mode the pair secret, as
- * derive_identity), and can be guessed offline; production uses
- * session_load_keys().
+ * as the Python reference's --secret does (derive_psk, derive_identity).  A
+ * phrase can be guessed offline; production uses session_load_keys().
  *
  * @param passphrase  the shared phrase, UTF-8
  * @param length      its length in bytes
  * @param role        which end this is
- * @param mode        the mode: pq and pq1024 mix the pair secret into the static secret;
+ * @param mode        pq and pq1024 mix the pair secret into the static secret;
  *                    pq1024 derives everything under the version-10 names (kdf10_demo_*)
  * @param id          receives the secrets
  * @return true, or false (wiped) if ML-KEM key generation hit its sampling cap (about 2^-261)
@@ -77,22 +73,25 @@ bool session_identity(const uint8_t *passphrase, size_t length, role_t role, lin
 
 /**
  * The long-term secrets of one role from its two files (the format of
- * ref_python/secure_link.py, load_keys): the key file holds "role",
- * "secret-key", "peer-public-key" and "psk-share-a" (64 hex digits each) and,
- * for quantum-safe mode, "kem-secret-key" (the static ML-KEM decapsulation key,
- * 4800 hex digits), "peer-kem-public-key" (2368) and "pair-secret" (64, the
- * same in both ends' key files); the share file, kept
- * elsewhere, holds "psk-share-b".  In pq mode the ML-KEM keys are checked: this
- * end's must decapsulate what is encapsulated to it, the peer's must be a valid
- * encapsulation key.  Both files must be their owner's alone (no permission
- * for group or others, as the key generators make them: mode 0600), and at
- * most 16,383 bytes (the share file 1,023).
+ * ref_python/secure_link.py, load_keys).
+ *
+ *   key file    "role", and "secret-key", "peer-public-key", "psk-share-a"
+ *               (64 hex digits each); in the quantum-safe modes also
+ *               "kem-secret-key" (this end's static ML-KEM decapsulation key),
+ *               "peer-kem-public-key" and "pair-secret" (64, the same in both
+ *               ends' key files)
+ *   share file  "psk-share-b", kept elsewhere
+ *
+ * The ML-KEM keys are checked: this end's must decapsulate what is
+ * encapsulated to it, the peer's must be a valid encapsulation key.  Both
+ * files must be readable by their owner only (mode 0600, as the key
+ * generators make them), and at most 16,383 bytes (the share file 1,023).
  *
  * @param key_file    this end's key file
  * @param share_file  the PSK's second share
  * @param role        which end this is; must match the key file
- * @param mode        the mode: pq and pq1024 require the ML-KEM keys, of the mode's size
- *                    (for pq1024: 6336 and 3136 hex digits)
+ * @param mode        pq and pq1024 require the ML-KEM keys, in hex digits:
+ *                    pq 4800 and 2368, pq1024 6336 and 3136
  * @param id          receives the secrets (wiped on failure)
  * @return true, or false after printing why (unreadable, open to other users,
  *         too long, malformed, wrong role, a peer key that is a low-order

@@ -3,9 +3,9 @@
 
     python3 tools/demo_check.py demos/edge demos/guard
 
-Each argument is a demo directory holding data/index.js and one data/<id>.js per scenario.  The rules are
-those of demos/README.md, "Trace format"; this program is their executable form.  It prints one line per scenario
-and every problem it finds, and exits 1 if there was any problem (warnings do not count).
+Each argument is a demo directory holding data/index.js and one data/<id>.js per scenario.  It checks
+the rules of demos/README.md, "Trace format", prints one line per scenario and every problem found, and
+exits 1 if there was any problem (warnings do not count).
 
 It needs nothing outside the Python standard library and reads nothing but the files it is given.
 """
@@ -53,6 +53,11 @@ def is_text(value):
     return isinstance(value, str) and value != ""
 
 
+def within(t, duration):
+    """t lies in 0..duration (with a little slack for rounding)."""
+    return 0 <= t <= duration + 1e-9
+
+
 def check_text(report, where, value, sentence=False, numbers=True):
     """A piece of text shown on the page: present, trimmed, finished."""
     if not is_text(value):
@@ -65,11 +70,11 @@ def check_text(report, where, value, sentence=False, numbers=True):
     if PLACEHOLDER.search(value):
         report.error(where, "placeholder text: %r" % value[:60])
     if sentence and not value.rstrip(")\"'").endswith((".", "?", "!")):
-        report.error(where, "a sentence must end with a full stop: %r" % value[-40:])
+        report.error(where, "a sentence must end with a period: %r" % value[-40:])
     if numbers and BARE_NUMBER.search(value):
         report.error(where, "number without thousands separators: %r" % BARE_NUMBER.search(value).group(0))
     if "—" in value:
-        report.warn(where, "em dash in text (prefer a full stop or a comma)")
+        report.warn(where, "em dash in text (prefer a period or a comma)")
     if "  " in value:
         report.warn(where, "double space in text")
 
@@ -284,7 +289,7 @@ def check_events(report, where, events, legend, duration):
                 if t < last:
                     report.error(spot, "rows are not sorted by t (%s after %s)" % (t, last))
                     complaints += 1
-                if t < 0 or t > duration + 1e-9:
+                if not within(t, duration):
                     report.error(spot, "t = %s lies outside 0..%s" % (t, duration))
                     complaints += 1
                 last = max(last, t)
@@ -393,7 +398,7 @@ def check_lane(report, where, lane, legend, duration):
             if not isinstance(point, list) or len(point) != 2 or not is_number(point[0]) or not is_number(point[1]):
                 report.error(spot, "each point is [t, value]")
                 break
-            if point[0] < last or point[0] < 0 or point[0] > duration + 1e-9:
+            if point[0] < last or not within(point[0], duration):
                 report.error(spot, "points must be sorted by t and lie in 0..duration")
                 break
             last = point[0]
@@ -407,7 +412,7 @@ def check_lane(report, where, lane, legend, duration):
         if not isinstance(entry, dict) or not is_number(entry.get("t")):
             report.error(spot, "needs a numeric t")
             continue
-        if entry["t"] < last or entry["t"] < 0 or entry["t"] > duration + 1e-9:
+        if entry["t"] < last or not within(entry["t"], duration):
             report.error(spot, "log must be sorted by t and lie in 0..duration")
         last = max(last, entry["t"])
         if entry.get("level") not in LOG_LEVELS:
@@ -433,7 +438,7 @@ def check_trace(report, path, trace, entry, demo, root):
     if not isinstance(explain, dict):
         report.error(where, "explain must be an object")
     else:
-        for key in ("attacker", "defence", "why"):
+        for key in ("attacker", "defense", "why"):
             check_text(report, "%s explain.%s" % (where, key), explain.get(key), sentence=True)
         spec = explain.get("spec")
         check_text(report, where + " explain.spec", spec, numbers=False)
@@ -498,7 +503,7 @@ def check_trace(report, path, trace, entry, demo, root):
         markers = []
     for number, marker in enumerate(markers):
         spot = "%s markers[%d]" % (where, number)
-        if not isinstance(marker, dict) or not is_number(marker.get("t")) or not 0 <= marker["t"] <= duration + 1e-9:
+        if not isinstance(marker, dict) or not is_number(marker.get("t")) or not within(marker["t"], duration):
             report.error(spot, "needs t in 0..duration")
             continue
         if marker.get("kind") not in MARKER_KINDS:
@@ -517,7 +522,7 @@ def check_trace(report, path, trace, entry, demo, root):
             report.error(where, "verdict.outcome is %r, the index says %r" % (outcome, entry.get("outcome")))
         check_text(report, where + " verdict.headline", verdict.get("headline"), sentence=True)
         check_text(report, where + " verdict.detail", verdict.get("detail"), sentence=True)
-        if "at" in verdict and (not is_number(verdict["at"]) or not 0 <= verdict["at"] <= duration + 1e-9):
+        if "at" in verdict and (not is_number(verdict["at"]) or not within(verdict["at"], duration)):
             report.error(where, "verdict.at must lie in 0..duration")
         checks = verdict.get("checks")
         if not isinstance(checks, list) or not checks:

@@ -127,6 +127,7 @@ typedef struct {
     uint8_t           object[REASM_BYTES];
     int               socket_fd;
     atomic_bool       stop_requested;
+    bool              output_failed;   /* standard output could not be written: the run is ending */
     receiver_stats_t  stats;
 } receiver_t;
 
@@ -144,7 +145,11 @@ int receiver_start(receiver_t *receiver, const receiver_config_t *config);
  * until receiver->stop_requested is set (noticed within RECEIVE_POLL_US).
  * Blocks the calling thread.
  *
- * @return 0 once stopped; 1 if receiving failed, after printing the reason
+ * If standard output cannot be written (its reader has gone, say), the
+ * failure is reported once and the receiver stops by itself, so the run
+ * ends through peer_stop() rather than by a signal.
+ *
+ * @return 0 once stopped; 1 if receiving or writing the output failed, after printing the reason
  */
 int receiver_run(receiver_t *receiver);
 

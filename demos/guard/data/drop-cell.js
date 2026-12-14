@@ -4,7 +4,7 @@ CDSDemo.addTrace({
 "blurb": "The attacker removes one cell.",
 "explain": {
   "attacker": "The attacker removes one cell on its way to the accelerator guard and lets everything else through.",
-  "defence": "No counter travels with a cell. Both guards count cells instead, and a cell opens only at its own position in the run. The cell after the gap is opened at the wrong position and fails its tag, so the tag alarm ends the run and the pair keys a new one.",
+  "defense": "No counter travels with a cell. Both guards count cells instead, and a cell opens only at its own position in the run. The cell after the gap is opened at the wrong position and fails its tag, so the tag alarm ends the run and the pair keys a new one.",
   "why": "PCIe delivers in order and exactly once, so a missing cell can only mean interference. No write is skipped without an alarm. The cost is a restart and the writes in flight.",
   "spec": "SPEC/PROTOCOL-guard.md, sections 1 and 5.4"},
 "recorded": {"seed": 14, "mode": "X25519 + ML-KEM-1024, AES-256-GCM", "params": [

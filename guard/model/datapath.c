@@ -192,10 +192,9 @@ bool dp_tx_cell(datapath_t *dp, uint8_t out[CELL_WIRE_BYTES])
 /* ------------------------------------------------------------------------ */
 
 /*
- * One inbound TLP is complete.  Where the governor is active it is judged now, as it arrives: whether
- * it is refused, and when its refusal goes back, then depend on the host's traffic alone, never on when
- * the accelerator takes its TLPs.  What is kept and finds no room is lost, unanswered: credit went back
- * as it arrived, so room is not certain here.
+ * One inbound TLP is complete.  Where gov_active() it is judged now, on arrival, so a refusal depends on
+ * the host's traffic alone, never on when the accelerator takes its TLPs.  Its credit has already gone
+ * back, so room is not certain: a kept TLP that finds none is lost, unanswered.
  */
 static void arrived(datapath_t *dp, const uint8_t *tlp, size_t length)
 {
@@ -329,9 +328,9 @@ void dp_rx_cell(datapath_t *dp, const uint8_t in[CELL_WIRE_BYTES])
 
     if (ok && cell.type == CELL_DATA) {
         /*
-         * No application data under K0, nor before this run's policy is loaded: how inbound TLPs are
-         * judged and credited depends on it.  A pair of honest guards never meets the second rule: a
-         * DATA cell needs an era key, and firmware loads the run's policy before it writes any.
+         * No DATA under K0 (the bring-up key), nor before this run's policy is loaded, since the policy
+         * decides how inbound TLPs are judged and credited.  Honest guards never break the second rule:
+         * firmware loads the policy before it writes any era key.
          */
         dp->n.rx_data++;
         ok = lane->cur.era_key && dp->gov.loaded && unpack(dp, &cell);
@@ -381,7 +380,7 @@ bool dp_push_tlp(datapath_t *dp, const uint8_t *tlp, size_t length)
 }
 
 /*
- * Flow control towards the local side comes in two kinds (SPEC/PROTOCOL-guard.md 5.3):
+ * Flow control toward the local side comes in two kinds (SPEC/PROTOCOL-guard.md 5.3):
  *
  *   lossless   credit goes back to the far guard when the local side takes a TLP, so a local side that
  *              stops taking stops the far guard, and through it the far side.  At a host guard, and at
@@ -407,6 +406,7 @@ size_t dp_pop_tlp(datapath_t *dp, uint8_t out[TLP_BYTES_MAX])
 
         gov_verdict_t verdict = gov_inbound(dp, tlp, &info, out, &out_len);
         if (verdict == GOV_WAIT) {
+            secure_zero(tlp, sizeof tlp);
             return 0;
         }
         byteq_drop(&dp->from_tunnel, length);
@@ -424,5 +424,6 @@ size_t dp_pop_tlp(datapath_t *dp, uint8_t out[TLP_BYTES_MAX])
         secure_zero(tlp, sizeof tlp);
         return out_len;
     }
+    secure_zero(tlp, sizeof tlp);                          /* a TLP that was dropped, if the queue ended on one */
     return 0;
 }

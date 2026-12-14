@@ -14,9 +14,11 @@
  * Reads the value.
  *
  * @param path   the file
- * @param value  receives the value; 0 if the file does not exist
- * @return 0; ENOENT is not an error.  Any other errno, or a file of the
- *         wrong size (reported as EINVAL), is a start-up error, not a silent reset.
+ * @param value  receives the value; 0 if it cannot be read
+ * @return 0; ENOENT if the file does not exist, which the caller must decide
+ *         about (it is not reported as a value of 0); any other errno, or
+ *         EINVAL for a file of the wrong size, which is a start-up error, not
+ *         a silent reset.
  */
 int persist_read_u64(const char *path, uint64_t *value);
 
@@ -29,7 +31,7 @@ int persist_read_u64(const char *path, uint64_t *value);
  * @param path   the file
  * @param value  the value
  * @return 0 once the file holds the new value (a failure to flush the
- *         directory afterwards is not reported: the write is in place),
+ *         directory afterward is not reported: the write is in place),
  *         or an errno value if it does not
  */
 int persist_write_u64(const char *path, uint64_t value);

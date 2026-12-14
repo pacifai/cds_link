@@ -1,10 +1,10 @@
 CDSDemo.addTrace({
 "format": "cds-demo-trace/1", "demo": "guard", "id": "signal-sealed", "group": "ends",
-"title": "Signalling through sealed writes",
+"title": "Signaling through sealed writes",
 "blurb": "The accelerator hides bits in the shape of its encrypted writes.",
 "explain": {
   "attacker": "The accelerator itself is hostile. It writes into the sealed window, whose output is not metered, and picks each write's size, address, requester id and tag to spell out secret bits.",
-  "defence": "The guard turns every such write into records of one fixed size, encrypted under a key the host does not hold, at the window's next address, with the policy's requester id and tag 0.",
+  "defense": "The guard turns every such write into records of one fixed size, encrypted under a key the host does not hold, at the window's next address, with the policy's requester id and tag 0.",
   "why": "So the shape of the accelerator's writes never reaches the host. All that shows is how many records leave in each release interval, and the cap is charged for that.",
   "spec": "SPEC/PROTOCOL-guard.md, sections 6.1 and 6.2"},
 "recorded": {"seed": 42, "mode": "X25519 + ML-KEM-1024, AES-256-GCM", "params": [
@@ -623,7 +623,7 @@ CDSDemo.addTrace({
    {"t": 43, "level": "info", "text": "The accelerator writes 24 times into the sealed window, every choice spelling zero."},
    {"t": 255, "level": "info", "text": "The host has received 24 sealed records, all the same size, at the window's next addresses."}],
   "summary": [{"label": "Records at the host", "value": "24, each one 4,096-byte write"}, {"label": "Host's view (SHA-256, first 8 bytes)", "value": "fa579c77c5e851ae"}]},
-{"id": "attacked", "role": "attacked", "label": "Signalling accelerator",
+{"id": "attacked", "role": "attacked", "label": "Signaling accelerator",
   "events": {"fields": ["t", "ev", "dir", "guard", "run", "key", "pos", "sent", "kind", "wire", "rx", "flags", "size", "what", "n", "bytes", "addr", "req"], "rows": [
    [0,"cell","h2a",null,1,null,null,0,"hello","ok","hello",4,4108,null,null,null,null,null],
    [0,"cell","a2h",null,1,null,null,0,"hello","ok","hello",6,4108,null,null,null,null,null],
@@ -1225,7 +1225,7 @@ CDSDemo.addTrace({
 "markers": [
   {"t": 43, "kind": "attack", "label": "24 sealed writes"}],
 "verdict": {"outcome": "held",
-  "headline": "The host saw the same thing from the signalling accelerator as from the well-behaved one.",
+  "headline": "The host saw the same thing from the signaling accelerator as from the well-behaved one.",
   "detail": "Both accelerators made 24 writes into the sealed window. The guard turned each into a 4,096-byte record at the window's next address, under one requester id and tag 0, so the 72 bits hidden in the writes' sizes, addresses, requester ids and tags never reached the host.",
   "at": 256, "checks": [
     {"ok": true, "text": "Both lanes delivered 24 records to the host."},

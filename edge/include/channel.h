@@ -26,4 +26,16 @@ const channel_t *channel_for(role_t role, bool sending);
  */
 unsigned channel_key_rows(const channel_t *channel, link_mode_t mode);
 
+/** @return packets (counters) per era of a channel: m * era_blocks */
+static inline uint64_t era_packets(const channel_t *channel)
+{
+    return (uint64_t)channel->m * channel->era_blocks;
+}
+
+/** @return the packet rate a channel preset was designed for, per second */
+static inline long preset_pps(const channel_t *preset)
+{
+    return 1000000L / preset->interval_us;
+}
+
 #endif /* CHANNEL_H */

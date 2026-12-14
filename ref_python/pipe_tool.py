@@ -18,10 +18,8 @@ passphrase the same way secure_link.py's --secret derives them; the C side
 must use the same files or the same phrase.
 
 --mode is pq unless given.  Classical mode is deprecated and switched off in
-secure_link (CLASSICAL_MODE).  This tool is a test harness, and the interop
-test can still check the classical code against the C when asked
-(`make CLASSICAL=1 interop`), so --mode classical switches it on here, as that
-target builds the C peer it runs against with the switch on.
+secure_link (CLASSICAL_MODE); --mode classical switches it on here, for
+`make CLASSICAL=1 interop`, which builds the C peer the same way.
 
 The process ends when stdin has hit end-of-file, everything fed has been
 sent, and two block times have passed; or, if --idle is given, when no
@@ -60,10 +58,7 @@ def main(argv):
         except (OSError, ValueError) as e:
             ap.error(str(e))
     else:
-        peer_role = "external" if a.role == "enclave" else "enclave"
-        psk = L.derive_psk(a.secret)
-        own_sk, _ = L.derive_identity(a.secret, a.role.encode(), a.mode)
-        _, peer_pk = L.derive_identity(a.secret, peer_role.encode(), a.mode)
+        psk, own_sk, peer_pk = L.derive_keys(a.secret, a.role, a.mode)
 
     out = sys.stdout.buffer
     last_rx = [time.monotonic()]

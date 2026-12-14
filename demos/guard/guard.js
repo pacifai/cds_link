@@ -6,7 +6,7 @@
  * names each track and gives the cell time a line starts at.
  *
  * The same tape has two views:
- *   wire    the page's opening view.  Every sealed cell is one grey, as it is from outside, and a HELLO
+ *   wire    the page's opening view.  Every sealed cell is one gray, as it is from outside, and a HELLO
  *           (sent in the clear) is gold; magenta is what the attacker did, a red cross a cell the receiver
  *           refused, and the band carries the scenario's markers as short flags.
  *   inside  the X-ray.  What each cell carried, the runs as a band over each line, key and run changes.
@@ -42,13 +42,6 @@
 
   function hex(v) { return "0x" + Number(v).toString(16).toUpperCase(); }
 
-  /* "dropped by the attacker" -> "Dropped by the attacker." */
-  function sentence(text) {
-    text = String(text === null || text === undefined ? "" : text);
-    if (!text) return "";
-    return text.charAt(0).toUpperCase() + text.slice(1) + (/[.!?]$/.test(text) ? "" : ".");
-  }
-
   function createLane(host, api) {
     var trace = null, lane = null, view = "wire";
     var C = {};
@@ -59,11 +52,12 @@
     var endMarks = [];              /* { t, what, guard } */
     var flags = [];                 /* the trace's markers, for a lane they happened on */
     var addedAt = [];               /* { dir, x } of every cell the attacker added, in either lane */
-    var duration = 0, layout = null, focused = -1, hovered = -1;
+    var duration = 0, layout = null, focused = -1, hovered = -1;   /* focused, hovered: cell indexes, or -1 */
     var GUTTER = MARGIN_SHORT;      /* set by place() from the width */
     var ledger = [], ledgerMode = null;
     var stripMax = { offered: 1, arrived: 1 }, stripSum = null;
     var series = {}, chartMax = { seen: 0, bucket: 0 };
+    var sentence = api.sentence;
 
     var scroller = api.el("div", { class: "guard-tape" });
     host.appendChild(scroller);
@@ -119,8 +113,8 @@
       choice.extra = []; choice.top = [];
       for (var line = 0; line < choice.lines; line++) choice.extra.push({ h2a: false, a2h: false });
       addedAt.forEach(function (a) {
-        var at = Math.floor(a.x / choice.per);
-        if (at < choice.lines) choice.extra[at][a.dir] = true;
+        var ln = Math.floor(a.x / choice.per);
+        if (ln < choice.lines) choice.extra[ln][a.dir] = true;
       });
       var y = 0;
       for (line = 0; line < choice.lines; line++) { choice.top.push(y); y += lineHeight(choice.pitch, choice.extra[line]); }
@@ -270,7 +264,8 @@
           if (w === "wiped") endMarks.push({ t: r[C.t], what: w, guard: r[C.guard] });
         }
       });
-      /* rules between sender-track cells where the key or the run changes */
+      /* c.rule, on the sender tracks in send order: 2 (a thick rule) before a cell whose run changed, 1 (thin)
+         before one whose key changed or that starts a stretch of keyed cells */
       var bySent = cells.filter(function (c) { return c.track === 0; }).sort(function (a, b) { return a.x - b.x; });
       bySent.forEach(function (c) {
         var r = rows[c.row];
@@ -317,7 +312,7 @@
         if (r[C.what] === "arrived" && !ledgerMode) ledgerMode = "records";
       });
       ledger.sort(function (a, b) { return a.req - b.req; });
-      while (ledgerTable.firstChild) ledgerTable.removeChild(ledgerTable.firstChild);
+      api.clear(ledgerTable);
       if (!ledger.length) return;
       ledgerCaption.textContent = ledgerMode === "requests"
         ? "The host's requests, and what the accelerator guard did with each. UR is Unsupported Request, the guard's own answer to a refused read."
@@ -369,7 +364,7 @@
         var rkey = shown.join(",");
         if (e.rightKey === rkey) return;
         e.rightKey = rkey;
-        while (e.right.firstChild) e.right.removeChild(e.right.firstChild);
+        api.clear(e.right);
         if (!shown.length) {
           e.right.appendChild(api.el("span", { class: "guard-pending", text: e.sent >= 0 && e.sent < n ? "In flight" : "" }));
           return;
@@ -393,7 +388,7 @@
     }
 
     function buildStrip() {
-      while (stripBox.firstChild) stripBox.removeChild(stripBox.firstChild);
+      api.clear(stripBox);
       stripSum = null;
       if (!ledger.length) return;
       if (ledgerMode === "requests") {
@@ -455,7 +450,7 @@
           e.tip = words.join("\n");
           if (e.markKey === state) return;
           e.markKey = state;
-          while (e.mark.firstChild) e.mark.removeChild(e.mark.firstChild);
+          api.clear(e.mark);
           var s = state === "reached" ? ["filled", "good"] : state === "refused" ? ["crossed", "bad"] : state === "sent" ? ["filled", "sealed"] : ["slot", "line-2"];
           e.mark.appendChild(api.swatch(s[0], s[1], 16));
         });
@@ -503,7 +498,7 @@
         var b = seriesById(l, "bucket");
         if (b) b.points.forEach(function (p) { chartMax.bucket = Math.max(chartMax.bucket, p[1]); });
       });
-      while (chartLegend.firstChild) chartLegend.removeChild(chartLegend.firstChild);
+      api.clear(chartLegend);
       if (series.seen) chartLegend.appendChild(api.el("li", null, [api.swatch("line", "k-data"), series.seen.label]));
       if (series.bound) chartLegend.appendChild(api.el("li", null, [api.swatch("dashed", "bad"), series.bound.label]));
     }
@@ -554,7 +549,7 @@
       var wire = r[C.wire], refused = !!REFUSED[r[C.rx]];
       if (wire === "dropped") return { shape: "hollow", token: "attack" };
       if (style !== INSIDE) {
-        /* from outside: one grey for every sealed cell, gold for a HELLO, which travels in the clear;
+        /* from outside: one gray for every sealed cell, gold for a HELLO, which travels in the clear;
            magenta where the attacker altered, added or held a cell; a cross where the receiver refused one */
         if (wire !== "ok") return { shape: refused ? "crossed" : "filled", token: "attack" };
         if (refused) return { shape: "crossed", token: "bad" };
@@ -564,8 +559,8 @@
       return { shape: "filled", token: KIND_TOKEN[r[C.kind]] || "ink-2" };
     }
 
-    function diamond(ctx, x, y, s, colour) {
-      ctx.fillStyle = colour;
+    function diamond(ctx, x, y, s, color) {
+      ctx.fillStyle = color;
       ctx.beginPath();
       ctx.moveTo(x, y - s); ctx.lineTo(x + s, y); ctx.lineTo(x, y + s); ctx.lineTo(x - s, y);
       ctx.closePath();
@@ -663,10 +658,10 @@
       for (var i = 0; i < cells.length; i++) {
         var c = cells[i];
         if (c.track !== 1 || c.row >= n) continue;
-        var at = lineOf(c.x), id = at + ":" + c.dir;
+        var ln = lineOf(c.x), id = ln + ":" + c.dir;
         if (named[id]) continue;
         named[id] = true;
-        ctx.fillText(long ? "+ attacker" : "+att", GUTTER - 8, layout.top[at] + trackY(c.dir, 1, at) + mid);
+        ctx.fillText(long ? "+ attacker" : "+att", GUTTER - 8, layout.top[ln] + trackY(c.dir, 1, ln) + mid);
       }
       ctx.textAlign = "left";
     }
@@ -698,9 +693,7 @@
         var k = pair[0];
         if (k < 0 || k >= cells.length) return;
         var f = cells[k], q = xy(f.x, f.dir, f.track);
-        ctx.strokeStyle = api.color(pair[1] ? "focus" : "ink");
-        ctx.lineWidth = pair[1] ? 2 : 1.5;
-        ctx.strokeRect(q.x - 2, q.y - 2, layout.size + 4, layout.size + 4);
+        api.outline(ctx, q.x, q.y, layout.size, pair[1]);
       });
     }
 
@@ -717,7 +710,7 @@
     }
 
     return {
-      load: function (newTrace, newLane) { index(newTrace, newLane); },
+      load: index,
       setView: function (id) { view = id || "wire"; if (trace) { showPanels(); setCaption(); } },
       resize: function () { layout = place(tape.width); },
       render: render
@@ -742,10 +735,8 @@
     return o;
   }
 
-  function list(words) { return words.join(", ").replace(/, ([^,]*)$/, " or $1"); }
-
-  /* the opening view: grey is sealed traffic, gold a HELLO, magenta the attacker, a red cross a refusal */
-  function wireLegend(trace) {
+  /* the opening view: gray is sealed traffic, gold a HELLO, magenta the attacker, a red cross a refusal */
+  function wireLegend(trace, api) {
     var o = occursIn(trace), words = [];
     var items = [
       { shape: "filled", token: "sealed", label: "sealed cell" },
@@ -753,14 +744,15 @@
     ];
     if (o.wire.dropped) items.push({ shape: "hollow", token: "attack", label: "dropped by the attacker" });
     Object.keys(WIRE_WORD).forEach(function (w) { if (o.wire[w]) words.push(WIRE_WORD[w]); });
-    if (words.length) items.push({ shape: o.attackRefused ? "crossed" : "filled", token: "attack", label: list(words) + " by the attacker" });
+    if (words.length) items.push({ shape: o.attackRefused ? "crossed" : "filled", token: "attack", label: api.orList(words) + " by the attacker" });
     if (o.refusedPlain) items.push({ shape: "crossed", token: "bad", label: "refused by the receiver" });
     return items;
   }
 
   /* the X-ray: what a cell carried and what became of it; the marks a scenario does not use are left out */
   function insideLegend(trace) {
-    var o = occursIn(trace), touched = false;
+    var o = occursIn(trace);
+    var touched = Object.keys(WIRE_WORD).some(function (w) { return o.wire[w]; });
     var items = [
       { shape: "filled", token: "k-key", label: "HELLO (starts a run)" },
       { shape: "filled", token: "k-data", label: "data" },
@@ -769,7 +761,6 @@
     ];
     if (o.refusedPlain || o.attackRefused) items.push({ shape: "crossed", token: "bad", label: "refused" });
     if (o.wire.dropped) items.push({ shape: "hollow", token: "attack", label: "dropped" });
-    Object.keys(WIRE_WORD).forEach(function (w) { if (o.wire[w]) touched = true; });
     if (touched) items.push({ shape: "line", token: "attack", label: "touched by the attacker" });
     items.push({ shape: "rule", token: "ink", label: "new key (thin), new run (thick)" });
     if (Object.keys(o.what).some(function (w) { return /^end-/.test(w); })) {
@@ -786,7 +777,7 @@
     lens: INSIDE,
     views: [
       { id: "wire", label: "On the wire",
-        note: "The traffic from outside: one cell each way in every cell time, all alike except a HELLO. Magenta marks what the attacker did, a red cross a cell the receiver refused.",
+        note: "The traffic from outside: one cell (a sealed packet of fixed size) each way in every cell time, all alike except a HELLO, which starts a run. Magenta marks what the attacker did; a red cross, a cell the receiver refused.",
         legend: wireLegend },
       { id: INSIDE, label: "X-ray",
         note: "What each cell carried, and what the receiver did with it. The band over a line is a run: one session with its own keys.",

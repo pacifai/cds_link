@@ -15,19 +15,18 @@ TLP was judged by the allow-list in the same step (`gov_inbound`), so a refusal 
 accelerator took the request.  The rules now:
 
 * An inbound TLP is judged by the allow-list when it is assembled from the tunnel.  A refused
-  request that expects an answer has its refusal queued for the tunnel at once.  If the queue
-  towards the tunnel has no room, the refusal is dropped and counted.  That room depends on the
-  governor's releases, which the cap already pays for, and on the credit the host guard returns,
-  never on the accelerator's takes; here it is an input.  A write into the unseal window is never
-  refused and counts here as allowed: what restore makes of it on the local side sends the host
-  nothing.
+  request that expects an answer has its refusal queued for the tunnel at once, or dropped and
+  counted if that queue has no room.  The room depends on the governor's releases (already paid
+  for by the cap) and on the credit the host guard returns, never on the accelerator's takes;
+  here it is an input.  A write into the unseal window is never refused and counts as allowed:
+  what restore does with it locally sends the host nothing.
 * Credit is owed for inbound bytes when they arrive, and goes back in the next sealed cells, in
   units of `CREDIT_UNIT_BYTES` (64), at most 255 units a cell (`take_credit`).
 * An allowed TLP that finds the local queue full is dropped and counted, with no refusal.  To the
   host that is the same as an accelerator that never answers, which it may be anyway.
 
 The model takes any interleaving of four events: an arrival (the inner bytes a DATA cell brings,
-and the TLPs it completes, each with whether the queue towards the tunnel has room for a
+and the TLPs it completes, each with whether the queue toward the tunnel has room for a
 refusal), a take by the accelerator, a sealed cell going out, and a restart (`dp_restart`).
 What the host sees is the list of outputs: the credit of each cell, and the refusals queued
 between cells.  Left out: HELLO cells, which return no credit and do not depend on the takes, and
@@ -36,18 +35,16 @@ reads only the credit returned.  `bytes` in an arrival is what it adds to the cr
 results hold whether credit is counted as cells are unpacked or as TLPs are completed.
 
 * `takes_invisible`: **the accelerator's takes show the host nothing.**  Two runs with the same
-  arrivals, room, cells and restarts, in the same order, show the host the same credit in every
-  cell and the same refusals between the same cells, wherever the accelerator's takes fall among
-  them, and whatever its earlier takes left in the local queue.
-* `credit_returned`: every byte that arrives is given back as credit, and no more: the credit
-  returned plus the credit still owed is what arrived, and no cell returns more than 255 units.
-  So the host guard's window comes back whether or not the accelerator takes anything, and the
-  host guard never sees more credit than it spent, which would end the run (5.3).
-* `old_rule_takes_signal`: the finding.  Under the old rule, with the host sending one 64-byte
-  write per cell, the accelerator chooses for each cell whether it returns a unit of credit, so
-  it sends the host any string of bits, one bit per cell, and not a byte of it passes the
-  governor.  A refusal likewise came before or after a cell as the accelerator chose.  Under the
-  rule now, the same schedules return one unit in every cell.
+  arrivals, room, cells and restarts, in the same order, show the host the same outputs,
+  wherever the takes fall and whatever earlier takes left in the local queue.
+* `credit_returned`: every byte that arrives is given back as credit, and no more, at most 255
+  units a cell.  So the host guard's window comes back whether or not the accelerator takes
+  anything, and the host guard never sees more credit than it spent, which would end the run
+  (5.3).
+* `old_rule_takes_signal`: the finding.  Under the old rule the accelerator could choose, cell
+  by cell, whether a unit of credit came back, sending the host one bit per cell that never
+  passed the governor; refusals could be timed the same way.  Under the rule now, every cell
+  returns one unit.
 -/
 
 namespace CdsLink.Guard.Inbound
@@ -71,7 +68,7 @@ structure Tlp where
 /-- The events at the accelerator guard's inbound side. -/
 inductive Ev where
   /-- A DATA cell from the host guard (`unpack`): `bytes` inner TLP bytes, which complete the
-  TLPs `tlps`, in order, each paired with whether the queue towards the tunnel has room for a
+  TLPs `tlps`, in order, each paired with whether the queue toward the tunnel has room for a
   refusal at that moment. -/
   | arrive (bytes : Nat) (tlps : List (Tlp × Bool))
   /-- The accelerator takes the TLP at the head of the local queue (`dp_pop_tlp`). -/
@@ -96,7 +93,7 @@ structure St where
   owed       : Nat         -- `credit_owed`
   queue      : List Tlp    -- `from_tunnel`, oldest first
   lost       : Nat         -- TLPs dropped at a full local queue
-  unanswered : Nat         -- refusals dropped at a full queue towards the tunnel
+  unanswered : Nat         -- refusals dropped at a full queue toward the tunnel
   taken      : List Tlp    -- ghost: what the accelerator took, oldest first
 
 /-- After power-on or a restart: nothing queued, nothing owed. -/
@@ -115,10 +112,9 @@ inductive Rule
 /-- The units a cell returns when `o` bytes are owed (`take_credit`): whole units, at most 255. -/
 def units (o : Nat) : Nat := min (o / creditUnit) creditMax
 
-/-- One TLP as it is assembled, under the rule now: an allowed one joins the local queue if it
-fits and is dropped and counted if not; a refused request that expects an answer has its refusal
-queued for the tunnel if there is room, and dropped and counted if not; any other refused TLP is
-dropped. -/
+/-- One TLP as it is assembled, under the rule now.  Allowed: it joins the local queue if it
+fits, else is dropped and counted.  Refused and expecting an answer: its refusal is queued for
+the tunnel if there is room, else dropped and counted.  Any other refused TLP is dropped. -/
 def admit (s : St) : Tlp × Bool → St × List Out
   | (t, room) =>
     if t.allowed then
@@ -139,7 +135,7 @@ def admitAll : St → List (Tlp × Bool) → St × List Out
 /-- One event.  Under the old rule an arrival only queues its TLPs (the window kept the local
 queue from filling), and a take owes the TLP's bytes and judges it: a refused request that
 expects an answer is refused then.  (The C waited, leaving the request queued, while the queue
-towards the tunnel had no room; the old rule here leaves that out.) -/
+toward the tunnel had no room; the old rule here leaves that out.) -/
 def step : Rule → St → Ev → St × List Out
   | .onArrival, s, .arrive b tlps => admitAll { s with owed := s.owed + b } tlps
   | .onTake, s, .arrive _ tlps => ({ s with queue := s.queue ++ tlps.map Prod.fst }, [])

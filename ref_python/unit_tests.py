@@ -10,7 +10,7 @@ Unit tests for secure_link.py (the protocol of ../SPEC/PROTOCOL-edge.md)
                                           # and report which seeds (and tests) failed
     python3 unit_tests.py --seeds 999 -j 0   # the same, one worker process per CPU core
 
-Every randomised test derives its own random generator from the seed AND the
+Every randomized test derives its own random generator from the seed AND the
 test's name, so a failure is reproducible with the same seed regardless of the
 order the tests ran in.  The seed is printed at the start of every run.
 
@@ -839,9 +839,8 @@ class TestExchange(SeededTest):
 # ===========================================================================
 def offline_link(mode, seed, bwd_overrides=None, **fwd_overrides):
     """Two peers wired over loopback, driven WITHOUT threads by calling _next_packet() /
-    process() directly.  The plausibility filter and the wall-clock loss timeout are both
-    disabled, because offline runs produce packets faster than real time (tests that target
-    those features set their own values).  Eras are short: forward 18 blocks (396 packets),
+    process() directly.  The wall-clock loss timeout is disabled, because offline runs produce
+    packets faster than real time (tests of it set their own value).  Eras are short: forward 18 blocks (396 packets),
     backward 16 blocks of 512-byte packets (192 packets); both hold two carousel passes in
     either mode (pq forward cycle 9 with 1 key row; pq backward at 512 B cycle 16 with 2 rows)."""
     fwd_kw = dict(era_blocks=18, loss_timeout_blocks=1e9)
@@ -911,7 +910,7 @@ def open_packet(key, p):
 
 
 class VirtualClock:
-    """Replaces the module's clock for the duration of a test, so timing behaviour is exact and
+    """Replaces the module's clock for the duration of a test, so timing behavior is exact and
     independent of how fast (or how loaded) the machine is.  Time moves only when the test says:
     pump(..., clock=c) advances it by one forward-packet interval per forward packet, i.e. at the
     sender's schedule, and c.sleep(dt) models a pause.  Peers created under the clock take their
@@ -1059,7 +1058,7 @@ class TestEraSchedule(SeededTest):
 
     def test_era_is_counter_over_m_over_era_blocks(self):
         """While sending, the era the sender is in equals counter // m // era_blocks; an era start
-        happens exactly once per era (tx["eras"]) and the current era key is labelled with it."""
+        happens exactly once per era (tx["eras"]) and the current era key is labeled with it."""
         external = fresh_external(self)
         cfg = external.scfg
         for _ in range(3 * era_packets(cfg) + 5):
@@ -1881,7 +1880,7 @@ class TestPeerLossAndAlarms(SeededTest):
         self.assertGreaterEqual(enclave.socket_buffers["rx_requested"], one_second(f))
         for peer in (enclave, external):
             self.assertGreater(peer.socket_buffers["rx_granted"], 0)
-        # an explicit rcvbuf is honoured as the request
+        # an explicit rcvbuf is honored as the request
         size = self.rng.choice([1 << 20, 3 << 20, 6 << 20])
         sk, pk = L.Exchange.generate_identity()
         peer = L.Peer("enclave", b"k" * 32, b, f, lambda d: None, sk, pk, rcvbuf=size)
@@ -2135,14 +2134,11 @@ class TestPeerLossAndAlarms(SeededTest):
             self.assertFalse([k for k in enclave._reasm if k[0] == L.K_CT and k[1] <= era], "with their CT objects")
 
     def test_stall_alarm_at_bring_up_under_a_flood_loses_no_data(self):
-        """The C's first-era loss (PROTOCOL-edge.md 5.6): a stall alarm that lands while the link keys
-        up, after the key of the first keyed era came in and before data opened under it, must not
-        wipe that key.  The backward channel is down for the first 0.3 s, so the forward channel
-        keys up late and its first era key is held, unused, when the alarm comes 3 eras after the
-        run was adopted; 20 packets of made-up runs come ahead of every packet, as in the C's
-        regression.  New packets of the run (key rows and data under K0) kept arriving, so the
-        alarm wipes nothing, and the data fed at the start arrives whole.  (Wiping on every alarm,
-        as before, loses a block of it for outages from 0.22 to 0.5 s.)"""
+        """PROTOCOL-edge.md 5.6: a stall alarm that fires after the first era key arrived but before
+        data opened under it must not wipe that key.  The backward channel is down for the first
+        0.3 s, so the forward channel keys up late, and 20 junk packets precede every real one (as
+        in the C's regression).  Packets of the run keep arriving under K0, so the alarm wipes
+        nothing and the data arrives whole."""
         with VirtualClock() as clock:
             enclave, external, alarms, stall_s = self._stall_link()
             got = bytearray()
@@ -2549,7 +2545,7 @@ class TestNetworkTestsFraming(SeededTest):
         the cut touches: every record wholly outside a cut is still delivered, intact and in order,
         and nothing that is not a genuine, intact record is ever delivered.  (A record whose only
         lost byte is the first byte of its magic can still be recovered when the byte before the
-        cut happens to equal it; that is correct behaviour, so such extras are allowed.)"""
+        cut happens to equal it; that is correct behavior, so such extras are allowed.)"""
         recs, _ = self.records(300)
         framed = [self.N.frame(self.N.T_DATA, seq, p) for seq, p in recs]
         starts, pos = [], 0
@@ -2591,7 +2587,7 @@ class TestNetworkTestsFraming(SeededTest):
         self.assertEqual(parser.skipped, 0)
 
     def test_damaged_record_is_not_delivered(self):
-        """A record with one flipped bit fails its checksum and is dropped; its neighbours survive."""
+        """A record with one flipped bit fails its checksum and is dropped; its neighbors survive."""
         recs, _ = self.records(20)
         framed = [bytearray(self.N.frame(self.N.T_DATA, seq, p)) for seq, p in recs]
         victim = self.rng.randrange(1, 19)
@@ -3039,7 +3035,7 @@ class TestDemoTools(SeededTest):
         """A run into a new folder (the default, demos/dist) lists what it writes in OUT/.demo_bundle,
         and the next run replaces those entries and nothing else: a file put beside them stays; an
         entry in the way that the list does not name is refused (exit 1) and kept.  A folder written
-        before the list existed is recognised by the site.js header in all it holds, and refused if
+        before the list existed is recognized by the site.js header in all it holds, and refused if
         it holds anything else."""
         dist = os.path.join(self.repo, "demos", "dist")
         self.assertEqual(self.run_tool("demo_bundle")[0], 0)
@@ -3070,7 +3066,7 @@ class TestDemoTools(SeededTest):
     def test_publish_replaces_only_its_own_folder(self):
         """demo_publish.py fills a new or an empty folder, marks its index.html, and replaces the folder
         on the next run; once something else is put in it, the folder is refused and left as it is.
-        A folder written before the mark existed is recognised by the site.js header inlined in its
+        A folder written before the mark existed is recognized by the site.js header inlined in its
         landing page."""
         into = os.path.join(self.home, "site-checkout", "public", "demos")
         mark = "<!-- written by tools/demo_publish.py, which replaces this folder when it runs again -->"
@@ -3133,11 +3129,9 @@ def _seed_worker(job):
 def run_many_seeds(last_seed, pattern=None, jobs=1):
     """Run the suite for every seed in 0..last_seed and report which seeds failed.
 
-    jobs > 1 runs seeds in that many worker processes (0 = one per CPU core).  Each worker is a
-    separate process with its own interpreter, so seeds cannot interfere with each other, and
-    each test's random stream depends only on (seed, test name), so a seed gives the same draws
-    in parallel as in sequence.  Every timing test runs on a virtual clock, so CPU contention
-    from parallel workers cannot change any outcome.  Results print in seed order."""
+    jobs > 1 runs seeds in that many worker processes (0 = one per CPU core).  Results do not
+    depend on parallelism: each test's random stream depends only on (seed, test name), and
+    timing tests run on a virtual clock.  Results print in seed order."""
     jobs = jobs or os.cpu_count() or 1
     failures = {}                       # seed -> [test id, ...]
     total_tests = 0

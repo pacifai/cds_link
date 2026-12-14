@@ -146,7 +146,7 @@ def identity_public(sk):
     """The public half of an identity secret: the X25519 public key, and in quantum-safe mode the
     static ML-KEM ek, which FIPS 203 stores inside the dk (dk = dk_PKE || ek || H(ek) || z)."""
     x_pk = X25519PrivateKey.from_private_bytes(L._x_part(sk)).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-    return (x_pk, sk[1][1152:1152 + 1184]) if isinstance(sk, tuple) else x_pk
+    return (x_pk, L._dk_ek(sk[1])) if isinstance(sk, tuple) else x_pk
 
 
 def current_ek(peer):
@@ -161,12 +161,11 @@ def current_ek(peer):
 
 class Sim:
     """Deterministic offline simulator: drives both peers' packet generators and receivers
-    directly (no sockets, no threads).  Forward:backward packet ratio 4:1 reflects the
-    asymmetric link; with a VirtualClock that ratio keeps both channels exactly on schedule
-    (4 x 0.5 ms forward = one 2 ms backward interval).  Eras are short: forward 18 blocks
-    (396 packets), backward 16 blocks of 512-byte packets (192 packets); both hold two carousel
-    passes in either mode.  The rate-plausibility filter and the wall-clock loss timeout are
-    disabled because packets are produced faster than real time; each has its own scenario."""
+    directly (no sockets, no threads).  Four forward packets per backward one keeps both
+    channels on schedule under a VirtualClock (4 x 0.5 ms = 2 ms).  Eras are short: forward 18
+    blocks (396 packets), backward 16 blocks of 512-byte packets (192 packets), each still
+    holding two carousel passes in either mode.  The loss timeout is disabled because packets
+    are produced faster than real time; it has its own scenario."""
 
     def __init__(self, mode, seed=1, fwd_kw=None, bwd_kw=None, clock=None):
         self.mode, self.clock = mode, clock
@@ -622,7 +621,7 @@ def scenario_results(mode):
         f"external restarted with a new run id: adopted within one block, own keys kept; both directions under fresh "
         f"era keys again within two eras ({window} backward blocks lost meanwhile), then data intact both ways")
 
-    # 17. A stolen identity key (documented gap) ------------------------------------
+    # 17. A stolen identity key -----------------------------------------------------
     sim = Sim(mode, seed=27); sim.run(60); enc, ext = sim.enclave, sim.external
     stolen_ss = enc.static_ss                    # what a thief of the enclave's identity key can compute
     fake_run = os.urandom(16)

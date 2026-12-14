@@ -25,7 +25,7 @@
 
 enum { POLICY_WIRE = 0, POLICY_GUARDED = 1 };
 
-enum { POLICY_HASH_BYTES = 32, POLICY_ENCODED_BYTES = 8 + 5 * 8 + 3 * 4 + 4 + POLICY_ALLOW_ENTRIES * 20 };
+enum { POLICY_HASH_BYTES = 32, POLICY_ENCODED_BYTES = 8 + 5 * 8 + 4 * 4 + 4 + POLICY_ALLOW_ENTRIES * 20 };
 
 typedef struct {
     uint8_t  profile;                     /* POLICY_WIRE or POLICY_GUARDED                                   */
@@ -37,10 +37,14 @@ typedef struct {
     uint32_t readable_bytes_per_era;      /* the cap                                                         */
     uint32_t burst_bytes;                 /* the most the cap may save up while nothing is sent              */
     uint32_t release_intervals_per_era;   /* how often the governor releases                                 */
+    uint32_t era_cells;                   /* the era the cap is per, in cell times: must be the guard's own, so
+                                             the hash the host checks fixes the readable rate.  Not checked
+                                             under the wire profile, which meters nothing                     */
 
     /* Inbound.  Addresses are the accelerator's. */
     uint64_t unseal_base, unseal_bytes;   /* where the host writes sealed records back for restore           */
-    uint64_t restore_base;                /* a restored record's data goes to restore_base + its offset      */
+    uint64_t restore_base;                /* a restored record's data goes to restore_base + its offset,
+                                             if it fits in sealed_bytes: nothing is restored beyond that     */
     uint32_t allow_count;
     struct {
         uint32_t kinds;                   /* TLP_* bits (tlp.h)                                              */
@@ -53,8 +57,8 @@ typedef struct {
 void policy_wire(policy_t *p);
 
 /**
- * A guarded policy with the default cap and release clock and nothing else set: no sealed
- * window, nothing allowed inbound.  The caller fills in the rest.
+ * A guarded policy with the default cap and release clock and nothing else set: no era length,
+ * no sealed window, nothing allowed inbound.  The caller fills in the rest; era_cells at least.
  */
 void policy_guarded_default(policy_t *p);
 
@@ -62,7 +66,8 @@ void policy_guarded_default(policy_t *p);
  * Checks a policy against the limits the governor's accounting depends on.
  *
  * @param p            the policy
- * @param era_cells    the guard's era length in cells (the release clock counts cells)
+ * @param era_cells    the guard's era length in cells (the release clock counts cells); a guarded
+ *                     policy must name the same
  * @return NULL if the policy can be loaded, else what is wrong with it
  */
 const char *policy_check(const policy_t *p, uint32_t era_cells);

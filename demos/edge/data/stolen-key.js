@@ -4,7 +4,7 @@ CDSDemo.addTrace({
   "blurb":"The attacker has stolen the pre-shared key but has no key file. It can neither read nor forge.",
   "explain":{
     "attacker":"The attacker holds the whole pre-shared key but neither end's key file. It tries the key it can derive on every packet, and slips in packets forged under keys it can derive.",
-    "defence":"Packet keys need more than the pre-shared key. They also need the static secret, which in quantum-safe mode includes a secret held only in the two key files.",
+    "defense":"Packet keys need more than the pre-shared key. They also need the static secret, which in quantum-safe mode includes a secret held only in the two key files.",
     "why":"Without a key file every key the attacker derives is wrong: nothing opens, and every forgery fails its tag. The pre-shared key is also kept as two shares in two places, so one leak gives even less.",
     "spec":"SPEC/PROTOCOL-edge.md, section 5.6"},
   "recorded":{"seed":25,"mode":"quantum-safe","params":[

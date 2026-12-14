@@ -40,71 +40,48 @@ const char *mode_name(link_mode_t mode)
     return mode == MODE_PQ1024 ? "pq1024" : mode == MODE_PQ ? "pq" : "classical";
 }
 
-/* The sizes of the static ML-KEM keys of a quantum-safe mode, and where the ek sits inside the dk. */
+/* The sizes of a quantum-safe mode's static ML-KEM keys. */
 static size_t kem_dk_bytes(link_mode_t mode) { return mode == MODE_PQ1024 ? MLKEM1024_DK_BYTES : MLKEM768_DK_BYTES; }
 static size_t kem_ek_bytes(link_mode_t mode) { return mode == MODE_PQ1024 ? MLKEM1024_EK_BYTES : MLKEM768_EK_BYTES; }
 
-/** Every long-term secret of one guard role from a passphrase, under the version-10 names. */
-static bool session_identity_v10(const uint8_t *passphrase, size_t length, role_t role, identity_t *id)
+/** In the quantum-safe modes, mixes the pair secret into static_ss (in place); classical mode leaves it. */
+static void mix_pair_secret(link_mode_t mode, uint8_t static_ss[32], const uint8_t pair[32])
 {
+    if (mode == MODE_PQ1024) {
+        kdf10_static_secret(static_ss, pair, static_ss);
+    } else if (mode == MODE_PQ) {
+        kdf_pq_static_secret(static_ss, pair, static_ss);
+    }
+}
+
+bool session_identity(const uint8_t *passphrase, size_t length, role_t role, link_mode_t mode, identity_t *id)
+{
+    /* psk = derive_psk(secret); own (sk, pk) = derive_identity(secret, role); the peer's likewise;
+     * static_ss = X25519(own sk, peer pk).  The derivation yields both halves of each key pair, so the
+     * peer's secret halves are derived too; they are wiped at once.  pq1024 uses the version-10 names. */
+    bool v10 = mode == MODE_PQ1024;
+    bool (*x25519_identity)(const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *, uint8_t *)
+        = v10 ? kdf10_demo_x25519_identity : kdf_demo_x25519_identity;
+    bool (*mlkem_identity)(const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *, uint8_t *)
+        = v10 ? kdf10_demo_mlkem_identity : kdf_demo_mlkem_identity;
     const char    *own  = role_name(role);
     const char    *peer = role_name(role_peer(role));
     uint8_t        own_pk[32], peer_sk[32], pair[32];
     static uint8_t scratch_ek[MLKEM1024_EK_BYTES], scratch_dk[MLKEM1024_DK_BYTES];   /* the halves not kept */
 
     secure_zero(id, sizeof *id);
-    kdf10_demo_psk(passphrase, length, id->psk);
+    (v10 ? kdf10_demo_psk : kdf_demo_psk)(passphrase, length, id->psk);
     /* The identity derivations refuse a label over KDF_ROLE_BYTES_MAX; the role names are far shorter. */
-    bool ok = kdf10_demo_x25519_identity(passphrase, length, (const uint8_t *)own, strlen(own), id->ex.own_sk, own_pk)
-           && kdf10_demo_x25519_identity(passphrase, length, (const uint8_t *)peer, strlen(peer), peer_sk,
-                                         id->ex.peer_pk);
+    bool ok = x25519_identity(passphrase, length, (const uint8_t *)own, strlen(own), id->ex.own_sk, own_pk)
+           && x25519_identity(passphrase, length, (const uint8_t *)peer, strlen(peer), peer_sk, id->ex.peer_pk)
+           && mlkem_identity(passphrase, length, (const uint8_t *)own, strlen(own), scratch_ek, id->ex.own_kem_dk)
+           && mlkem_identity(passphrase, length, (const uint8_t *)peer, strlen(peer), id->ex.peer_kem_ek,
+                             scratch_dk);
     x25519(id->static_ss, id->ex.own_sk, id->ex.peer_pk);
-    kdf10_demo_pair_secret(passphrase, length, pair);
-    kdf10_static_secret(id->static_ss, pair, id->static_ss);
-    ok = ok && kdf10_demo_mlkem_identity(passphrase, length, (const uint8_t *)own, strlen(own), scratch_ek,
-                                        id->ex.own_kem_dk)
-           && kdf10_demo_mlkem_identity(passphrase, length, (const uint8_t *)peer, strlen(peer), id->ex.peer_kem_ek,
-                                        scratch_dk);
+    (v10 ? kdf10_demo_pair_secret : kdf_demo_pair_secret)(passphrase, length, pair);
+    mix_pair_secret(mode, id->static_ss, pair);
+
     secure_zero(pair, sizeof pair);
-    secure_zero(peer_sk, sizeof peer_sk);
-    secure_zero(scratch_dk, sizeof scratch_dk);
-    if (!ok) {
-        secure_zero(id, sizeof *id);
-    }
-    return ok;
-}
-
-bool session_identity(const uint8_t *passphrase, size_t length, role_t role, link_mode_t mode, identity_t *id)
-{
-    /* psk = derive_psk(secret); own (sk, pk) = derive_identity(secret, role); the peer's likewise;
-     * static_ss = X25519(own sk, peer pk).  The peer's secret keys are derived only because the
-     * derivation yields both halves; they are wiped at once. */
-    if (mode == MODE_PQ1024) {
-        return session_identity_v10(passphrase, length, role, id);
-    }
-    const char    *own  = role_name(role);
-    const char    *peer = role_name(role_peer(role));
-    uint8_t        own_pk[32], peer_sk[32];
-    static uint8_t scratch_ek[MLKEM768_EK_BYTES], scratch_dk[MLKEM768_DK_BYTES];   /* the halves not kept */
-
-    secure_zero(id, sizeof *id);
-    kdf_demo_psk(passphrase, length, id->psk);
-    /* The identity derivations refuse a label over KDF_ROLE_BYTES_MAX; the role names are far shorter. */
-    bool ok = kdf_demo_x25519_identity(passphrase, length, (const uint8_t *)own, strlen(own), id->ex.own_sk, own_pk)
-           && kdf_demo_x25519_identity(passphrase, length, (const uint8_t *)peer, strlen(peer), peer_sk, id->ex.peer_pk);
-    x25519(id->static_ss, id->ex.own_sk, id->ex.peer_pk);
-    ok = ok && kdf_demo_mlkem_identity(passphrase, length, (const uint8_t *)own, strlen(own), scratch_ek,
-                                      id->ex.own_kem_dk)
-           && kdf_demo_mlkem_identity(passphrase, length, (const uint8_t *)peer, strlen(peer), id->ex.peer_kem_ek,
-                                      scratch_dk);
-
-    if (mode == MODE_PQ) {
-        uint8_t pair[32];
-        kdf_demo_pair_secret(passphrase, length, pair);
-        kdf_pq_static_secret(id->static_ss, pair, id->static_ss);
-        secure_zero(pair, sizeof pair);
-    }
-
     secure_zero(peer_sk, sizeof peer_sk);
     secure_zero(scratch_dk, sizeof scratch_dk);
     if (!ok) {
@@ -147,19 +124,25 @@ static bool hex_field(const char *text, const char *name, uint8_t *out, size_t b
     if (!field_value(text, name, &hex, &n) || n != 2 * bytes) {
         return false;
     }
+    /* Branch-free in the digits' values, since most of these fields are secret keys: each digit's class is
+     * a mask from an unsigned borrow ((x - n) >> 8 is 1 exactly when x < n, for x below 256). */
+    unsigned bad = 0;
     for (size_t i = 0; i < bytes; i++) {
         unsigned v = 0;
         for (int h = 0; h < 2; h++) {
-            char     c = hex[2 * i + (size_t)h];
-            unsigned d = (c >= '0' && c <= '9') ? (unsigned)(c - '0')
-                       : (c >= 'a' && c <= 'f') ? (unsigned)(c - 'a' + 10)
-                       : (c >= 'A' && c <= 'F') ? (unsigned)(c - 'A' + 10) : 16u;
-            if (d > 15) {
-                return false;
-            }
-            v = v * 16 + d;
+            unsigned c      = (unsigned char)hex[2 * i + (size_t)h];
+            unsigned digit  = (c - '0') & 0xFFu;
+            unsigned letter = ((c | 0x20u) - 'a') & 0xFFu;            /* 'A'-'F' fold onto 'a'-'f' */
+            unsigned is_digit  = ((digit - 10) >> 8) & 1u;
+            unsigned is_letter = ((letter - 6) >> 8) & 1u;
+            bad |= 1u ^ (is_digit | is_letter);
+            v = v * 16 + ((digit & (0u - is_digit)) | ((letter + 10) & (0u - is_letter)));
         }
         out[i] = (uint8_t)v;
+    }
+    if (bad != 0) {
+        secure_zero(out, bytes);
+        return false;
     }
     return true;
 }
@@ -311,11 +294,7 @@ bool session_load_keys(const char *key_file, const char *share_file, role_t role
         fprintf(stderr, "%s: the peer public key is a low-order point\n", key_file);
         goto done;
     }
-    if (mode == MODE_PQ1024) {
-        kdf10_static_secret(id->static_ss, pair, id->static_ss);
-    } else if (mode == MODE_PQ) {
-        kdf_pq_static_secret(id->static_ss, pair, id->static_ss);   /* nothing public determines it */
-    }
+    mix_pair_secret(mode, id->static_ss, pair);   /* nothing public determines the pair secret */
     ok = true;
 done:
     secure_zero(key_text, sizeof key_text);

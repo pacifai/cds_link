@@ -258,6 +258,68 @@ static void test_late_and_repeated(void)
 }
 
 /** rx_window_reset starts next_block a window back, but not below zero. */
+/*
+ * After a window reset to an earlier point (as run adoption does: it restarts the window
+ * REORDER_WINDOW blocks before the adopting block), a block that lies behind the new first_block
+ * but is still complete is delivered again once the stream has moved on.  This is the reorder-window
+ * mechanism behind review note P6: a complete block in the reset-back region is delivered, not
+ * skipped as prejoin, which is why a key-holder replaying recorded packets can have blocks delivered
+ * a second time (the end-to-end scenario is "Replaying the window-reset blocks" in test_threats.c).
+ */
+static void test_reset_redelivers_complete_block(void)
+{
+    rs_t rs;
+    CHECK(rs_init(&rs, CH->k, CH->m));
+    stream_t stream;
+    size_t   bytes = (size_t)CH->k * CH->app_per_symbol;
+    fill_stream(&stream, bytes, 23);
+    static uint8_t in[STREAM_BYTES];
+    fill_pattern(in, bytes, 23);
+
+    tx_block_t block, far;
+    build_block(&block, &stream, 10, &rs);                 /* the block that will sit behind first_block */
+    fill_stream(&stream, bytes, 24);
+    build_block(&far, &stream, 20, &rs);                   /* a later block, to move the stream on */
+
+    rx_window_t window;
+    rx_window_reset(&window, 12);                          /* adoption at block 12: next_block = 12 - REORDER_WINDOW */
+    CHECK_EQ((long long)window.first_block, 12);
+    CHECK((long long)window.next_block == 12 - REORDER_WINDOW);
+
+    uint8_t  collected[STREAM_BYTES];
+    size_t   len = 0;
+    unsigned idx[M_MAX];
+    for (unsigned i = 0; i < CH->k; i++) {
+        idx[i] = i;
+    }
+    /* Block 10 is behind first_block (12) but complete; nothing drains yet (the gap 4..9 is neither
+     * too far nor timed out), so it waits. */
+    CHECK_EQ(feed_block(&window, &rs, &block, 10, idx, CH->k, collected, &len), RX_NOTHING);
+    CHECK_EQ(len, 0);
+
+    /* The stream moves on: one symbol of block 20 pushes high_block past REORDER_WINDOW ahead of
+     * next_block, so the empty blocks 4..9 are given up (prejoin) and block 10 is reached. */
+    uint64_t       lost = 0;
+    const uint8_t *out[K_MAX];
+    rx_window_insert(&window, CH, 20, 0, far.symbols[0], &lost);
+    rx_drain_t d, delivered = RX_NOTHING;
+    while ((d = rx_window_next(&window, CH, &rs, out)) != RX_NOTHING) {
+        if (d == RX_DELIVERED || d == RX_RECOVERED) {
+            delivered = d;
+            for (unsigned j = 0; j < CH->k; j++) {
+                uint8_t type; const uint8_t *body; size_t n;
+                if (symbol_parse(out[j], CH->payload_bytes, &type, &body, &n) && type == T_APP && n > 0) {
+                    memcpy(collected + len, body, n);
+                    len += n;
+                }
+            }
+        }
+    }
+    CHECK_EQ(delivered, RX_DELIVERED);                     /* block 10 delivered though it is before first_block */
+    CHECK_EQ(len, bytes);
+    CHECK(memcmp(collected, in, bytes) == 0);              /* and its data is exactly block 10's */
+}
+
 static void test_reset_prejoin(void)
 {
     rx_window_t window;
@@ -594,6 +656,50 @@ static void test_repeats_do_not_count(void)
     CHECK_EQ(rx_window_next(&window, CH, &rs, out), RX_RECOVERED);
 }
 
+/**
+ * Copies of one later packet do not time out the block being waited for: only new later packets
+ * count toward LOSS_TIMEOUT_BLOCKS.  Block 0 is one symbol short; a symbol of block 1 arrives, and
+ * then far more copies of it than the timeout.  Block 0 is still awaited, and completes when its
+ * own late symbol comes.  New later packets, as many as the timeout, still give a short block up.
+ */
+static void test_repeats_do_not_time_out(void)
+{
+    rs_t rs;
+    CHECK(rs_init(&rs, CH->k, CH->m));
+    static tx_block_t blk[1 + LOSS_TIMEOUT_BLOCKS];
+    build_blocks(blk, 1 + LOSS_TIMEOUT_BLOCKS, 0, &rs, 95);
+    const unsigned wait = (unsigned)LOSS_TIMEOUT_BLOCKS * CH->m;
+    const uint8_t *out[K_MAX];
+    uint64_t       lost = 0;
+
+    rx_window_t window;
+    rx_window_reset(&window, 0);
+    for (unsigned i = 0; i < CH->k - 1; i++) {
+        CHECK_EQ(rx_window_insert(&window, CH, 0, i, blk[0].symbols[i], &lost), RX_INSERTED);
+    }
+    CHECK_EQ(rx_window_insert(&window, CH, 1, 0, blk[1].symbols[0], &lost), RX_INSERTED);
+    for (unsigned rep = 0; rep < 3 * wait; rep++) {
+        CHECK_EQ(rx_window_insert(&window, CH, 1, 0, blk[1].symbols[0], &lost), RX_REPEATED);
+        CHECK_EQ(rx_window_next(&window, CH, &rs, out), RX_NOTHING);       /* block 0 is still awaited */
+    }
+    CHECK_EQ(window.later_packets, 1);
+    CHECK_EQ(rx_window_insert(&window, CH, 0, CH->k - 1, blk[0].symbols[CH->k - 1], &lost), RX_INSERTED);
+    CHECK_EQ(rx_window_next(&window, CH, &rs, out), RX_DELIVERED);         /* its late symbol completes it */
+    CHECK_EQ(lost, 0);
+
+    /* The same start, then `wait` new packets of later blocks: block 0 is given up at the last of them. */
+    rx_window_reset(&window, 0);
+    for (unsigned i = 0; i < CH->k - 1; i++) {
+        rx_window_insert(&window, CH, 0, i, blk[0].symbols[i], &lost);
+    }
+    for (unsigned n = 0; n < wait; n++) {
+        CHECK_EQ(rx_window_next(&window, CH, &rs, out), RX_NOTHING);
+        CHECK_EQ(rx_window_insert(&window, CH, 1 + n / CH->m, n % CH->m, blk[1 + n / CH->m].symbols[n % CH->m], &lost),
+                 RX_INSERTED);
+    }
+    CHECK_EQ(rx_window_next(&window, CH, &rs, out), RX_LOST);
+}
+
 /** Delivering a block wipes its slot: no plaintext lingers in the window. */
 static void test_delivered_slot_is_wiped(void)
 {
@@ -620,6 +726,59 @@ static void test_delivered_slot_is_wiped(void)
     CHECK(clean);
 }
 
+/**
+ * Closing the window before a restart (a rejoin or a new run): a complete
+ * block waiting behind an incomplete one is delivered, the incomplete one is
+ * given up as prejoin (not a loss), and the drain stops past the highest
+ * block held.  A reset afterward starts cleanly.  Before rx_window_close the
+ * reset alone threw the complete block away (PROTOCOL-edge.md 4.2 step 5).
+ */
+static void test_close_delivers_complete_blocks(void)
+{
+    rs_t rs;
+    CHECK(rs_init(&rs, CH->k, CH->m));
+    static tx_block_t blk[2];
+    build_blocks(blk, 2, 1, &rs, 97);                     /* blocks 1 and 2 */
+
+    rx_window_t window;
+    rx_window_reset(&window, 0);
+    uint64_t lost = 0;
+    const uint8_t *out[K_MAX];
+    /* Block 0 never arrives.  Fewer than LOSS_TIMEOUT_BLOCKS blocks' worth of packets follow it, so
+     * nothing times out: only the close moves the window on. */
+    for (unsigned i = 0; i < CH->k - 1; i++) {            /* block 1: k-1 symbols, not recoverable */
+        CHECK_EQ(rx_window_insert(&window, CH, 1, i, blk[0].symbols[i], &lost), RX_INSERTED);
+    }
+    for (unsigned i = 1; i <= CH->k; i++) {               /* block 2: k symbols, source 0 missing: complete */
+        CHECK_EQ(rx_window_insert(&window, CH, 2, i, blk[1].symbols[i], &lost), RX_INSERTED);
+    }
+    CHECK_EQ(rx_window_next(&window, CH, &rs, out), RX_NOTHING);   /* waiting for block 0 */
+
+    rx_window_close(&window);
+    CHECK_EQ(rx_window_next(&window, CH, &rs, out), RX_PREJOIN);    /* block 0: given up, not lost */
+    CHECK_EQ(rx_window_next(&window, CH, &rs, out), RX_PREJOIN);    /* block 1 */
+    CHECK_EQ(rx_window_next(&window, CH, &rs, out), RX_RECOVERED);  /* block 2, not thrown away */
+    CHECK(memcmp(out[0], blk[1].symbols[0], CH->payload_bytes) == 0);
+    CHECK_EQ(rx_window_next(&window, CH, &rs, out), RX_NOTHING);    /* nothing beyond block 2 */
+    CHECK_EQ((long long)window.next_block, 3);
+    CHECK_EQ(lost, 0);
+
+    rx_window_reset(&window, 5000);                       /* the restart */
+    CHECK_EQ((long long)window.next_block, 5000 - REORDER_WINDOW);
+    CHECK_EQ((long long)window.high_block, 5000);
+    CHECK_EQ(rx_window_next(&window, CH, &rs, out), RX_NOTHING);
+
+    /* A window with everything delivered: closing it changes nothing to drain. */
+    rx_window_reset(&window, 0);
+    for (unsigned i = 0; i < CH->k; i++) {
+        rx_window_insert(&window, CH, 0, i, blk[0].symbols[i], &lost);
+    }
+    CHECK_EQ(rx_window_next(&window, CH, &rs, out), RX_DELIVERED);
+    rx_window_close(&window);
+    CHECK_EQ(rx_window_next(&window, CH, &rs, out), RX_NOTHING);
+    CHECK_EQ((long long)window.next_block, 1);
+}
+
 static const test_case_t tests[] = {
     TEST(test_build_and_repairs),
     TEST(test_build_empty_is_dummies),
@@ -627,6 +786,7 @@ static const test_case_t tests[] = {
     TEST(test_recover_from_losses),
     TEST(test_loss_after_timeout),
     TEST(test_late_and_repeated),
+    TEST(test_reset_redelivers_complete_block),
     TEST(test_reset_prejoin),
     TEST(test_backward_channel_round_trip),
     TEST(test_key_rows),
@@ -636,7 +796,9 @@ static const test_case_t tests[] = {
     TEST(test_window_bound_keeps_complete_block),
     TEST(test_prejoin_blocks_are_not_losses),
     TEST(test_repeats_do_not_count),
+    TEST(test_repeats_do_not_time_out),
     TEST(test_delivered_slot_is_wiped),
+    TEST(test_close_delivers_complete_blocks),
 };
 
 TEST_MAIN(tests)

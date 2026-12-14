@@ -14,7 +14,7 @@
     <p class="cds-tag">Replay demos</p>
     <h1>Cross-Domain Solution – secure links under attack</h1>
     <p class="cds-question">Can an attacker <span class="cds-mark">corrupt data</span> across these links?</p>
-    <p>The edge link joins an SL5 weight enclave to the subnet of agents that use it, and data centers to one another. The guard sits inside the enclave, between a host CPU and an accelerator that holds model weights.</p>
+    <p>A cross-domain solution is a controlled connection between networks of different trust. The edge link joins an SL5 weight enclave (where AI model weights are guarded at the top security level, against nation-state attackers) to the agents that use it, and data centers to one another. The guard sits inside the enclave, between a host CPU and an accelerator that holds model weights.</p>
     <p>Two demos replay the project's code side by side: untouched on the left, with an attacker on the wire on the right. <span class="cds-mark">Pick an attack and see what gets through.</span></p>
   </section>
   <div class="cds-page cds-demos">
@@ -27,7 +27,7 @@
     <section class="cds-demo" data-demo="guard" aria-labelledby="demo-guard-h">
       <p class="cds-num">02 · Enclave accelerator ↔ host CPU</p>
       <h2 id="demo-guard-h">Guard</h2>
-      <p>A pair of devices on a (PCIe) link between the host CPU and an accelerator holding model weights. Withstands link tampering, a hostile host, a leaky accelerator and failed firmware.</p>
+      <p>A pair of devices on the PCIe bus between the host CPU and an accelerator that holds model weights. It withstands link tampering, a hostile host, a leaky accelerator and failed firmware.</p>
       <a class="cds-demo-link" data-demo="guard" href="guard/index.html">Open the guard demo</a>
     </section>
   </div>

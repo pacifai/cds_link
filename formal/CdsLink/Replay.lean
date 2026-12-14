@@ -21,7 +21,7 @@ row and repair row of the block opened under an era key (`delivered_k0_rows == 0
 retires keys (`retire_era_keys`, `forget_era_keys`), which the model never does.  A row opens
 under `K_g` only while `K_g` is held, and the model keeps every key from the moment it is gained
 until the next adoption or restart.  So whatever the C delivers, the model may deliver too.  The
-C also drops packets that carry its own run id; dropping them only removes behaviours.
+C also drops packets that carry its own run id; dropping them only removes behaviors.
 
 Results:
 
@@ -36,14 +36,13 @@ Results:
 * `below_mark_not_adopted`: a run whose genuine counters are all at or below the mark is never
   adopted for the rest of the lifetime.  This is the rollback lock-out.
 * `adopt_only_newer`: adoption moves only to newer runs.
-* `trials_le`, `two_kinds_trials_le`, `first_trial_allowed`: for each kind, there is at most one
-  trial of an unknown run per `m` datagrams, plus one, whatever spacing of at least `m` is chosen
-  at each trial (the C now draws it from `[m, 2m)`), and a fresh receiver may try the very first
-  datagram.
+* `trials_le`, `two_kinds_trials_le`, `first_trial_allowed`: for each kind, at most one trial of
+  an unknown run per `m` datagrams, plus one, whatever spacing of at least `m` is chosen at each
+  trial (the C draws it from `[m, 2m)`); and a fresh receiver may try the very first datagram.
 * `lockout_alarms`, `stall_threshold`: a stream of datagrams that never restarts the stall clock
   raises the alarm once every `T + 1` datagrams, where `T` is the number of packets in three
   eras.
-* `lockout_alarms_in_receiver`, `rollback_lockout_alarms`: with the clock modelled inside the
+* `lockout_alarms_in_receiver`, `rollback_lockout_alarms`: with the clock modeled inside the
   receiver, the datagrams of a lock-out form such a stream, as long as each one is a forgery or a
   packet of another run at or below the mark.
 * `replays_cannot_silence`: nor can an attacker keep the alarm quiet by replaying packets of the
@@ -52,11 +51,13 @@ Results:
   replay kept the alarm quiet indefinitely when the packet came from a block the window was still
   waiting on.
 * `rollback_redelivers`: without `RunsOrdered`, which a rolled-back counter file breaks, a
-  block's data can be delivered twice (the review of 2026-12-03).
+  block's data can be delivered twice.
 * `junk_cannot_silence`, `stale_traffic_wipes_keys`: with the silence clock in time, restarted
   only by a fresh packet (one the window takes in as new), the era keys are wiped at least once
-  every `S` ticks of 50 ms and at least once every `T + 1` datagrams while no packet is fresh,
-  whatever else arrives and at any rate.
+  every `S` ticks of 50 ms and at least once every `2 (T + 1)` datagrams while no packet is
+  fresh, whatever else arrives and at any rate.
+* `fresh_k0_spares_one_alarm`: why `2 (T + 1)` and not `T + 1`: the first count alarm after a
+  new packet under `K0` spares the keys.
 * `old_rule_junk_keeps_keys`: before the fix of finding 11, junk kept the silence alarm quiet
   and the era keys in memory indefinitely.
 * `auth_rule_replays_silence`, `timeout_rule_junk_stuck`: the first fix, which restarted the
@@ -70,12 +71,11 @@ Assumptions (the hypotheses of the model, not proved here):
   A rolled-back counter file breaks `RunsOrdered` (`rollback_redelivers`).
 * **Fresh era keys after a restart** (`LifeStep.gainKey`): an era key that the receiving end
   obtains after one of its restarts is for an era later than every block it delivered before
-  that restart.  This holds because the key's `dk` was generated after the restart, and the
-  sender encapsulates to a new `EK` only for the era after the one in which that `EK` reaches
-  it.  Since the `EK` was made after the restart, it reaches the sender after every packet the
-  sender sent before the restart.  The
-  ghost field `floor` records this: it is above every era delivered before the last restart, and
-  a key is gained only for an era at or above `floor`.
+  that restart.  The key's `dk` was generated after the restart, so its `EK` reaches the sender
+  after every packet the sender sent before the restart, and the sender encapsulates to an `EK`
+  only from the era after the one in which it arrives.  The ghost field `floor` records this: it
+  is above every era delivered before the last restart, and a key is gained only for an era at
+  or above `floor`.
 * `W ≤ J` (`REORDER_WINDOW ≤ REJOIN_BLOCKS`, `presets_window_le_rejoin`), which ensures that a
   rejoin never moves the window below a block already delivered.
 -/
@@ -328,7 +328,7 @@ def stallEras : Nat := 3
 theorem presets_window_le_rejoin : reorderWindow ≤ rejoinBlocks := by decide
 
 /-- **The high-water mark never falls within one lifetime of the receiver** (5.1: it moves
-only on authenticated packets, and only upwards).  Only a restart (`Step.restart`) can lower
+only on authenticated packets, and only upward).  Only a restart (`Step.restart`) can lower
 it. -/
 theorem high_mono {s s' : Rx} (h : LifeStep m W J E Sent s s') :
     ∀ hv, s.high = some hv → ∃ hv', s'.high = some hv' ∧ hv ≤ hv' := by
@@ -396,8 +396,8 @@ theorem adopt_only_newer (hWJ : W ≤ J) (hord : RunsOrdered Sent)
 
 `data_nodup` and `window_nodup` assume `RunsOrdered`, and a rolled-back counter file breaks it
 (5.1): the sender's later run then sends counters below some that an earlier run already sent.
-Without it a block's data can be delivered twice.  The example below was built by the review of
-2026-12-03.  It uses the forward preset's sizes (`m = 22`, `REORDER_WINDOW = 8`,
+Without it a block's data can be delivered twice.  The example below uses the forward preset's
+sizes (`m = 22`, `REORDER_WINDOW = 8`,
 `REJOIN_BLOCKS = 1000`, eras of 90 blocks), so the other hypothesis, `W ≤ J`, holds.  Run 1 sends
 counters 110 and 154 (blocks 5 and 7).  Run 2, started from a rolled-back counter file, sends 132
 (block 6).  The receiver adopts run 1 and delivers its block 0.  It then adopts run 2, since 132
@@ -463,11 +463,10 @@ theorem rollback_redelivers :
 
 `seen` counts every datagram.  A trial of a given kind happens only when `seen` has moved past
 that kind's last trial (`receiver.c`, `last_trial`) by at least the spacing chosen at that trial.
-The spacing was `m` until the review of 2026-12-03.  Since then it is `m + r`, with `r` drawn
-uniformly from `[0, m)` at each trial, so that an injector cannot time a forgery just before
-every trial.  The model lets each spacing be any number of at least `m`, chosen at the trial, so
-it covers both rules.  The count starts at `seen = m`, with a spacing of `m`, so that the first
-packet may be tried. -/
+The C draws the spacing as `m + r`, with `r` uniform in `[0, m)`, so that an injector cannot time
+a forgery just before every trial (it used to be exactly `m`).  The model allows any spacing of
+at least `m`, so it covers both rules.  The count starts at `seen = m`, with a spacing of `m`, so
+that the first packet may be tried. -/
 
 structure Budget where
   seen   : Nat
@@ -532,9 +531,7 @@ theorem two_kinds_trials_le (m : Nat) (xs xs' : List (Bool × Nat)) (hg : ∀ x 
 
 /-- **The first datagram may be tried**: a fresh receiver's budget starts at `seen = m`
 (`receiver_start`), so if the first datagram it gets is a packet of a new run, that packet is
-tried at once, whatever spacing is then chosen.  After a trial, the next trial of the same kind
-waits until the spacing chosen at that trial has passed: `m` datagrams before the review of
-2026-12-03, and between `m` and `2m - 1` since. -/
+tried at once, whatever spacing is then chosen. -/
 theorem first_trial_allowed (m g : Nat) : ((Budget.init m).step (true, g)).trials = 1 := by
   simp [Budget.step, Budget.init]
 
@@ -542,20 +539,18 @@ theorem first_trial_allowed (m g : Nat) : ((Budget.init m).step (true, g)).trial
 
 `check_stall_by_count` (`receiver.c`): every datagram increments `seen`, and if
 `seen - stall_seen > T`, where `T = STALL_ERAS × m × era_blocks`, an alarm is raised and
-`stall_seen := seen`.  Apart from the alarms themselves (`stall_alarm`, which is also raised by
-era and by silence), only two events move `stall_seen`: a new packet that opens under an era key,
-and the adoption of a run.  Since the fix of finding 10, a repeated packet no longer counts.  The
-pair below is (`seen - stall_seen`, alarms raised so far), over datagrams that move `stall_seen`
-only through the alarm itself.  The next section shows which datagrams those are.  During a
-lock-out (a rolled-back counter file, or a forged high-water mark), every packet of the
-locked-out run is dropped as below the mark, so it qualifies.  So does a replayed packet of the
-current run (`replays_cannot_silence`), which did not qualify before the fix
-(`old_rule_replay_silences_alarm`).  During a lock-out the alarm by era does not fire, since it
-needs an authenticated packet of the current run.  The alarm by silence does, once per silence
-period whatever the traffic, since no packet of a lock-out is one the window takes in as new
-(`junk_cannot_silence`, the last section); before finding 11 was fixed it needed `recv()`
-timeouts, which such traffic left no room for.  It also restarts the stall clock, so it can only
-add to the alarms counted here. -/
+`stall_seen := seen`.  Apart from the alarms themselves (`stall_alarm`, also raised by era and
+by silence), only two events move `stall_seen`: a new (not repeated) packet that opens under an
+era key, and the adoption of a run.  The pair below is (`seen - stall_seen`, alarms raised so
+far), over datagrams that move `stall_seen` only through the alarm itself.  The next section
+shows which datagrams those are: during a lock-out (a rolled-back counter file, or a forged
+high-water mark) every packet of the locked-out run is dropped as below the mark, and a replayed
+packet of the current run no longer counts either (`replays_cannot_silence`).
+
+During a lock-out the alarm by era does not fire, since it needs an authenticated packet of the
+current run.  The alarm by silence does, once per silence period whatever the traffic
+(`junk_cannot_silence`, the last section).  It also restarts the stall clock, so it can only add
+to the alarms counted here. -/
 
 def stallStep (T : Nat) (p : Nat × Nat) : Nat × Nat :=
   if T < p.1 + 1 then (0, p.2 + 1) else (p.1 + 1, p.2)
@@ -639,12 +634,11 @@ steps leave the clock alone.
   (`RX_INSERTED`).
 
 The two rules are `Rule.restartOnRepeat` (before the fix) and `Rule.restartOnInsert` (now).  This
-model has no time, so it leaves out the silence alarm, raised after `STALL_ERAS` eras without a
-fresh packet; the last section models the silence clock with the count alarm, apart from the
-receiver.  `lockout_alarms_in_receiver` counts the alarms by count exactly.  The silence alarm
-restarts the stall clock too, which can delay the next alarm by count but not lower the total:
-each alarm of either kind raises the measure `alarms × (T + 1) + count` by at least one, as
-`stale_traffic_wipes_keys` shows for the wipes. -/
+model has no time, so it leaves out the silence alarm (raised after `STALL_ERAS` eras without a
+fresh packet), which the last section models separately.  The silence alarm restarts the stall
+clock too, which can delay the next alarm by count but not lower the total: each alarm of either
+kind raises the measure `alarms × (T + 1) + count` by at least one (`count_measure` shows this
+for the wipes, bar the one alarm that a fresh packet under `K0` spares them). -/
 
 /-- The stall clock.  Its fields are `seen`, `stall_seen` (here `since`), the number of stall
 alarms raised so far (`stats.stall_alarms`), and, as ghost state, the counters of the current run
@@ -1042,49 +1036,57 @@ theorem old_rule_replay_silences_alarm {K T : Nat} (hT : 0 < T) {r c : Nat} (hs 
 /-! ## The silence clock and the era keys (5.6; finding 11)
 
 When the peer falls silent its counter can no longer age the era keys, so the receiver wipes them
-(`check_silence`, `forget_era_keys`).  The silence clock is a time clock.  It restarts only on a
+(`check_silence`, `forget_era_keys`).  The silence clock counts time.  It restarts only on a
 packet of the current run that authenticates and that the window takes in as new
-(`RX_INSERTED`, or the adoption of a run), and it is checked on every wakeup, a datagram or a
-`recv()` timeout (`RECEIVE_POLL_US`, 50 ms), so it moves on with time whatever arrives.  When
-`S` ticks of 50 ms (`STALL_ERAS` eras of the peer's channel: 59 forward, 57 backward) pass
-without such a packet, the alarm fires, restarts the silence clock and the stall clock
-(`stall_alarm`), and wipes the keys: one alarm per silence period while the silence lasts.  The
-count alarm (`check_stall_by_count`, after more than `T` datagrams without progress, as above)
-is the other clock, and it wipes the keys too, those of eras up to the mark's, when none of the
-datagrams it counted was fresh (`fresh_seen` in the C; a wipe while fresh packets still came
-lost the first keyed era's key during bring-up, which the threat suite now checks).  The model
-wipes on every count alarm; its theorems hold while no packet is fresh, where the two agree.  Junk, replays, packets of other runs and packets
-of runs not tried never touch the silence clock.
+(`RX_INSERTED`, or the adoption of a run), and it is checked on every wakeup (a datagram or a
+50 ms `recv()` timeout, `RECEIVE_POLL_US`), so it advances whatever arrives.  When `S` ticks of
+50 ms (`STALL_ERAS` eras of the peer's channel: 59 forward, 57 backward) pass without such a
+packet, the alarm fires, restarts the silence and stall clocks (`stall_alarm`), and wipes the
+keys: one alarm per silence period while the silence lasts.
 
-That is the third rule.  Before the review of 2026-12-03 (`anyDatagram`) the C counted `recv()`
-timeouts, every datagram restarted the count (`idle_polls = 0` at the top of `process_packet`),
-and only the silence alarm wiped the keys.  One junk datagram every `S - 1` timeouts kept them in
-memory for good.  The first fix (`authenticated`, the rule the Python reference had) restarted
-the count only on an authenticated packet of the current run, and the count alarm wiped too.  It
-left two gaps.  A replay of a packet of the current run authenticates, so one every `S - 1`
-timeouts kept the silence alarm quiet.  And a clock of timeouts stands still while datagrams
-arrive faster than one per timeout, so junk at just over 20 a second kept it quiet too.  In both,
-only the count alarm wiped the keys, after `T + 1` datagrams: almost five hours forward for the
-replays (5,941 × 2.9 s), and about 297 s forward and 72 s backward for the junk, where silence
-alone takes about 3 s.  The rule now (`freshTime`, in both the C and the Python) closes both.
+The count alarm (`check_stall_by_count`, above) also wipes the keys of eras up to the mark's, but
+only when none of the datagrams it counted was fresh (`fresh_seen` in the C; wiping while fresh
+packets still arrived lost the first keyed era's key during bring-up, which the threat suite now
+checks).  The model keeps this
+condition (`Clocks.fresh`).  It matters when the last fresh packet opened under `K0`, as a key
+row does: that packet restarts the silence clock but not the stall clock, so the next count alarm
+has counted it and spares the keys, and only the alarm after that wipes them.  Junk, replays,
+packets of other runs and packets of runs not tried never touch the silence clock.
 
-The model keeps only the two clocks.  `DRun` above has no time, and adding it there would cost
-`lockout_alarms_in_receiver` its exact count.  An event is a tick, one unit of time (the 50 ms
-poll timeout; the receiver wakes up at least once a tick), or a datagram of one of four kinds
-(`Kind`).  Under the two rules that count timeouts, a tick with a datagram since the last tick is
-not a timeout (`heard`).  The alarm by era is left out: a replayed `K0` data row can raise it at
-most once per era (`alarmed_era`), and it never touches the silence clock.
+That is the third rule.  The first (`anyDatagram`) counted `recv()` timeouts, every datagram
+restarted the count (`idle_polls = 0` at the top of `process_packet`), and only the silence alarm
+wiped the keys, so one junk datagram every `S - 1` timeouts kept them in memory for good.  The
+second (`authenticated`, the Python reference's rule) restarted the count only on an
+authenticated packet of the current run, and let the count alarm wipe too.  It left two gaps: a
+replay authenticates, so one every `S - 1` timeouts kept the silence alarm quiet; and a clock of
+timeouts stands still while datagrams arrive faster than one per timeout, so junk at just over 20
+a second kept it quiet too.  In both, only the count alarm wiped the keys, after `T + 1`
+datagrams: almost five hours forward for the replays (5,941 × 2.9 s), and about 297 s forward and
+72 s backward for the junk, against about 3 s for silence alone.  The rule now (`freshTime`, in
+both the C and the Python) closes both.
+
+The model keeps only the two clocks: adding time to `DRun` above would cost
+`lockout_alarms_in_receiver` its exact count.  An event is a tick (one 50 ms poll timeout; the
+receiver wakes at least once a tick) or a datagram of some `Kind`.  Under the two rules that
+count timeouts, a tick with a datagram since the last tick is not a timeout (`heard`).  The alarm
+by era is left out: a replayed `K0` data row can raise it at most once per era (`alarmed_era`),
+and it never touches the silence clock, though it restarts the stall clock.  While no packet is
+fresh it should not fire, since a `K0` data row that authenticates then is a repeat, already
+checked against a mark that has not moved back; that is argued here, not modeled.
 
 * `junk_cannot_silence`: under the rule now, while no packet is fresh, every `S` ticks raise the
   silence alarm and wipe the keys at least once, whatever else arrives and at any rate.
-* `stale_traffic_wipes_keys`: under the rule now, while no packet is fresh, every `T + 1`
-  datagrams wipe the keys at least once, whatever the time.
-* `old_rule_junk_keeps_keys`: before the review, one junk datagram every `S - 1` ticks kept the
+* `stale_traffic_wipes_keys`: under the rule now, while no packet is fresh, every `2 (T + 1)`
+  datagrams wipe the keys at least once, whatever the time, and every `T + 1` once no fresh
+  packet is among those the stall clock has counted.
+* `fresh_k0_spares_one_alarm`: a new packet under `K0` and then `2 T` junk datagrams leave the
+  keys in place, so the first of those bounds cannot be `T + 1`.
+* `old_rule_junk_keeps_keys`: under the first rule, one junk datagram every `S - 1` ticks kept the
   keys for any number of rounds; under the rule now the same stream wipes them about once a
   round.
-* `auth_rule_replays_silence`: under the first fix, one replay every `S - 1` ticks kept the
+* `auth_rule_replays_silence`: under the second rule, one replay every `S - 1` ticks kept the
   silence alarm quiet for any number of rounds.
-* `timeout_rule_junk_stuck`: under the first fix, one junk datagram a tick kept the silence alarm
+* `timeout_rule_junk_stuck`: under the second rule, one junk datagram a tick kept the silence alarm
   quiet for any number of ticks, whatever the silence clock stood at.
 
 What is left: an on-path attacker that withholds genuine packets of the current run and then
@@ -1094,17 +1096,27 @@ silence period per withheld packet.  Only a delay alarm catches that: the Python
 (`delay_alarm_s`) is off by default, and PROTOCOL-edge.md 5.6 gives the C receiver none. -/
 
 /-- What a datagram is to the receiver.  `fresh`: a packet of the current run that authenticates
-and that the window takes in as new (`RX_INSERTED`), or one that makes the receiver adopt its
-run.  `replay`: a packet of the current run that authenticates but that the window has already
-taken in (`RX_REPEATED`).  `junk`: a datagram that fails to authenticate.  `other`: a packet of
-another run at or below the mark, of a run not tried, or too late for the window, dropped before
-it is authenticated as a packet of the current run. -/
+under an era key and that the window takes in as new (`RX_INSERTED`), or one that makes the
+receiver adopt its run; it restarts both clocks.  `freshK0`: a packet of the current run that
+authenticates under `K0`, as every key row does, and that the window takes in as new; it
+restarts the silence clock and not the stall clock (`fresh_seen = seen` without
+`stall_seen = seen`).  `replay`: a packet of the current run that authenticates but that the
+window has already taken in (`RX_REPEATED`).  `junk`: a datagram that fails to authenticate.
+`other`: a packet of another run at or below the mark, of a run not tried, or too late for the
+window, dropped before it is authenticated as a packet of the current run. -/
 inductive Kind where
   | fresh
+  | freshK0
   | replay
   | junk
   | other
   deriving DecidableEq
+
+/-- Whether a datagram is a new packet of the current run, under whatever key. -/
+def Kind.isFresh : Kind → Bool
+  | .fresh => true
+  | .freshK0 => true
+  | _ => false
 
 /-- An event at the receiver: one unit of time, or a datagram. -/
 inductive SEv where
@@ -1123,11 +1135,19 @@ def dgrams : List SEv → Nat
   | .tick :: es => dgrams es
   | .dgram _ :: es => dgrams es + 1
 
-/-- The three rules of the silence clock.  `anyDatagram`: before the review of 2026-12-03, the
-clock counted timeouts, any datagram restarted it, and the count alarm wiped nothing.
-`authenticated`: the first fix, and the Python reference before it, where the clock counted
-timeouts and an authenticated packet of the current run restarted it.  `freshTime`: now, in
-both, where the clock counts time and only a fresh packet restarts it. -/
+/-- No packet among `es` is fresh. -/
+def NoFresh (es : List SEv) : Prop := ∀ d, .dgram d ∈ es → d.isFresh = false
+
+theorem NoFresh.tail {e : SEv} {es : List SEv} (h : NoFresh (e :: es)) : NoFresh es :=
+  fun d hd => h d (List.mem_cons_of_mem _ hd)
+
+theorem NoFresh.head {d : Kind} {es : List SEv} (h : NoFresh (.dgram d :: es)) : d.isFresh = false :=
+  h d (List.mem_cons_self ..)
+
+/-- The three rules of the silence clock (see the section header).  `anyDatagram`: the clock
+counts timeouts, any datagram restarts it, and the count alarm wipes nothing.  `authenticated`:
+it counts timeouts and an authenticated packet of the current run restarts it.  `freshTime`
+(now): it counts time and only a fresh packet restarts it. -/
 inductive SilenceRule
   | anyDatagram
   | authenticated
@@ -1137,9 +1157,11 @@ inductive SilenceRule
 def SilenceRule.restarts : SilenceRule → Kind → Bool
   | .anyDatagram, _ => true
   | .authenticated, .fresh => true
+  | .authenticated, .freshK0 => true
   | .authenticated, .replay => true
   | .authenticated, _ => false
   | .freshTime, .fresh => true
+  | .freshTime, .freshK0 => true
   | .freshTime, _ => false
 
 /-- Whether the count alarm wipes the era keys. -/
@@ -1152,12 +1174,14 @@ def SilenceRule.countsTime : SilenceRule → Bool
   | .freshTime => true
   | _ => false
 
-/-- The two clocks: the silence clock in ticks, `seen - stall_seen`, whether a datagram arrived
-since the last tick, the silence alarms raised, and the number of times the era keys were wiped
-(`forget_era_keys`). -/
+/-- The two clocks: the silence clock in ticks, `seen - stall_seen`, whether a fresh packet is
+among the datagrams the stall clock has counted (`fresh_seen > stall_seen`), whether a datagram
+arrived since the last tick, the silence alarms raised, and the number of times the era keys
+were wiped (`forget_era_keys`). -/
 structure Clocks where
   idle     : Nat
   count    : Nat
+  fresh    : Bool
   heard    : Bool
   silences : Nat
   wipes    : Nat
@@ -1166,7 +1190,8 @@ structure Clocks where
 (`stall_alarm` sets `stall_seen = seen`) and wipes the keys. -/
 def Clocks.elapse (S : Nat) (k : Clocks) : Clocks :=
   if S ≤ k.idle + 1 then
-    { idle := 0, count := 0, heard := false, silences := k.silences + 1, wipes := k.wipes + 1 }
+    { idle := 0, count := 0, fresh := false, heard := false, silences := k.silences + 1,
+      wipes := k.wipes + 1 }
   else { k with idle := k.idle + 1, heard := false }
 
 /-- A unit of time.  Under a rule that counts timeouts, it is not a timeout if a datagram arrived
@@ -1175,14 +1200,21 @@ def Clocks.tick (S : Nat) (rule : SilenceRule) (k : Clocks) : Clocks :=
   if rule.countsTime = false ∧ k.heard = true then { k with heard := false } else k.elapse S
 
 /-- A datagram (`process_packet`).  First `seen++` and the count alarm, which restarts the stall
-clock and, unless before the review, wipes the keys.  A fresh packet restarts the stall clock
-(`stall_seen = seen`), and the silence clock restarts as the rule says. -/
+clock and, except under `anyDatagram`, wipes the keys if no fresh packet was among the datagrams
+it counted (`none_new`).  Then the packet: one under an era key, or one that adopts a run,
+restarts the stall clock (`stall_seen = seen`); one under `K0` is counted as fresh
+(`fresh_seen = seen`), unless the alarm has just restarted the stall clock at this very
+datagram; and the silence clock restarts as the rule says.  (The wipe condition is applied
+under `authenticated` too; nothing proved of that rule depends on it.) -/
 def Clocks.dgram (T : Nat) (rule : SilenceRule) (d : Kind) (k : Clocks) : Clocks where
   idle     := if rule.restarts d then 0 else k.idle
   count    := if d = .fresh then 0 else if T < k.count + 1 then 0 else k.count + 1
+  fresh    := if d = .fresh then false else if T < k.count + 1 then false
+              else if d = .freshK0 then true else k.fresh
   heard    := true
   silences := k.silences
-  wipes    := if T < k.count + 1 ∧ rule.countWipes = true then k.wipes + 1 else k.wipes
+  wipes    := if T < k.count + 1 ∧ rule.countWipes = true ∧ k.fresh = false then k.wipes + 1
+              else k.wipes
 
 def Clocks.step (S T : Nat) (rule : SilenceRule) (k : Clocks) : SEv → Clocks
   | .tick => k.tick S rule
@@ -1215,13 +1247,13 @@ theorem tick_freshTime (S : Nat) (k : Clocks) : k.tick S .freshTime = k.elapse S
 /-- The measure `silences × S + idle` under the rule now: every tick raises it by one, and a
 datagram that is not fresh leaves it as it is. -/
 theorem silence_measure (S T : Nat) :
-    ∀ (es : List SEv) (k : Clocks), k.idle < S → (∀ e ∈ es, e ≠ .dgram .fresh) →
+    ∀ (es : List SEv) (k : Clocks), k.idle < S → NoFresh es →
       k.silences * S + k.idle + ticks es ≤
           (Clocks.run S T .freshTime k es).silences * S + (Clocks.run S T .freshTime k es).idle ∧
         (Clocks.run S T .freshTime k es).idle < S
   | [], k, hk, _ => by simp only [Clocks.run, ticks, Nat.add_zero]; exact ⟨Nat.le_refl _, hk⟩
   | e :: es, k, hk, hes => by
-    have hes' : ∀ x ∈ es, x ≠ .dgram .fresh := fun x hx => hes x (List.mem_cons_of_mem _ hx)
+    have hes' : NoFresh es := hes.tail
     cases e with
     | tick =>
       have hp : k.silences * S + k.idle + 1 ≤
@@ -1236,11 +1268,9 @@ theorem silence_measure (S T : Nat) :
       simp only [Clocks.run, Clocks.step, ticks]
       exact ⟨by omega, h2⟩
     | dgram d =>
-      have hd : d ≠ .fresh := fun h => hes _ (List.mem_cons_self ..) (congrArg SEv.dgram h)
+      have hd : d.isFresh = false := hes.head
       have hi : (k.dgram T .freshTime d).idle = k.idle := by
-        cases d
-        · exact absurd rfl hd
-        all_goals simp [Clocks.dgram, SilenceRule.restarts]
+        cases d <;> simp_all [Clocks.dgram, SilenceRule.restarts, Kind.isFresh]
       have hs : (k.dgram T .freshTime d).silences = k.silences := rfl
       obtain ⟨h1, h2⟩ := silence_measure S T es (k.dgram T .freshTime d) (by omega) hes'
       rw [hs, hi] at h1
@@ -1276,7 +1306,7 @@ clock below `S`, while no packet is fresh, `t` ticks raise the silence alarm and
 at least `t / S` times each, whatever datagrams arrive between them and at whatever rate: junk,
 replays, packets of other runs, or packets of runs not tried. -/
 theorem junk_cannot_silence {S T : Nat} (k : Clocks) (es : List SEv) (hk : k.idle < S)
-    (hes : ∀ e ∈ es, e ≠ .dgram .fresh) :
+    (hes : NoFresh es) :
     k.silences + ticks es / S ≤ (Clocks.run S T .freshTime k es).silences ∧
       k.wipes + ticks es / S ≤ (Clocks.run S T .freshTime k es).wipes := by
   obtain ⟨h1, h2⟩ := silence_measure S T es k hk hes
@@ -1285,50 +1315,139 @@ theorem junk_cannot_silence {S T : Nat} (k : Clocks) (es : List SEv) (hk : k.idl
   have h4 := wipes_ge S T .freshTime es k
   exact ⟨h3, by omega⟩
 
-/-- The measure `wipes × (T + 1) + count` under the rule now: every datagram that is not fresh
-raises it by one, and a tick never lowers it. -/
+/-- What the stall clock holds toward a wipe besides its count: `T + 1` when no fresh packet is
+among the datagrams counted, so that the next count alarm wipes the keys, and nothing when one
+is, so that the next alarm spares them. -/
+def Clocks.due (T : Nat) (k : Clocks) : Nat := if k.fresh then 0 else T + 1
+
+theorem Clocks.due_le (T : Nat) (k : Clocks) : k.due T ≤ T + 1 := by
+  unfold Clocks.due; split <;> omega
+
+/-- The measure `wipes × (T + 1) + count + due` under the rule now: every datagram that is not
+fresh raises it by one, and a tick never lowers it.  A count alarm that spares the keys, because
+a fresh packet was among the datagrams it counted, moves `T + 1` from `count` to `due`. -/
 theorem count_measure (S T : Nat) :
-    ∀ (es : List SEv) (k : Clocks), k.count ≤ T → (∀ e ∈ es, e ≠ .dgram .fresh) →
-      k.wipes * (T + 1) + k.count + dgrams es ≤
+    ∀ (es : List SEv) (k : Clocks), k.count ≤ T → NoFresh es →
+      k.wipes * (T + 1) + k.count + k.due T + dgrams es ≤
           (Clocks.run S T .freshTime k es).wipes * (T + 1) +
-            (Clocks.run S T .freshTime k es).count ∧
+            (Clocks.run S T .freshTime k es).count + (Clocks.run S T .freshTime k es).due T ∧
         (Clocks.run S T .freshTime k es).count ≤ T
   | [], k, hk, _ => by simp only [Clocks.run, dgrams, Nat.add_zero]; exact ⟨Nat.le_refl _, hk⟩
   | e :: es, k, hk, hes => by
-    have hes' : ∀ x ∈ es, x ≠ .dgram .fresh := fun x hx => hes x (List.mem_cons_of_mem _ hx)
+    have hes' : NoFresh es := hes.tail
     cases e with
     | tick =>
-      have hp : k.wipes * (T + 1) + k.count ≤
-            (k.tick S .freshTime).wipes * (T + 1) + (k.tick S .freshTime).count ∧
+      have hp : k.wipes * (T + 1) + k.count + k.due T ≤
+            (k.tick S .freshTime).wipes * (T + 1) + (k.tick S .freshTime).count +
+              (k.tick S .freshTime).due T ∧
           (k.tick S .freshTime).count ≤ T := by
+        have hdue := k.due_le T
+        simp only [Clocks.due] at hdue
         rw [tick_freshTime]
         unfold Clocks.elapse
         split
-        · simp only [Nat.add_mul, Nat.one_mul]; omega
-        · simp only; omega
+        · simp only [Clocks.due, Nat.add_mul, Nat.one_mul, Bool.false_eq_true, ↓reduceIte]; omega
+        · simp only [Clocks.due]; omega
       obtain ⟨h1, h2⟩ := count_measure S T es (k.tick S .freshTime) hp.2 hes'
       simp only [Clocks.run, Clocks.step, dgrams]
       exact ⟨by omega, h2⟩
     | dgram d =>
-      have hd : d ≠ .fresh := fun h => hes _ (List.mem_cons_self ..) (congrArg SEv.dgram h)
-      have hp : k.wipes * (T + 1) + k.count + 1 ≤
-            (k.dgram T .freshTime d).wipes * (T + 1) + (k.dgram T .freshTime d).count ∧
+      have hd : d.isFresh = false := hes.head
+      have hp : k.wipes * (T + 1) + k.count + k.due T + 1 ≤
+            (k.dgram T .freshTime d).wipes * (T + 1) + (k.dgram T .freshTime d).count +
+              (k.dgram T .freshTime d).due T ∧
           (k.dgram T .freshTime d).count ≤ T := by
-        by_cases h : T < k.count + 1 <;>
-          simp only [Clocks.dgram, hd, h, SilenceRule.countWipes, ↓reduceIte, and_self,
-            and_true, Nat.add_mul, Nat.one_mul] <;> omega
+        cases d <;> simp only [Kind.isFresh, Bool.true_eq_false] at hd <;>
+          by_cases h : T < k.count + 1 <;> cases hf : k.fresh <;>
+          simp only [Clocks.dgram, Clocks.due, h, hf, SilenceRule.countWipes, reduceCtorEq,
+            ↓reduceIte, and_self, and_true, and_false, Bool.false_eq_true, Nat.add_mul,
+            Nat.one_mul] <;> omega
       obtain ⟨h1, h2⟩ := count_measure S T es (k.dgram T .freshTime d) hp.2 hes'
       simp only [Clocks.run, Clocks.step, dgrams]
       exact ⟨by omega, h2⟩
 
-/-- **Stale traffic wipes the keys**: under the rule now, starting from a stall clock at most
-`T`, while no packet is fresh, `n` datagrams wipe the era keys at least `n / (T + 1)` times,
-however little time passes. -/
+/-- **NoFresh traffic wipes the keys**: under the rule now, starting from a stall clock at most
+`T`, while no packet is fresh, `n` datagrams wipe the era keys at least `n / (T + 1) - 1` times,
+however little time passes.  The one alarm short is the first: the C's count alarm spares the
+keys when a fresh packet, one under `K0`, was among the datagrams it counted
+(`fresh_k0_spares_one_alarm`), and every alarm after it wipes them.  So `2 (T + 1)` datagrams
+always wipe the keys, and if no fresh packet is among those counted at the start, `n` datagrams
+wipe them at least `n / (T + 1)` times. -/
 theorem stale_traffic_wipes_keys {S T : Nat} (k : Clocks) (es : List SEv) (hk : k.count ≤ T)
-    (hes : ∀ e ∈ es, e ≠ .dgram .fresh) :
-    k.wipes + dgrams es / (T + 1) ≤ (Clocks.run S T .freshTime k es).wipes := by
+    (hes : NoFresh es) :
+    k.wipes + dgrams es / (T + 1) ≤ (Clocks.run S T .freshTime k es).wipes + 1 ∧
+      (k.fresh = false →
+        k.wipes + dgrams es / (T + 1) ≤ (Clocks.run S T .freshTime k es).wipes) := by
   obtain ⟨h1, h2⟩ := count_measure S T es k hk hes
+  have hdue := (Clocks.run S T .freshTime k es).due_le T
+  refine ⟨measure_div (Nat.lt_succ_of_le h2) (by rw [Nat.add_mul, Nat.one_mul]; omega), fun hf => ?_⟩
+  have h0 : k.due T = T + 1 := by simp [Clocks.due, hf]
   exact measure_div (Nat.lt_succ_of_le h2) (by omega)
+
+/-- Junk that leaves the stall clock at or below `T` raises no count alarm: the count moves on,
+and the keys and the mark of a fresh packet stay as they are. -/
+theorem junk_counts (S T : Nat) :
+    ∀ (j : Nat) (k : Clocks), k.count + j ≤ T →
+      (Clocks.run S T .freshTime k (List.replicate j (.dgram .junk))).count = k.count + j ∧
+        (Clocks.run S T .freshTime k (List.replicate j (.dgram .junk))).fresh = k.fresh ∧
+        (Clocks.run S T .freshTime k (List.replicate j (.dgram .junk))).wipes = k.wipes
+  | 0, _, _ => ⟨rfl, rfl, rfl⟩
+  | j + 1, k, hj => by
+    have hn : ¬ T < k.count + 1 := by omega
+    have hc : (k.dgram T .freshTime .junk).count = k.count + 1 := by simp [Clocks.dgram, hn]
+    have hf : (k.dgram T .freshTime .junk).fresh = k.fresh := by simp [Clocks.dgram, hn]
+    have hw : (k.dgram T .freshTime .junk).wipes = k.wipes := by simp [Clocks.dgram, hn]
+    obtain ⟨h1, h2, h3⟩ := junk_counts S T j (k.dgram T .freshTime .junk) (by omega)
+    simp only [List.replicate_succ, Clocks.run, Clocks.step]
+    exact ⟨by omega, by rw [h2, hf], by rw [h3, hw]⟩
+
+/-- **A packet under `K0` spares the keys one count alarm.**  From a stall clock at zero: a new
+packet under `K0`, then junk with no time passing.  The count alarm fires at the `T`th junk
+datagram and wipes nothing, since the packet under `K0` was among the datagrams it counted.
+`2 T` junk datagrams leave the keys in place, and the next one wipes them.  So one wipe per
+`T + 1` stale datagrams is not a bound the C meets. -/
+theorem fresh_k0_spares_one_alarm {S T : Nat} (hT : 0 < T) (k : Clocks) (hk : k.count = 0) :
+    (Clocks.run S T .freshTime k
+        (.dgram .freshK0 :: List.replicate (2 * T) (.dgram .junk))).wipes = k.wipes ∧
+      (Clocks.run S T .freshTime k
+        (.dgram .freshK0 :: List.replicate (2 * T + 1) (.dgram .junk))).wipes = k.wipes + 1 := by
+  have run_add : ∀ (i j : Nat) (c : Clocks),
+      Clocks.run S T .freshTime c (List.replicate (i + j) (.dgram .junk)) =
+        Clocks.run S T .freshTime (Clocks.run S T .freshTime c (List.replicate i (.dgram .junk)))
+          (List.replicate j (.dgram .junk)) := by
+    intro i j c; rw [← List.replicate_append_replicate, Clocks.run_append]
+  have run_one : ∀ c : Clocks,
+      Clocks.run S T .freshTime c (List.replicate 1 (.dgram .junk)) = c.dgram T .freshTime .junk :=
+    fun _ => rfl
+  have hn : ¬ T < 1 := by omega
+  -- the packet under `K0`: counted, and marked fresh
+  have a_count : (k.dgram T .freshTime .freshK0).count = 1 := by simp [Clocks.dgram, hk, hn]
+  have a_fresh : (k.dgram T .freshTime .freshK0).fresh = true := by simp [Clocks.dgram, hk, hn]
+  have a_wipes : (k.dgram T .freshTime .freshK0).wipes = k.wipes := by simp [Clocks.dgram, hk, hn]
+  simp only [Clocks.run, Clocks.step]
+  generalize k.dgram T .freshTime .freshK0 = a at a_count a_fresh a_wipes ⊢
+  -- `T - 1` junk datagrams bring the count to `T`
+  obtain ⟨b_count, b_fresh, b_wipes⟩ := junk_counts S T (T - 1) a (by omega)
+  generalize hb : Clocks.run S T .freshTime a (List.replicate (T - 1) (.dgram .junk)) = b
+    at b_count b_fresh b_wipes
+  -- the next raises the alarm, which spares the keys and restarts the stall clock
+  have hb1 : T < b.count + 1 := by omega
+  have c_count : (b.dgram T .freshTime .junk).count = 0 := by simp [Clocks.dgram, hb1]
+  have c_fresh : (b.dgram T .freshTime .junk).fresh = false := by simp [Clocks.dgram, hb1]
+  have c_wipes : (b.dgram T .freshTime .junk).wipes = k.wipes := by
+    simp [Clocks.dgram, b_fresh, a_fresh, b_wipes, a_wipes]
+  generalize hc : b.dgram T .freshTime .junk = c at c_count c_fresh c_wipes
+  -- `T` more bring the count to `T` again, and the one after them wipes the keys
+  obtain ⟨d_count, d_fresh, d_wipes⟩ := junk_counts S T T c (by omega)
+  generalize hd : Clocks.run S T .freshTime c (List.replicate T (.dgram .junk)) = d
+    at d_count d_fresh d_wipes
+  have e2 : 2 * T = (T - 1) + 1 + T := by omega
+  have e3 : 2 * T + 1 = (T - 1) + 1 + T + 1 := by omega
+  refine ⟨?_, ?_⟩
+  · rw [e2, run_add, run_add, hb, run_one, hc, hd, d_wipes, c_wipes]
+  · rw [e3, run_add, run_add, run_add, hb, run_one, run_one, hc, hd]
+    have hd1 : T < d.count + 1 := by omega
+    simp [Clocks.dgram, SilenceRule.countWipes, hd1, d_fresh, c_fresh, d_wipes, c_wipes]
 
 /-- `n` rounds of one datagram of kind `d`, then `j` ticks. -/
 def rounds (d : Kind) (j : Nat) : Nat → List SEv
@@ -1350,16 +1469,15 @@ theorem ticks_rounds (d : Kind) (j : Nat) : ∀ n, ticks (rounds d j n) = n * j
     simp only [rounds, ticks_append, ticks, ticks_replicate, ticks_rounds d j n, Nat.succ_mul]
     omega
 
-theorem rounds_not_fresh (d : Kind) (j : Nat) (hd : d ≠ .fresh) :
-    ∀ n, ∀ e ∈ rounds d j n, e ≠ .dgram .fresh
-  | 0 => by simp [rounds]
+theorem rounds_stale (d : Kind) (j : Nat) (hd : d.isFresh = false) : ∀ n, NoFresh (rounds d j n)
+  | 0 => by intro x hx; simp [rounds] at hx
   | n + 1 => by
-    intro e he
-    simp only [rounds, List.cons_append, List.mem_cons, List.mem_append, List.mem_replicate] at he
-    rcases he with rfl | ⟨_, rfl⟩ | he
-    · intro h; injection h with h; exact hd h
-    · intro h; cases h
-    · exact rounds_not_fresh d j hd n e he
+    intro x hx
+    simp only [rounds, List.cons_append, List.mem_cons, List.mem_append, List.mem_replicate] at hx
+    rcases hx with h | ⟨_, h⟩ | hx
+    · injection h with h; rw [h]; exact hd
+    · cases h
+    · exact rounds_stale d j hd n x hx
 
 /-- Under a rule that counts timeouts, ticks that stay below `S` timeouts in a row raise no
 alarm.  A tick just after a datagram is not a timeout. -/
@@ -1405,7 +1523,7 @@ theorem rounds_quiet (S T : Nat) (rule : SilenceRule) (d : Kind) (hr : rule.coun
     rw [h4 hw, h2]
     simp [Clocks.dgram, hw]
 
-/-- **Before the review, junk kept the era keys in memory (finding 11 in `formal/README.md`).**
+/-- **Under the first rule, junk kept the era keys in memory (finding 11 in `formal/README.md`).**
 One junk datagram every `S - 1` ticks kept the silence alarm quiet for any number of rounds, and
 the count alarm, which fires every `T + 1` of them, wiped nothing: the keys were never wiped.
 Under the rule now the same stream wipes them at least `n × (S - 1) / S` times in `n`
@@ -1415,10 +1533,10 @@ theorem old_rule_junk_keeps_keys {S T : Nat} (n : Nat) (k : Clocks) (hk : k.idle
       k.wipes + n * (S - 1) / S ≤ (Clocks.run S T .freshTime k (rounds .junk (S - 1) n)).wipes := by
   refine ⟨(rounds_quiet S T .anyDatagram .junk rfl rfl n k).2 rfl, ?_⟩
   have := (junk_cannot_silence (T := T) k (rounds .junk (S - 1) n) hk
-    (rounds_not_fresh .junk (S - 1) (by decide) n)).2
+    (rounds_stale .junk (S - 1) rfl n)).2
   rwa [ticks_rounds] at this
 
-/-- **Under the first fix, replays kept the silence alarm quiet** (finding 11).  A replayed packet
+/-- **Under the second rule, replays kept the silence alarm quiet** (finding 11).  A replayed packet
 of the current run authenticates, so one every `S - 1` ticks restarted a clock that only an
 authenticated packet restarts, for any number of rounds; only the count alarm wiped the keys,
 after `T + 1` replays.  Under the rule now the same stream wipes them at least
@@ -1429,10 +1547,10 @@ theorem auth_rule_replays_silence {S T : Nat} (n : Nat) (k : Clocks) (hk : k.idl
         (Clocks.run S T .freshTime k (rounds .replay (S - 1) n)).wipes := by
   refine ⟨(rounds_quiet S T .authenticated .replay rfl rfl n k).1, ?_⟩
   have := (junk_cannot_silence (T := T) k (rounds .replay (S - 1) n) hk
-    (rounds_not_fresh .replay (S - 1) (by decide) n)).2
+    (rounds_stale .replay (S - 1) rfl n)).2
   rwa [ticks_rounds] at this
 
-/-- **Under the first fix, junk faster than the timeout kept the silence alarm quiet** (finding
+/-- **Under the second rule, junk faster than the timeout kept the silence alarm quiet** (finding
 11).  A clock of `recv()` timeouts stands still while a datagram arrives every tick, so one junk
 datagram a tick kept the silence alarm quiet for any number of ticks, wherever the clock stood;
 only the count alarm wiped the keys, after `T + 1` datagrams.  Under the rule now the same
@@ -1453,7 +1571,7 @@ theorem timeout_rule_junk_stuck {S T : Nat} (n : Nat) (k : Clocks) (hk : k.idle 
       rw [e]
       exact ih _
   · have := (junk_cannot_silence (T := T) k (rounds .junk 1 n) hk
-      (rounds_not_fresh .junk 1 (by decide) n)).2
+      (rounds_stale .junk 1 rfl n)).2
     rwa [ticks_rounds, Nat.mul_one] at this
 
 end CdsLink.Replay

@@ -16,6 +16,24 @@
 /* xkcp/Keccak-readable-and-compact.c has no header; this is its permutation, on 200 bytes of little-endian lanes. */
 void KeccakF1600_StatePermute(void *state);
 
+/*
+ * The vendored code, kept unmodified, leaves secrets in its own stack frames:
+ * the Kyber KEM its m', K' and r' (kyber/kem.c), the RFC 6234 code HMAC's
+ * key XOR ipad and SHA-256's message schedule.  Each adapter that calls it
+ * ends with scrub_stack, whose frame lies where the callee's frames were and
+ * is overwritten whole (the stack grows down, so a partial scrub would miss
+ * the frames nearest the caller).  16 kB covers the deepest call, the KEM's
+ * decapsulation; test_residue checks that no secret is left.  None of these
+ * adapters is on a per-packet path, so the cost does not matter.
+ */
+static __attribute__((noinline)) void scrub_stack(void)
+{
+    volatile uint8_t pad[16384];
+    for (size_t i = 0; i < sizeof pad; i++) {
+        pad[i] = 0;
+    }
+}
+
 /* ------------------------------------------------------------------------ */
 /* RFC 6234                                                                 */
 /* ------------------------------------------------------------------------ */
@@ -83,6 +101,7 @@ void lib_sha256_update(uint32_t state[8], uint8_t block[64], size_t *block_used,
     sha256_input(&c, data, length);
     sha256_ctx_store(&c, state, block, block_used, total_bytes);
     crypto_wipe(&c, sizeof c);
+    scrub_stack();
 }
 
 void lib_sha256_final(uint32_t state[8], uint8_t block[64], size_t *block_used, uint64_t *total_bytes,
@@ -93,6 +112,7 @@ void lib_sha256_final(uint32_t state[8], uint8_t block[64], size_t *block_used, 
     SHA256Result(&c, digest);
     sha256_ctx_store(&c, state, block, block_used, total_bytes);
     crypto_wipe(&c, sizeof c);
+    scrub_stack();
 }
 
 void lib_sha256(const uint8_t *data, size_t length, uint8_t digest[32])
@@ -102,14 +122,15 @@ void lib_sha256(const uint8_t *data, size_t length, uint8_t digest[32])
     sha256_input(&c, data, length);
     SHA256Result(&c, digest);
     crypto_wipe(&c, sizeof c);
+    scrub_stack();
 }
 
 /*
  * HMAC through the RFC's streaming interface (hmacReset, hmacInput,
  * hmacResult), whose lengths are ints.  A key longer than the 64-byte block
- * is hashed here first, as RFC 2104 section 2 defines and as hmacReset
- * would do itself, so its length always fits; the message goes in pieces.
- * Each returns false if the RFC's code reports an error.
+ * is hashed first (RFC 2104 section 2, as hmacReset would do itself), so its
+ * length always fits; the message goes in pieces.  Each helper returns false
+ * if the RFC's code reports an error.
  */
 static bool hmac_start(HMACContext *c, const uint8_t *key, size_t key_len)
 {
@@ -137,11 +158,26 @@ static bool hmac_input(HMACContext *c, const uint8_t *data, size_t length)
     return true;
 }
 
+/*
+ * Finishes an HMAC-SHA-256.  hmacResult is declared to write USHAMaxHashSize
+ * (64) bytes but writes only the hash's 32.  It gets a buffer of the declared
+ * size (with a 32-byte one gcc warns at every call), and the 32 are copied out.
+ */
+static bool hmac_finish(HMACContext *c, uint8_t mac[SHA256HashSize])
+{
+    uint8_t full[USHAMaxHashSize] = {0};
+    bool    ok = hmacResult(c, full) == shaSuccess;
+    memcpy(mac, full, SHA256HashSize);
+    crypto_wipe(full, sizeof full);
+    return ok;
+}
+
 void lib_hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data, size_t length, uint8_t mac[32])
 {
     HMACContext c;
-    bool ok = hmac_start(&c, key, key_len) && hmac_input(&c, data, length) && hmacResult(&c, mac) == shaSuccess;
+    bool ok = hmac_start(&c, key, key_len) && hmac_input(&c, data, length) && hmac_finish(&c, mac);
     crypto_wipe(&c, sizeof c);
+    scrub_stack();
     if (!ok) {
         memset(mac, 0, 32);           /* only for a NULL pointer with a non-zero length, which the API excludes */
     }
@@ -164,13 +200,13 @@ bool lib_hkdf_sha256(const uint8_t *salt, size_t salt_len, const uint8_t *ikm, s
         salt     = zero_salt;
         salt_len = sizeof zero_salt;
     }
-    ok = ok && hmac_start(&c, salt, salt_len) && hmac_input(&c, ikm, ikm_len) && hmacResult(&c, prk) == shaSuccess;
+    ok = ok && hmac_start(&c, salt, salt_len) && hmac_input(&c, ikm, ikm_len) && hmac_finish(&c, prk);
 
     /* Expand: T(i) = HMAC(PRK, T(i - 1) || info || i), OKM = the first okm_len bytes of T(1) || T(2) ... */
     for (size_t done = 0, i = 1; ok && done < okm_len; done += sizeof t, i++) {
         uint8_t counter = (uint8_t)i;
         ok = hmac_start(&c, prk, sizeof prk) && hmac_input(&c, t, i > 1 ? sizeof t : 0)
-             && hmac_input(&c, info, info_len) && hmac_input(&c, &counter, 1) && hmacResult(&c, t) == shaSuccess;
+             && hmac_input(&c, info, info_len) && hmac_input(&c, &counter, 1) && hmac_finish(&c, t);
         if (ok) {
             memcpy(okm + done, t, okm_len - done < sizeof t ? okm_len - done : sizeof t);
         }
@@ -178,6 +214,7 @@ bool lib_hkdf_sha256(const uint8_t *salt, size_t salt_len, const uint8_t *ikm, s
     crypto_wipe(&c, sizeof c);
     crypto_wipe(prk, sizeof prk);
     crypto_wipe(t, sizeof t);
+    scrub_stack();
     return ok;
 }
 
@@ -379,14 +416,17 @@ void lib_mlkem768_keygen(const uint8_t d[32], const uint8_t z[32], uint8_t ek[11
     memcpy(coins + 32, z, 32);
     crypto_kem_keypair_derand(ek, dk, coins);
     crypto_wipe(coins, sizeof coins);
+    scrub_stack();
 }
 
 void lib_mlkem768_encaps(const uint8_t ek[1184], const uint8_t m[32], uint8_t ct[1088], uint8_t ss[32])
 {
     crypto_kem_enc_derand(ct, ss, ek, m);
+    scrub_stack();
 }
 
 void lib_mlkem768_decaps(const uint8_t dk[2400], const uint8_t ct[1088], uint8_t ss[32])
 {
     crypto_kem_dec(ss, ct, dk);
+    scrub_stack();
 }

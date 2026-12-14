@@ -1,8 +1,8 @@
 /*
  * poly1305.c -- Poly1305 one-time authenticator (the AEAD's MAC).
  *
- * See poly1305.h.  RFC 8439 §2.5, 26-bit-limb form
- * ("poly1305-donna-32").
+ * See poly1305.h.  RFC 8439 §2.5, in the 26-bit-limb form of
+ * poly1305-donna-32.
  *
  * How it works.  Poly1305 computes a 16-byte tag from a 32-byte one-time key
  * and a message; without the key, a valid tag can be guessed only with
@@ -48,7 +48,7 @@ enum { LIMB_BITS = 26 };
 void poly1305_init(poly1305_t *ctx, const uint8_t key[POLY1305_KEY_BYTES])
 {
     /*
-     * r, clamped (§2.5: the top two bits of bytes 3, 7, 11, 15 and the
+     * r, clamped (§2.5: the top four bits of bytes 3, 7, 11, 15 and the
      * bottom two of bytes 4, 8, 12 are cleared), read directly into 26-bit
      * limbs.  The masks below are the clamp and the limb split combined.
      */

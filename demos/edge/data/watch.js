@@ -4,7 +4,7 @@ CDSDemo.addTrace({
   "blurb":"An idle link beside a busy one: same sizes, same rate, same pattern.",
   "explain":{
     "attacker":"The attacker only watches. It sees every packet's size, time and cleartext header, and wants to learn when and how much the enclave sends.",
-    "defence":"Each end sends packets of one size at a fixed rate, whatever the load. With nothing to send they carry filler, sealed like everything else.",
+    "defense":"Each end sends packets of one size at a fixed rate, whatever the load. With nothing to send they carry filler, sealed like everything else.",
     "why":"Size, rate and position say nothing about content or load. All that shows is that the link is running. Stopping other software from sending beside the link is left to the deployment's boundary controls.",
     "spec":"SPEC/PROTOCOL-edge.md, section 5.6"},
   "recorded":{"seed":11,"mode":"quantum-safe","params":[

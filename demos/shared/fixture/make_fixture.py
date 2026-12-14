@@ -25,6 +25,8 @@ def dump(call, value):
 
 
 def lane(rng, lane_id, role, label, blocks, attack, busy=True, quiet=False):
+    """One synthetic lane of `blocks` blocks of 22 forward packets (plus backward ones), with
+    `attack` applied: "drop", "burst", "alter" or None.  Returns (lane, duration)."""
     fields = ["t", "ch", "kind", "seq", "blk", "idx", "bytes", "wire", "rx"]
     rows, seq, t = [], 0, 0.0
     log = [] if quiet else [{"t": 0.0, "level": "info", "text": "Synthetic lane starts"}]
@@ -150,7 +152,7 @@ def main():
                     "gap": "Synthetic verdict: the synthetic attack works under stated conditions."}[outcome]
         trace = {"format": "cds-demo-trace/1", "demo": demo, "id": sid, "group": group, "title": title, "blurb": blurb,
                  "explain": {"attacker": "Synthetic text about the adversary. Nothing here was recorded.",
-                             "defence": "Synthetic text about the receiving end. Nothing here was recorded.",
+                             "defense": "Synthetic text about the receiving end. Nothing here was recorded.",
                              "why": "Synthetic text about why it is enough. Nothing here was recorded.", "spec": spec},
                  "recorded": {"seed": None if quiet else 1, "mode": "synthetic",
                               "params": [{"label": "Blocks", "value": str(blocks)},
@@ -189,4 +191,5 @@ def main():
     return 0
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())

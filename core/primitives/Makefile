@@ -2,9 +2,9 @@
 #
 #   make                 build libcdscrypto.a, by default from the vendored third-party libraries
 #   make test            build and run every test program (one per module, the ML-KEM-768 API
-#                        test and the cross-check); under the default backend, then the programs
-#                        whose code differs between the backends (SRC_PASS) again against src/,
-#                        so that every in-house module meets its vectors
+#                        test and the cross-check); under the default backend, the programs whose
+#                        code differs between the backends (SRC_PASS) then run again against src/.
+#                        First, check-shared checks the RFC 6234 SHA objects (see below)
 #   make longtest        the same tests over more inputs, longer messages and more seeds, and
 #                        single calls over 2 and 4 GiB (about three minutes); built in $(BUILD)/long
 #   make crosscheck      build and run tests/test_crosscheck.c alone: src/ against the libraries
@@ -71,7 +71,11 @@ VENDOR_SOURCES = third_party/monocypher/monocypher.c \
                  third_party/rfc6234/usha.c third_party/rfc6234/hmac.c \
                  third_party/xkcp/Keccak-readable-and-compact.c \
                  $(wildcard third_party/kyber/*.c)
-VENDOR_CFLAGS  = -std=c11 -O2 -DKYBER_K=3 $(SANITIZER_FLAGS)   # their code, their warnings: not held to -Wall -Wextra
+# -D_DEFAULT_SOURCE is for the Kyber reference's randombytes.c: it defines _GNU_SOURCE after its
+# first #includes, too late for the Linux headers under -std=c11, and would call syscall()
+# undeclared (a warning from older compilers, an error from gcc 14 and clang 16).  Nothing here
+# calls that function.
+VENDOR_CFLAGS  = -std=c11 -O2 -D_DEFAULT_SOURCE -DKYBER_K=3 $(SANITIZER_FLAGS)   # their code, their warnings: not held to -Wall -Wextra
 ADAPTER_CFLAGS = $(CFLAGS) -Ithird_party
 
 # What each program prints on its "Backend:" line.  test_mlkem768, test_mlkem1024 and
@@ -95,7 +99,7 @@ VENDOR_OBJECTS = $(VENDOR_SOURCES:%.c=$(BUILD)/%.o)
 # binaries sit beside the normal ones and share the same library.
 TEST_BUILD   = $(BUILD)
 TESTS        = bytes gf256 rs sha256 hkdf chacha20poly1305 keccak x25519 mlkem768 mlkem768_api kdf crosscheck \
-               aes256gcm mlkem1024
+               aes256gcm mlkem1024 residue
 TEST_BINS    = $(TESTS:%=$(TEST_BUILD)/test_%)
 TEST_HEADERS = tests/test_main.h tests/check.h $(wildcard tests/vectors/*.h)
 TEST_CFLAGS  = $(CFLAGS) -Itests -DLONG_TEST=$(LONG)
@@ -103,7 +107,7 @@ TEST_CFLAGS  = $(CFLAGS) -Itests -DLONG_TEST=$(LONG)
 # The programs whose code differs between the backends: `make test` under the default backend
 # runs them a second time, against src/.  (gf256, rs, aes256gcm and the programs that always
 # build from src/ run the same code either way.)  Not under `make longtest`.
-SRC_PASS     = $(filter sha256 hkdf chacha20poly1305 keccak x25519 mlkem768_api kdf,$(TESTS))
+SRC_PASS     = $(filter sha256 hkdf chacha20poly1305 keccak x25519 mlkem768_api kdf residue,$(TESTS))
 ifeq ($(BACKEND)$(LONG),lib0)
 THEN_SRC     = $(SRC_PASS)
 endif
@@ -149,7 +153,30 @@ $(BUILD):
 
 # --- Tests ------------------------------------------------------------------
 
-test: check-generated $(TEST_BINS)
+# The RFC 6234 SHA files keep a scratch variable, addTemp, at file scope (third_party/README.md,
+# "A shared variable in the RFC's SHA code"), which every hashing thread would share.  An
+# optimizing compiler removes it; check-shared fails if an object built for the library still
+# has it, or if nm cannot list an object's symbols.  Under BACKEND=src there is nothing to check.
+NM = nm
+ifeq ($(BACKEND),lib)
+RFC_SHA_OBJECTS = $(BUILD)/third_party/rfc6234/sha224-256.o $(BUILD)/third_party/rfc6234/sha1.o \
+                  $(BUILD)/third_party/rfc6234/sha384-512.o
+endif
+
+check-shared: $(RFC_SHA_OBJECTS)
+	@for o in $(RFC_SHA_OBJECTS); do \
+	    symbols=`$(NM) $$o` || { echo "check-shared: FAILED: cannot run $(NM) on $$o"; exit 1; }; \
+	    echo "$$symbols" | grep -q -E ' T _?SHA(1|256|512)Input$$' \
+	        || { echo "check-shared: FAILED: cannot read the symbols of $$o"; exit 1; }; \
+	    if echo "$$symbols" | grep -q -E ' _?addTemp$$'; then \
+	        echo "check-shared: FAILED: $$o keeps the variable addTemp, which every thread that hashes shares"; \
+	        echo "              (third_party/README.md, \"A shared variable in the RFC's SHA code\")"; \
+	        exit 1; \
+	    fi; \
+	done; \
+	if [ -n "$(RFC_SHA_OBJECTS)" ]; then echo "== check-shared: no addTemp in the RFC 6234 SHA objects"; echo; fi
+
+test: check-generated check-shared $(TEST_BINS)
 	@status=0; for t in $(TEST_BINS); do echo "== $$t"; ./$$t || status=1; echo; done; \
 	if [ -n "$(THEN_SRC)" ]; then \
 	    echo "#### Again against src/ (BACKEND=src): the programs whose code differs between the backends"; echo; \
@@ -181,7 +208,7 @@ KYBER1024_OBJECTS = $(patsubst third_party/kyber/%.c,$(BUILD)/kyber1024/%.o,$(wi
 
 $(BUILD)/kyber1024/%.o: third_party/kyber/%.c
 	@mkdir -p $(@D)
-	$(CC) -std=c11 -O2 -DKYBER_K=4 $(SANITIZER_FLAGS) -c $< -o $@
+	$(CC) -std=c11 -O2 -D_DEFAULT_SOURCE -DKYBER_K=4 $(SANITIZER_FLAGS) -c $< -o $@   # the flags of VENDOR_CFLAGS, with k = 4
 
 $(TEST_BUILD)/test_mlkem1024: tests/test_mlkem1024.c src/mlkem1024.c $(BUILD)/keccak.o $(BUILD)/sha256.o \
                               $(KYBER1024_OBJECTS) $(HEADERS) $(TEST_HEADERS)
@@ -224,4 +251,4 @@ vectors-v10:
 clean:
 	rm -rf build libcdscrypto.a backend.stamp *.dSYM
 
-.PHONY: all test longtest crosscheck asan bench vectors vectors-v10 generated check-generated clean force
+.PHONY: all test longtest crosscheck asan bench vectors vectors-v10 generated check-generated check-shared clean force

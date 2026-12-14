@@ -4,7 +4,7 @@ CDSDemo.addTrace({
 "blurb": "The attacker plays back a recording of an earlier run.",
 "explain": {
   "attacker": "The attacker records the host guard's cells of run 1. After a restart, during run 2, it withholds the host guard's cells and plays the recording to the accelerator guard in their place.",
-  "defence": "The old HELLO carries a nonce the accelerator guard has not seen in this run, so it ends run 2 and answers from a fresh nonce of its own. A run's keys come from both nonces, so run 1's keys cannot recur and no recorded cell opens.",
+  "defense": "The old HELLO carries a nonce the accelerator guard has not seen in this run, so it ends run 2 and answers from a fresh nonce of its own. A run's keys come from both nonces, so run 1's keys cannot recur and no recorded cell opens.",
   "why": "No old cell opens and no old write is delivered again. The cost is one restart, and a link that stays down while the attacker withholds the real cells: a denial of service.",
   "spec": "SPEC/PROTOCOL-guard.md, sections 4.1 and 8"},
 "recorded": {"seed": 18, "mode": "X25519 + ML-KEM-1024, AES-256-GCM", "params": [

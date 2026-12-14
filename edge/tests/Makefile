@@ -10,9 +10,9 @@
 #                     over loopback, the forward rate stepped up; a measurement, not part of `make test`.
 #                     SCALE_ARGS passes options, e.g. SCALE_ARGS="--pps-list 2000,4000 --seconds 10"
 #   make threats      the threat suite, the counterpart of ref_python/link_tests.py threats: one scenario
-#                     per adversary capability; 26 run both ends in this process from the
-#                     program's sources, 2 run two real peers (cdslink_dbg) over loopback.  Not part of
-#                     `make test`.  THREATS_ARGS passes options, e.g. THREATS_ARGS="--offline"
+#                     per adversary capability; 27 simulate both ends in this process (link_sim.h), 2 run
+#                     two real peers (cdslink_dbg) over loopback.  Not part of `make test`.
+#                     THREATS_ARGS passes options, e.g. THREATS_ARGS="--offline"
 #   make bench-link   processor time per packet (send, receive, receive with 10 % loss) and per era's key
 #                     exchange, both ends in this process: Table 3 of Overview.pptx for the C (Table 1
 #                     with CLASSICAL=1), the counterpart of ref_python/link_tests.py bench
@@ -36,6 +36,7 @@
 #   exchange  the classical and quantum-safe exchanges, vs Python vectors    (../core/src/exchange.c)
 #   era       the engine: era schedule, carousel, key objects -> era keys    (src/era.c, ../core/src/schedule.c)
 #   persist   the counter files                                              (src/persist.c)
+#   receiver  the receive path around the reorder window's restarts         (src/receiver.c, via link_sim.h)
 #   modes     the mode the program runs in, and the switch for classical mode (main.c)
 #
 # The link tests run the real program, whose transmit thread needs real-time
@@ -76,7 +77,7 @@ SCALE_MODES   =
 endif
 
 # The modules each test program links, besides libcdscrypto.a.
-UNIT_TESTS    = stream ring wire block session keyframe exchange era persist modes
+UNIT_TESTS    = stream ring wire block session keyframe exchange era persist receiver modes
 MODS_stream   = stream
 MODS_ring     =
 MODS_wire     = wire
@@ -86,6 +87,9 @@ MODS_keyframe = keyframe
 MODS_exchange = exchange
 MODS_era      = era exchange schedule channel keyframe session
 MODS_persist  = persist
+# test_receiver.c, like test_threats.c, #includes peer.c, sender.c and receiver.c (link_sim.h).
+MODS_receiver = era exchange schedule channel keyframe session block stream wire persist \
+                platform/common platform/sender_linux platform/sender_mac
 # test_modes.c #includes main.c itself (to reach its command-line parser), so it links the rest of the program.
 MODS_modes    = peer sender receiver era channel keyframe persist stream wire block exchange session schedule \
                 platform/common platform/sender_linux platform/sender_mac
@@ -134,7 +138,7 @@ scale: test_scale $(PEER_DBG)
 threats: test_threats $(PEER_DBG)
 	./test_threats ./$(PEER_DBG) $(MODE_ARG) $(THREATS_ARGS)
 
-test_threats: $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiver.c
+test_threats test_receiver test_receiver_asan: $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiver.c
 
 bench-link: bench_link
 	./bench_link $(MODE_ARG) $(BENCH_ARGS)

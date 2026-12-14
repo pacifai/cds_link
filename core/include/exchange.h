@@ -45,10 +45,8 @@ typedef enum {
 typedef mode_t_ link_mode_t;
 
 /*
- * Object sizes.  EK = X25519 public key [|| ML-KEM ek || ML-KEM ciphertext to the sender's static
- * key]; CT = fresh X25519 public key [|| ML-KEM ciphertext to the EK || ML-KEM ciphertext to the
- * receiver's static key].  The bracketed parts are the quantum-safe modes only.  A CT travels as
- * an object: the number of the EK it answers (8 bytes), then the CT.
+ * Object sizes (layouts in the comment at the top).  A CT travels as an object: the number of the
+ * EK it answers (8 bytes), then the CT.
  */
 enum {
     EK_CLASSICAL_BYTES = 32,

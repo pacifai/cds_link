@@ -1,8 +1,8 @@
 /*
  * x25519.c -- X25519 (Curve25519) Diffie-Hellman key agreement.
  *
- * See x25519.h.  RFC 7748 §5 (the ladder, the clamp, the field)
- * in the TweetNaCl representation.
+ * See x25519.h.  RFC 7748 §5 (the ladder, the clamp, the field), in the
+ * TweetNaCl representation.
  *
  * How it works.  Two sides agree on a shared secret over a public channel.
  * Points on the elliptic curve Curve25519 can be added to each other, and
@@ -52,12 +52,12 @@ typedef int64_t fe[16];
 static const fe A24 = { 0xDB41, 1 };   /* 121665 = 0x1DB41 */
 
 /**
- * Propagates carries so that every limb is back in 0 ... 2^16 - 1 (limbs
- * are made non-negative first by adding 2^16, which the carry removes).
- * The carry out of limb 15 is folded back into limb 0 times 38.
- *
- * The carry c can be negative, so it is scaled by multiplying: shifting a
- * negative value left is undefined in C.
+ * Propagates carries so that every limb is back in 0 ... 2^16 - 1; the carry
+ * out of limb 15 re-enters limb 0 times 38.  Each limb gets 2^16 added before
+ * its shift, taken back as the 1 subtracted from its carry (TweetNaCl's form).
+ * Limbs can be negative, so this relies on >> being an arithmetic shift, as
+ * every compiler in use makes it (TweetNaCl relies on the same), and scales
+ * the carry by multiplying, since shifting a negative value left is undefined.
  *
  * @param o  the element, normalized in place
  */
@@ -120,6 +120,8 @@ static void pack(uint8_t out[X25519_BYTES], const fe n)
         out[2 * i]     = (uint8_t)(t[i] & 0xff);
         out[2 * i + 1] = (uint8_t)(t[i] >> 8);
     }
+    secure_zero(t, sizeof t);   /* the limbs of what was packed: a shared secret, for one */
+    secure_zero(m, sizeof m);
 }
 
 /**

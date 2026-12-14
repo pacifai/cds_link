@@ -4,7 +4,7 @@ CDSDemo.addTrace({
   "blurb":"The attacker slips forged packets in beside the real ones. All are refused.",
   "explain":{
     "attacker":"Beside 30 percent of the packets the attacker slips in a forgery of the right size: half are random bytes, half a copied header with a made-up body.",
-    "defence":"The receiver checks a packet's size and header bytes, then its authentication tag. Nothing changes the receiver's state until a packet authenticates.",
+    "defense":"The receiver checks a packet's size and header bytes, then its authentication tag. Until a packet authenticates it changes nothing but counters: the statistics, and those that pace trials of a new run.",
     "why":"Without the keys a forgery cannot carry a valid tag. Each costs the receiver one decryption check at most, and the real traffic is not disturbed.",
     "spec":"SPEC/PROTOCOL-edge.md, section 4.2"},
   "recorded":{"seed":13,"mode":"quantum-safe","params":[

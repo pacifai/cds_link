@@ -4,7 +4,7 @@ CDSDemo.addTrace({
 "blurb": "The attacker removes the two cells just before a key change.",
 "explain": {
   "attacker": "The attacker watches the one header bit that flips at each key change. Just before a flip it holds the host guard's cells back by two, then throws away the two it holds: the last cells under the old key.",
-  "defence": "A cell's position does not restart with a new key. After the two missing cells, the first cell under the new key is opened at the wrong position and fails its tag, and the tag alarm ends the run.",
+  "defense": "A cell's position does not restart with a new key. After the two missing cells, the first cell under the new key is opened at the wrong position and fails its tag, and the tag alarm ends the run.",
   "why": "An earlier draft of the protocol restarted the count with each key, which let exactly this deletion pass without an alarm. With the position running on across keys, it costs the attacker one restart and gains it nothing.",
   "spec": "SPEC/PROTOCOL-guard.md, sections 1 and 4.3"},
 "recorded": {"seed": 65, "mode": "X25519 + ML-KEM-1024, AES-256-GCM", "params": [

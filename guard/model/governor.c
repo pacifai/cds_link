@@ -173,15 +173,16 @@ void gov_tick(datapath_t *dp)
     g->into_interval = 0;
 
     /* A release interval begins.  The bucket is refilled whether or not anything waits. */
-    uint32_t burst = g->policy.burst_bytes;
-    g->tokens = g->tokens + g->refill > burst ? burst : g->tokens + g->refill;
+    uint32_t burst  = g->policy.burst_bytes;
+    uint64_t filled = (uint64_t)g->tokens + g->refill;       /* in 64 bits: a cap near 2^32 bytes an interval wraps 32 */
+    g->tokens = filled > burst ? burst : (uint32_t)filled;
 
     unsigned sealed = 0, readable = 0;
     while (g->held.used != 0 && gov_active(dp)) {
         uint8_t prefix[HELD_PREFIX_BYTES];
         uint8_t tlp[TLP_BYTES_MAX];
         byteq_peek(&g->held, 0, prefix, sizeof prefix);
-        size_t held = (size_t)prefix[2] << 8 | prefix[3];
+        size_t held_len = (size_t)prefix[2] << 8 | prefix[3];   /* bytes after the prefix */
         size_t length;
 
         if (prefix[0] == CLASS_SEALED) {
@@ -203,7 +204,7 @@ void gov_tick(datapath_t *dp)
             dp->n.sealed_records++;
             dp->n.sealed_bytes += length;
         } else {
-            length = held;
+            length = held_len;
             if (byteq_room(&dp->to_tunnel) < length) {
                 break;
             }
@@ -219,7 +220,7 @@ void gov_tick(datapath_t *dp)
             dp->n.readable_bytes += length;
             byteq_peek(&g->held, HELD_PREFIX_BYTES, tlp, length);
         }
-        byteq_drop(&g->held, HELD_PREFIX_BYTES + held);
+        byteq_drop(&g->held, HELD_PREFIX_BYTES + held_len);
         byteq_put(&dp->to_tunnel, tlp, length);
     }
 }
@@ -250,6 +251,28 @@ static bool allowed(const policy_t *p, const tlp_info_t *t)
         return true;
     }
     return false;
+}
+
+/*
+ * Queues the guard's own Unsupported Request completion for a refused non-posted request.  It goes
+ * straight into to_tunnel, past the governor.  False if to_tunnel has no room.
+ */
+static bool queue_refusal(datapath_t *dp, const tlp_info_t *request)
+{
+    uint8_t refusal[12];
+    if (byteq_room(&dp->to_tunnel) < sizeof refusal) {
+        return false;
+    }
+    tlp_build_refusal(refusal, 0, request);
+    byteq_put(&dp->to_tunnel, refusal, sizeof refusal);
+    return true;
+}
+
+/* Counts a TLP the allow-list refused. */
+static void note_refused(datapath_t *dp)
+{
+    dp->n.filter_refused++;
+    dp->alarms |= ALARM_FILTER;
 }
 
 /* Whether this is a write into the unseal window: a sealed record offered for restore. */
@@ -306,7 +329,14 @@ static gov_verdict_t restore(datapath_t *dp, const uint8_t *tlp, const tlp_info_
         uint64_t offset = load_u64_be(inner);
         uint32_t length = load_u32_be(inner + 8);
         uint64_t target = g->policy.restore_base + offset;
-        ok = length >= 4 && length <= SEAL_DATA_MAX && length % 4 == 0 && (offset & 3) == 0 && target >= offset;
+        /*
+         * The offset lay inside the sealed window of the policy the record was sealed under, which may
+         * have been larger than this run's: that of an earlier run, or of another guard with the same
+         * storage key.  Restore is not subject to the allow-list, so a record that does not fit in the
+         * present window is refused: nothing is written beyond restore_base + sealed_bytes.
+         */
+        ok = length >= 4 && length <= SEAL_DATA_MAX && length % 4 == 0 && (offset & 3) == 0 && target >= offset
+          && offset <= g->policy.sealed_bytes && length <= g->policy.sealed_bytes - offset;
         if (ok) {
             *out_len = tlp_build_mwr(out, info->requester_id, (uint8_t)info->tag, target, inner + SEAL_INNER_HEADER,
                                      length);
@@ -332,25 +362,16 @@ bool gov_arrival(datapath_t *dp, const uint8_t *tlp, size_t length)
     if (for_restore(p, &info) || allowed(p, &info)) {
         return true;
     }
-    if (info.non_posted) {
-        /*
-         * The requester is waiting for an answer: refuse in the accelerator's place, now.  The refusal
-         * is the guard's own, fixed by the request and the policy, and sent when the request arrives,
-         * so it bypasses the governor and tells the host nothing about the accelerator.  If to_tunnel
-         * has no room it is not sent and the host's completion timer answers instead; whether there is
-         * room depends on the host's own traffic and on what the governor released, never on the
-         * accelerator's timing.
-         */
-        uint8_t refusal[12];
-        if (byteq_room(&dp->to_tunnel) < sizeof refusal) {
-            dp->n.refusals_dropped++;
-        } else {
-            tlp_build_refusal(refusal, 0, &info);
-            byteq_put(&dp->to_tunnel, refusal, sizeof refusal);
-        }
+    /*
+     * A non-posted request waits for an answer: refuse it in the accelerator's place, now.  The refusal
+     * depends only on the request and the policy, so it tells the host nothing about the accelerator.
+     * With no room in to_tunnel it is not sent and the host's completion timeout answers instead; room
+     * depends on the host's own traffic and on what the governor released, never on the accelerator.
+     */
+    if (info.non_posted && !queue_refusal(dp, &info)) {
+        dp->n.refusals_dropped++;
     }
-    dp->n.filter_refused++;
-    dp->alarms |= ALARM_FILTER;
+    note_refused(dp);
     return false;
 }
 
@@ -370,15 +391,9 @@ gov_verdict_t gov_inbound(datapath_t *dp, const uint8_t *tlp, const tlp_info_t *
         return GOV_PASS;
     }
     /* A host guard's allow-list rows judge a TLP as the host takes it: when is the host's own business. */
-    if (info->non_posted) {
-        uint8_t refusal[12];
-        if (byteq_room(&dp->to_tunnel) < sizeof refusal) {
-            return GOV_WAIT;
-        }
-        tlp_build_refusal(refusal, 0, info);
-        byteq_put(&dp->to_tunnel, refusal, sizeof refusal);
+    if (info->non_posted && !queue_refusal(dp, info)) {
+        return GOV_WAIT;
     }
-    dp->n.filter_refused++;
-    dp->alarms |= ALARM_FILTER;
+    note_refused(dp);
     return GOV_DROP;
 }

@@ -174,6 +174,7 @@ static void bench_control_plane(void)
     uint8_t           seeds[SEEDS_MAX][32], ss1[32], ss2[32];
     test_rng_t        rng;
     unsigned          n = quick ? 5 : 30;
+    double            guard_ms = 0;
 
     heading("2. The control plane: one era's key exchange, per guard (a key pair made, a CT made, a CT opened)");
     test_rng_seed(&rng, "bench exchange", 1);
@@ -211,9 +212,25 @@ static void bench_control_plane(void)
         printf("  %-44s %10.2f %10.2f %10.2f %10.2f %13.2f %%\n",
                which == 0 ? "guard: X25519 + ML-KEM-1024 (this model's C)" : "edge link: X25519 + ML-KEM-768 (same code)",
                tk, te, td, tk + te + td, (tk + te + td) / 10.0);
+        if (which == 0) {
+            guard_ms = tk + te + td;
+        }
     }
-    printf("\n  Most of the time is X25519 (the in-house code is slow: about 0.5 ms an operation).  An embedded core\n"
-           "  ten times slower than this one would still spend a few per cent of each era on it.\n");
+    /* What is slow depends on the build: say so only of the code these figures are for. */
+    double short_era_ms = 1000.0 / BRINGUP_ERA_DIVISOR;
+    if (strncmp(CRYPTO_BACKEND, "in-house", 8) == 0) {
+        printf("\n  Most of the time is X25519: the in-house code is slow, and the default build takes X25519 from the\n"
+               "  vendored library, which is several times faster.  An embedded core ten times slower than this one\n"
+               "  would take %.1f ms for the guard's exchange, %.1f %% of a one-second era.  The protocol's limit is one\n"
+               "  short era, %.1f ms at the defaults, and its target a quarter of that (SPEC/PROTOCOL-guard.md 4.3).\n",
+               10.0 * guard_ms, guard_ms, short_era_ms);
+    } else {
+        printf("\n  X25519 is the vendored library's in this build; the in-house code (BACKEND=src) is several times\n"
+               "  slower.  An embedded core ten times slower than this one would take %.1f ms for the guard's exchange,\n"
+               "  %.1f %% of a one-second era.  The protocol's limit is one short era, %.1f ms at the defaults, and its\n"
+               "  target a quarter of that (SPEC/PROTOCOL-guard.md 4.3).\n",
+               10.0 * guard_ms, guard_ms, short_era_ms);
+    }
 }
 
 static void bench_whole_model(void)
@@ -339,6 +356,7 @@ static double logic_ns_per_cell(feed_fn feed, bool guarded)
         p.readable_bytes_per_era    = 1u << 30;            /* a cap that never binds: time the logic, not the wait */
         p.burst_bytes               = 1u << 24;
         p.release_intervals_per_era = 4096;
+        p.era_cells                 = 4096;
         p.allow_count               = 1;
         p.allow[0].kinds            = TLP_CPL | TLP_MWR | TLP_MRD;
         csr_policy_load(A, &p);

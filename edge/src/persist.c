@@ -19,7 +19,7 @@ int persist_read_u64(const char *path, uint64_t *value)
     *value = 0;
     int fd = open(path, O_RDONLY);
     if (fd < 0) {
-        return errno == ENOENT ? 0 : errno;
+        return errno;   /* ENOENT included: whether a missing file is an error is the caller's to say */
     }
     uint8_t raw[9];
     ssize_t n = read(fd, raw, sizeof raw);

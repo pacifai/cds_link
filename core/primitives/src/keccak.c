@@ -1,8 +1,8 @@
 /*
  * keccak.c -- Keccak-f[1600] and its sponges: SHA3-256/512, SHAKE128/256.
  *
- * See keccak.h.  FIPS 202 §3 (the permutation) and §4 (the
- * sponge), with each step mapping of §3.2 as one named function.
+ * See keccak.h.  FIPS 202 §3 (the permutation) and §4 (the sponge), with
+ * each step mapping of §3.2 as one named function.
  *
  * How it works.  The state is 200 bytes (1600 bits), viewed as a 5 x 5 grid
  * of 64-bit words ("lanes"), and starts at all zeros.  The permutation
@@ -231,24 +231,25 @@ static void sponge_squeeze(shake_t *ctx, uint8_t *out, size_t length)
 
 enum { SHA3_DOMAIN = 0x06, SHAKE_DOMAIN = 0x1F };
 
-void sha3_256(const uint8_t *data, size_t length, uint8_t digest[SHA3_256_DIGEST_BYTES])
+/** A SHA3 digest: one sponge of the given rate, absorbed, padded and squeezed for digest_len bytes. */
+static void sha3(unsigned rate, const uint8_t *data, size_t length, uint8_t *digest, size_t digest_len)
 {
     shake_t ctx;
-    sponge_init(&ctx, SHA3_256_RATE_BYTES);
+    sponge_init(&ctx, rate);
     sponge_absorb(&ctx, data, length);
     sponge_finalize(&ctx, SHA3_DOMAIN);
-    sponge_squeeze(&ctx, digest, SHA3_256_DIGEST_BYTES);
+    sponge_squeeze(&ctx, digest, digest_len);
     secure_zero(&ctx, sizeof ctx);
+}
+
+void sha3_256(const uint8_t *data, size_t length, uint8_t digest[SHA3_256_DIGEST_BYTES])
+{
+    sha3(SHA3_256_RATE_BYTES, data, length, digest, SHA3_256_DIGEST_BYTES);
 }
 
 void sha3_512(const uint8_t *data, size_t length, uint8_t digest[SHA3_512_DIGEST_BYTES])
 {
-    shake_t ctx;
-    sponge_init(&ctx, SHA3_512_RATE_BYTES);
-    sponge_absorb(&ctx, data, length);
-    sponge_finalize(&ctx, SHA3_DOMAIN);
-    sponge_squeeze(&ctx, digest, SHA3_512_DIGEST_BYTES);
-    secure_zero(&ctx, sizeof ctx);
+    sha3(SHA3_512_RATE_BYTES, data, length, digest, SHA3_512_DIGEST_BYTES);
 }
 
 void shake128_init(shake_t *ctx)

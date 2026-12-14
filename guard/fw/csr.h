@@ -4,9 +4,9 @@
  *
  * In softguard and the tests these calls act on the C model
  * (model/csr.c); in a hardware guard the same header is implemented by
- * register reads and writes.  The firmware (fw.c) includes nothing else of
- * the datapath, which is how the separation rules of SPEC/PROTOCOL-guard.md
- * section 5 are kept:
+ * register reads and writes.  Firmware (fw.c) sees nothing else of the
+ * datapath; that keeps the separation rules of SPEC/PROTOCOL-guard.md
+ * section 5:
  *
  *   - a key slot can be written and armed, never read;
  *   - firmware exchanges HELLOs and control messages with the peer's
@@ -53,7 +53,7 @@ typedef struct {
 /*
  * Counters: numbers only, so firmware may read them all.  At an accelerator guard, inbound_dropped
  * says how far the accelerator fell behind in taking TLPs, which is the accelerator's to know: firmware
- * must never send it, or anything that follows from it, towards the host (SPEC/PROTOCOL-guard.md 5.3).
+ * must never send it, or anything that follows from it, toward the host (SPEC/PROTOCOL-guard.md 5.3).
  */
 typedef struct {
     uint64_t tx_cells, tx_hello, tx_data, tx_ctrl, tx_fill, tx_data_bytes, tx_key_switches;
@@ -61,8 +61,8 @@ typedef struct {
     uint64_t tlps_in, tlps_out, tlps_refused_in, flushed_bytes;
     uint64_t sealed_records, sealed_bytes, readable_tlps, readable_bytes, cap_waits;
     uint64_t filter_refused, unsealed_records, unseal_failures;
-    uint64_t inbound_dropped;       /* inbound TLPs lost: the queue towards the accelerator was full (gov_active) */
-    uint64_t refusals_dropped;      /* refusals not sent: the queue towards the tunnel was full (gov_active)     */
+    uint64_t inbound_dropped;       /* inbound TLPs lost: the queue toward the accelerator was full (gov_active) */
+    uint64_t refusals_dropped;      /* refusals not sent: the queue toward the tunnel was full (gov_active)     */
 } csr_counters_t;
 
 /** Reads STATUS, CELL_TIMES and RX_OPENED. */
@@ -103,10 +103,9 @@ bool csr_hello_recv(datapath_t *dp, hello_t *hello);
 void csr_slot_write(datapath_t *dp, dir_t dir, const uint8_t key[32], const uint8_t salt[4], bool era_key);
 
 /**
- * SLOT_ARM: the transmit lane's next key becomes the key in use, from the next cell on: the epoch bit
- * flips, the key's cell count restarts (the run's cell counter does not), the old key is wiped, and the next
- * slot is free to be written again.
- * Without a next key it does nothing.
+ * SLOT_ARM: from the next cell on, the transmit lane uses its next key.  The epoch bit flips, the
+ * key's cell count restarts (the run's cell counter does not), the old key is wiped and the next
+ * slot is free again.  Without a next key it does nothing.
  */
 void csr_slot_arm(datapath_t *dp);
 
@@ -137,9 +136,13 @@ void csr_data_enable(datapath_t *dp, bool on);
 
 /**
  * SEAL_KEY: this run's seal root (accelerator guard): the datapath derives from it the key of each
- * epoch of 2^SEAL_EPOCH_SHIFT records, and seals each record under its epoch's key.
+ * epoch of 2^SEAL_EPOCH_SHIFT records, and seals each record under its epoch's key.  One per run:
+ * the record sequence number starts at 0 with the root, so a second write would repeat nonces
+ * under it.  RESTART wipes it.
+ *
+ * @return false, changing nothing, if this run has a seal root already
  */
-void csr_seal_key_write(datapath_t *dp, const uint8_t run_id[32], const uint8_t key[32], const uint8_t salt[4]);
+bool csr_seal_key_write(datapath_t *dp, const uint8_t run_id[32], const uint8_t key[32], const uint8_t salt[4]);
 
 /**
  * UNSEAL_WANTED: a sealed record of another run is waiting to be restored.

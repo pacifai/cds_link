@@ -138,15 +138,20 @@ void csr_data_enable(datapath_t *dp, bool on)
     dp->data_enabled = on;
 }
 
-void csr_seal_key_write(datapath_t *dp, const uint8_t run_id[32], const uint8_t key[32], const uint8_t salt[4])
+bool csr_seal_key_write(datapath_t *dp, const uint8_t run_id[32], const uint8_t key[32], const uint8_t salt[4])
 {
     governor_t *g = &dp->gov;
+    if (g->seal.valid) {
+        return false;                                        /* one per run: a second would start the sequence, and
+                                                                with it the nonces, again under the same root */
+    }
     slot_fill(&g->seal, key, salt, false, 0);                /* the root: epoch keys are derived from it */
     memcpy(g->seal_run_id, run_id, 32);
     g->seal_sequence    = 0;
     g->seal_epoch_valid = false;
     secure_zero(&g->seal_epoch_key, sizeof g->seal_epoch_key);
     gov_forget_restore_key(g);
+    return true;
 }
 
 bool csr_unseal_wanted(datapath_t *dp, uint8_t run_id[32])

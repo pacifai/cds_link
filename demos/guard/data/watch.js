@@ -4,7 +4,7 @@ CDSDemo.addTrace({
 "blurb": "An idle link beside a busy one.",
 "explain": {
   "attacker": "An observer on the link records every cell both ways: when it passes, how big it is, and the header bits sent in the clear. It wants to tell when the link is busy.",
-  "defence": "Each guard sends exactly one cell per cell time, whatever the load: data, a control message or padding. All are the same size, sealed under the same key, with the type inside the ciphertext.",
+  "defense": "Each guard sends exactly one cell per cell time, whatever the load: data, a control message or padding. All are the same size, sealed under the same key, with the type inside the ciphertext.",
   "why": "The only header bit that varies flips at each key change, whatever the load, so an idle link and a busy one look the same from outside. The price is bandwidth: the link always runs at its full cell rate.",
   "spec": "SPEC/PROTOCOL-guard.md, sections 1, 5.1 and 8"},
 "recorded": {"seed": 2, "mode": "X25519 + ML-KEM-1024, AES-256-GCM", "params": [

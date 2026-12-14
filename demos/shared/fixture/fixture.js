@@ -4,8 +4,8 @@
  * order), and under it a step chart of the lane's "budget" series with the "cap" series as its limit.
  * Every number it draws comes from the trace: positions from the rows, the limit from a series.
  *
- * Two views, as on the demo pages: "wire", the opening view (every packet one grey, a missing one in the
- * attacker's colour), and "inside" (what each packet carried and what the receiver did with it).  In the
+ * Two views, as on the demo pages: "wire", the opening view (every packet one gray, a missing one in the
+ * attacker's color), and "inside" (what each packet carried and what the receiver did with it).  In the
  * wire view the pointer carries a lens, and api.reveal draws the inside view under it.
  */
 (function () {
@@ -15,8 +15,6 @@
   var GRID_MAX_HEIGHT = 300;   /* CSS pixels: the grid shrinks its cells to fit */
   var CHART_HEIGHT = 120;
   var SIZES = [12, 10, 8, 7, 6, 5, 4];
-
-  function sentence(text) { return text.charAt(0).toUpperCase() + text.slice(1) + "."; }
 
   function createLane(host, api) {
     var trace = null, lane = null, view = "wire";
@@ -57,10 +55,10 @@
        thing that happened to it */
     function describe(cell, n) {
       var r = lane.events.rows[cell.row];
-      var lines = [sentence(api.label(trace, "kind", r[cols.kind])).slice(0, -1) + " · block " + api.fmt(cell.blk) + ", packet " + api.fmt(cell.idx)];
+      var lines = [api.capital(api.label(trace, "kind", r[cols.kind])) + " · block " + api.fmt(cell.blk) + ", packet " + api.fmt(cell.idx)];
       if (cell.row >= n) return lines[0] + "\nNot sent yet.";
-      if (r[cols.wire] !== "ok") lines.push(sentence(api.label(trace, "wire", r[cols.wire])));
-      lines.push(r[cols.rx] === null ? "Nothing arrived." : sentence(api.label(trace, "rx", r[cols.rx])));
+      if (r[cols.wire] !== "ok") lines.push(api.sentence(api.label(trace, "wire", r[cols.wire])));
+      lines.push(r[cols.rx] === null ? "Nothing arrived." : api.sentence(api.label(trace, "rx", r[cols.rx])));
       return lines.join("\n");
     }
 
@@ -95,7 +93,7 @@
     function state(r, sent, style) {
       if (!sent) return { shape: "slot", token: "line-2" };
       if (style !== INSIDE) {
-        /* from outside every packet is one grey: only what the attacker did to it stands out */
+        /* from outside every packet is one gray: only what the attacker did to it stands out */
         if (r[cols.wire] === "dropped") return { shape: "hollow", token: "attack" };
         return r[cols.wire] === "ok" ? { shape: "filled", token: "sealed" } : { shape: "crossed", token: "attack" };
       }
@@ -143,9 +141,7 @@
         if (view !== INSIDE) api.reveal(grid, function (box) { paint(INSIDE, box); });
         if (focused >= 0 && focused < cells.length) {
           var f = cellXY(cells[focused]);
-          ctx.strokeStyle = api.color("focus");
-          ctx.lineWidth = 2;
-          ctx.strokeRect(f.x - 2, f.y - 2, layout.size + 4, layout.size + 4);
+          api.outline(ctx, f.x, f.y, layout.size, true);
         }
         var series = lane.series || [];
         if (series.length) {

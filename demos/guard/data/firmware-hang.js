@@ -4,7 +4,7 @@ CDSDemo.addTrace({
 "blurb": "Both guards' firmware stops.",
 "explain": {
   "attacker": "Each guard's firmware, its control plane, stops: nothing replaces a key and nothing restarts a run. A firmware fault, or an attack on the firmware, would do this.",
-  "defence": "The key limit belongs to the datapath, not the firmware. A lane that has sealed its limit of cells under one key wipes the key on its own and sends no more sealed cells. When the firmware returns it ends the run and starts a new one.",
+  "defense": "The key limit belongs to the datapath, not the firmware. A lane that has sealed its limit of cells under one key wipes the key on its own and sends no more sealed cells. When the firmware returns it ends the run and starts a new one.",
   "why": "No key is used past its limit even with the firmware hung, so the AES-GCM usage bound holds. The cost is the link: it carries nothing from the wipe until the firmware returns, a denial of service.",
   "spec": "SPEC/PROTOCOL-guard.md, sections 2.5 and 5.5"},
 "recorded": {"seed": 31, "mode": "X25519 + ML-KEM-1024, AES-256-GCM", "params": [

@@ -4,15 +4,14 @@
 ML-KEM-1024, the cell codec, the packing of TLPs into cells, sealed records
 and the policy's canonical bytes.
 
-It is the counterpart of secure_link.py for the edge link, and smaller: the
-guard's hop is a PCIe link, which already delivers in order and exactly once,
-so there is no repair code, no carousel and no reorder window to model.  It
-shares no code with the C (core/, guard/): the two are compared byte for
-byte through the vectors this file writes,
+It is the counterpart of secure_link.py for the edge link, and smaller: PCIe
+already delivers in order and exactly once, so there is no repair code,
+carousel or reorder window.  It shares no code with the C (core/, guard/);
+the two are compared byte for byte through the test vectors it writes,
 
     python3 -I core/primitives/tests/gen_vectors_v10.py ref_python core/primitives/tests/vectors
 
-and the C tests read (core/primitives/tests/test_kdf.c, guard/tests/).
+which the C tests read (core/primitives/tests/test_kdf.c, guard/tests/).
 
     python3 guard_ref.py selftest      runs the checks at the end of this file
 
@@ -224,19 +223,20 @@ def tlp_total_bytes(first):
     return (16 if fmt & 1 else 12) + (4 * words if fmt & 2 else 0) + (4 if first[2] & 0x80 else 0)
 
 
-def tlp_mwr(requester, tag, address, payload):
-    words = len(payload) // 4
+def _tlp_mem(with_data, requester, tag, address, words):
+    """A memory request header: 3 words, or 4 for an address above 4 GiB."""
     wide = address > 0xFFFFFFFF
-    head = bytes([(2 | (1 if wide else 0)) << 5, 0, (words >> 8) & 3, words & 0xFF])
+    head = bytes([((2 if with_data else 0) | (1 if wide else 0)) << 5, 0, (words >> 8) & 3, words & 0xFF])
     head += requester.to_bytes(2, "big") + bytes([tag, 0x0F if words == 1 else 0xFF])
-    return head + address.to_bytes(8 if wide else 4, "big") + payload
+    return head + address.to_bytes(8 if wide else 4, "big")
+
+
+def tlp_mwr(requester, tag, address, payload):
+    return _tlp_mem(True, requester, tag, address, len(payload) // 4) + payload
 
 
 def tlp_mrd(requester, tag, address, words):
-    wide = address > 0xFFFFFFFF
-    head = bytes([(1 if wide else 0) << 5, 0, (words >> 8) & 3, words & 0xFF])
-    head += requester.to_bytes(2, "big") + bytes([tag, 0x0F if words == 1 else 0xFF])
-    return head + address.to_bytes(8 if wide else 4, "big")
+    return _tlp_mem(False, requester, tag, address, words)
 
 
 def pack(tlps):
@@ -305,12 +305,13 @@ def unseal_record(storage_key, record):
 
 
 def policy_encode(profile, sealed=(0, 0), sealed_requester=0, unseal=(0, 0), restore_base=0, cap=0, burst=0,
-                  intervals=0, allow=()):
-    """A policy's canonical bytes (policy_encode in policy.c).  allow: rows (kinds, base, bytes)."""
+                  intervals=0, era_cells=0, allow=()):
+    """A policy's canonical bytes (policy_encode in policy.c).  era_cells: the era the cap is per, in cell
+    times.  allow: rows (kinds, base, bytes)."""
     out = b"CDSLpol" + bytes([VERSION])
     for v in (sealed[0], sealed[1], unseal[0], unseal[1], restore_base):
         out += v.to_bytes(8, "big")
-    for v in (cap, burst, intervals):
+    for v in (cap, burst, intervals, era_cells):
         out += v.to_bytes(4, "big")
     out += bytes([profile]) + sealed_requester.to_bytes(2, "big") + bytes([len(allow)])
     for kinds, base, size in allow:
@@ -427,7 +428,7 @@ def write_vectors(out_dir, write, c_array, pattern):
               c_array("CV_RECORD_LATER_SHA256", sha(later))]
     encoded = policy_encode(1, sealed=(0x8000_0000, 16 * 4096), sealed_requester=0x0200,
                             unseal=(0x9000_0000, 4 * 4096), restore_base=0xA000_0000, cap=60000, burst=8238,
-                            intervals=64, allow=((TLP_MRD | TLP_MWR, 0xF000_0000, 0x10000), (TLP_CPL, 0, 0)))
+                            intervals=64, era_cells=64, allow=((TLP_MRD | TLP_MWR, 0xF000_0000, 0x10000), (TLP_CPL, 0, 0)))
     parts += [c_array("CV_POLICY_ENCODED", encoded), c_array("CV_POLICY_SHA256", sha(encoded))]
     write("cell_vectors.h", "CELL_VECTORS_H", "cells, packing, a sealed record and a policy (guard/model), from ref_python/guard_ref.py",
           "\n".join(parts))
@@ -478,6 +479,9 @@ def _selftest():
     assert len({epoch_key(sk_, e) for e in range(4)} | {sk_}) == 5
     moved = later[:32] + (2 << SEAL_EPOCH_SHIFT).to_bytes(8, "big") + later[40:]
     assert unseal_record(storage, moved) is None
+    # A policy is 228 bytes, and its hash names the era length the cap is per.
+    assert len(policy_encode(1, era_cells=64)) == 228
+    assert policy_hash(1, cap=60000, era_cells=64) != policy_hash(1, cap=60000, era_cells=32)
     print("guard_ref selftest: ok")
 
 

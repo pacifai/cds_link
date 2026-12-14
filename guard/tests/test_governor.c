@@ -42,6 +42,7 @@ static void vector_policy(policy_t *p, uint32_t cap)
     p->readable_bytes_per_era    = cap;
     p->burst_bytes               = 8238;
     p->release_intervals_per_era = INTERVALS;
+    p->era_cells                 = ERA_CELLS;
     p->allow_count               = 2;
     p->allow[0].kinds            = TLP_MRD | TLP_MWR;
     p->allow[0].base             = BAR_BASE;
@@ -92,6 +93,52 @@ static unsigned atomic(uint8_t type, unsigned words, uint8_t tag, uint32_t addre
     return 12 + 4 * words;
 }
 
+/* Runs both datapaths for `n` cell times. */
+static void ticks(unsigned n)
+{
+    for (unsigned t = 0; t < n; t++) {
+        tick();
+    }
+}
+
+/* Both guards restart; the accelerator's next run loads `p`, keys up, and takes the seal root of `run`. */
+static bool new_run(const policy_t *p, const uint8_t run[32])
+{
+    uint8_t key[32], salt[4];
+    csr_restart(A);
+    csr_restart(H);
+    CHECK(csr_policy_load(A, p));
+    key_both(true);
+    kdf10_seal_key(storage, run, key, salt);
+    return csr_seal_key_write(A, run, key, salt);
+}
+
+/* The host writes a sealed record back into the unseal window, for restore. */
+static bool offer_record(uint8_t tag, const uint8_t record[SEAL_RECORD_BYTES])
+{
+    return dp_push_tlp(H, tlp, tlp_build_mwr(tlp, 0x0100, tag, UNSEAL_BASE, record, SEAL_RECORD_BYTES));
+}
+
+/* Host write number `w`: 1024 bytes of pattern w into the BAR, requester id w. */
+static unsigned bar_write(unsigned w)
+{
+    fill_pattern(payload, 1024, w);
+    return tlp_build_mwr(tlp, (uint16_t)w, 0, BAR_BASE + 0x400 * (w % 64), payload, 1024);
+}
+
+/* The accelerator takes host writes 0 to count - 1 (bar_write), each intact and in order, and nothing more. */
+static void check_bar_writes(unsigned count)
+{
+    for (unsigned w = 0; w < count; w++) {
+        size_t n = dp_pop_tlp(A, got);
+        CHECK_EQ(n, 12 + 1024);
+        CHECK_EQ(load_u16_be(got + 4), (uint16_t)w);
+        fill_pattern(payload, 1024, w);
+        CHECK_BYTES(got + 12, payload, 1024);
+    }
+    CHECK_EQ(dp_pop_tlp(A, got), 0);
+}
+
 /* ------------------------------------------------------------------------ */
 
 /** A policy's canonical bytes and hash are the Python's; the checks refuse what the accounting cannot cover. */
@@ -107,7 +154,7 @@ static void test_policy_encoding_and_checks(void)
     CHECK_BYTES(encoded, CV_POLICY_ENCODED, POLICY_ENCODED_BYTES);
     policy_hash(&p, hash);
     CHECK_BYTES(hash, CV_POLICY_SHA256, 32);
-    CHECK(policy_check(&p, 15310000) == NULL);
+    CHECK(policy_check(&p, ERA_CELLS) == NULL);
 
     /* Any change changes the hash. */
     q = p; q.readable_bytes_per_era++;          policy_hash(&q, other); CHECK(memcmp(hash, other, 32) != 0);
@@ -115,29 +162,36 @@ static void test_policy_encoding_and_checks(void)
     q = p; q.allow[1].kinds |= TLP_MSG;         policy_hash(&q, other); CHECK(memcmp(hash, other, 32) != 0);
     q = p; q.sealed_requester ^= 1;             policy_hash(&q, other); CHECK(memcmp(hash, other, 32) != 0);
     q = p; q.profile = POLICY_WIRE;             policy_hash(&q, other); CHECK(memcmp(hash, other, 32) != 0);
+    q = p; q.era_cells /= 2;                    policy_hash(&q, other); CHECK(memcmp(hash, other, 32) != 0);
 
     /* What cannot be loaded. */
-    q = p; q.profile = 7;                                   CHECK(policy_check(&q, 1024) != NULL);
-    q = p; q.release_intervals_per_era = 0;                 CHECK(policy_check(&q, 1024) != NULL);
-    q = p; q.release_intervals_per_era = 2048;              CHECK(policy_check(&q, 1024) != NULL);   /* more intervals than cells */
-    q = p; q.readable_bytes_per_era = 64 * 5 - 1;           CHECK(policy_check(&q, 1024) != NULL);   /* the cap is below the pattern's charge */
-    q = p; q.readable_bytes_per_era = 64 * 5;               CHECK(policy_check(&q, 1024) == NULL);
-    q = p; q.burst_bytes = TLP_BYTES_MAX + 2;               CHECK(policy_check(&q, 1024) != NULL);   /* a full-size TLP could never leave */
-    q = p; q.burst_bytes = 12 * 65536;                      CHECK(policy_check(&q, 1024) != NULL);
-    q = p; q.sealed_bytes = 4096 + 4;                       CHECK(policy_check(&q, 1024) != NULL);   /* not whole records */
-    q = p; q.sealed_base = SEALED_BASE + 2;                 CHECK(policy_check(&q, 1024) != NULL);
-    q = p; q.sealed_base = UINT64_MAX - 4095;               CHECK(policy_check(&q, 1024) != NULL);   /* wraps */
-    q = p; q.restore_base = 2;                              CHECK(policy_check(&q, 1024) != NULL);
+    q = p; q.profile = 7;                                   CHECK(policy_check(&q, ERA_CELLS) != NULL);
+    q = p; q.release_intervals_per_era = 0;                 CHECK(policy_check(&q, ERA_CELLS) != NULL);
+    q = p; q.release_intervals_per_era = 2048;              CHECK(policy_check(&q, ERA_CELLS) != NULL);   /* more intervals than cells */
+    q = p; q.readable_bytes_per_era = 64 * 5 - 1;           CHECK(policy_check(&q, ERA_CELLS) != NULL);   /* the cap is below the pattern's charge */
+    q = p; q.readable_bytes_per_era = 64 * 5;               CHECK(policy_check(&q, ERA_CELLS) == NULL);
+    q = p; q.burst_bytes = TLP_BYTES_MAX + 2;               CHECK(policy_check(&q, ERA_CELLS) != NULL);   /* a full-size TLP could never leave */
+    q = p; q.burst_bytes = 12 * 65536;                      CHECK(policy_check(&q, ERA_CELLS) != NULL);
+    q = p; q.sealed_bytes = 4096 + 4;                       CHECK(policy_check(&q, ERA_CELLS) != NULL);   /* not whole records */
+    q = p; q.sealed_base = SEALED_BASE + 2;                 CHECK(policy_check(&q, ERA_CELLS) != NULL);
+    q = p; q.sealed_base = UINT64_MAX - 4095;               CHECK(policy_check(&q, ERA_CELLS) != NULL);   /* wraps */
+    q = p; q.restore_base = 2;                              CHECK(policy_check(&q, ERA_CELLS) != NULL);
+    q = p; q.restore_base = UINT64_MAX - 4095;              CHECK(policy_check(&q, ERA_CELLS) != NULL);   /* restored writes would wrap */
+    q = p; q.restore_base = 0 - (uint64_t)q.sealed_bytes;   CHECK(policy_check(&q, ERA_CELLS) != NULL);   /* end at 2^64 */
+    q = p; q.restore_base = 0 - 2 * (uint64_t)q.sealed_bytes; CHECK(policy_check(&q, ERA_CELLS) == NULL);
+    /* The cap is per era, so a policy is for one era length: elsewhere the same hash would release more. */
+    q = p;                                                  CHECK(policy_check(&q, ERA_CELLS / 2) != NULL);
+    q = p; q.era_cells = 0;                                 CHECK(policy_check(&q, ERA_CELLS) != NULL);
     /* No TLP the guard writes may cross a 4 KiB boundary: every window and the restore base are on pages. */
-    q = p; q.sealed_base = SEALED_BASE + 4;                 CHECK(policy_check(&q, 1024) != NULL);   /* records would */
-    q = p; q.sealed_base = SEALED_BASE + 0x800;             CHECK(policy_check(&q, 1024) != NULL);
-    q = p; q.unseal_base = UNSEAL_BASE + 4;                 CHECK(policy_check(&q, 1024) != NULL);   /* records written back would */
-    q = p; q.unseal_bytes = 4096 + 0x800;                   CHECK(policy_check(&q, 1024) != NULL);
-    q = p; q.restore_base = RESTORE_BASE + 0x100;           CHECK(policy_check(&q, 1024) != NULL);   /* restored writes would */
-    q = p; q.restore_base = RESTORE_BASE + 0x1000;          CHECK(policy_check(&q, 1024) == NULL);
-    q = p; q.unseal_base = UNSEAL_BASE + 0x3000;            CHECK(policy_check(&q, 1024) == NULL);
-    q = p; q.allow_count = POLICY_ALLOW_ENTRIES + 1;        CHECK(policy_check(&q, 1024) != NULL);
-    q = p; q.allow[0].base = UINT64_MAX;                    CHECK(policy_check(&q, 1024) != NULL);
+    q = p; q.sealed_base = SEALED_BASE + 4;                 CHECK(policy_check(&q, ERA_CELLS) != NULL);   /* records would */
+    q = p; q.sealed_base = SEALED_BASE + 0x800;             CHECK(policy_check(&q, ERA_CELLS) != NULL);
+    q = p; q.unseal_base = UNSEAL_BASE + 4;                 CHECK(policy_check(&q, ERA_CELLS) != NULL);   /* records written back would */
+    q = p; q.unseal_bytes = 4096 + 0x800;                   CHECK(policy_check(&q, ERA_CELLS) != NULL);
+    q = p; q.restore_base = RESTORE_BASE + 0x100;           CHECK(policy_check(&q, ERA_CELLS) != NULL);   /* restored writes would */
+    q = p; q.restore_base = RESTORE_BASE + 0x1000;          CHECK(policy_check(&q, ERA_CELLS) == NULL);
+    q = p; q.unseal_base = UNSEAL_BASE + 0x3000;            CHECK(policy_check(&q, ERA_CELLS) == NULL);
+    q = p; q.allow_count = POLICY_ALLOW_ENTRIES + 1;        CHECK(policy_check(&q, ERA_CELLS) != NULL);
+    q = p; q.allow[0].base = UINT64_MAX;                    CHECK(policy_check(&q, ERA_CELLS) != NULL);
 
     policy_wire(&q);
     CHECK(policy_check(&q, 1) == NULL);
@@ -146,6 +200,11 @@ static void test_policy_encoding_and_checks(void)
     q = p; q.burst_bytes = 0;
     CHECK(!csr_policy_load(A, &q));
     CHECK(!A->gov.loaded);
+    power_on(1u << 30, ERA_CELLS / 4);                      /* eras a quarter as long: the cap four times as fast */
+    CHECK(!csr_policy_load(A, &p));
+    CHECK(!A->gov.loaded);
+    q = p; q.era_cells = ERA_CELLS / 4; q.release_intervals_per_era = INTERVALS;
+    CHECK(csr_policy_load(A, &q));
 }
 
 /** Until a policy is loaded for the run no TLP is taken, even with era keys both ways and data enabled. */
@@ -208,9 +267,7 @@ static void test_wire_profile(void)
     CHECK(dp_push_tlp(A, tlp, readable(1024, 1)));
     CHECK(dp_push_tlp(A, tlp, sealed_write(0, 4096, 2)));
     CHECK(dp_push_tlp(H, tlp, tlp_build_mrd(tlp, 0x0100, 3, 0x12345678, 1024)));
-    for (unsigned t = 0; t < 4; t++) {
-        tick();
-    }
+    ticks(4);
     CHECK_EQ(dp_pop_tlp(H, got), 12 + 4096);
     CHECK_EQ(dp_pop_tlp(H, got), 12 + 4096);
     CHECK_BYTES(got + 12, payload, 4096);                   /* the write arrives as written: nothing is sealed */
@@ -310,9 +367,7 @@ static void test_sealed_records(void)
         uint32_t seed = i == WRITES - 1 ? CV_SEED_RECORD : 30 + i;
         CHECK(dp_push_tlp(A, tlp, sealed_write(writes[i].offset, writes[i].bytes, seed)));
     }
-    for (unsigned t = 0; t < 3 * ERA_CELLS / INTERVALS; t++) {
-        tick();
-    }
+    ticks(3 * ERA_CELLS / INTERVALS);
     for (unsigned i = 0; i < WRITES; i++) {
         size_t n = dp_pop_tlp(H, got);
         CHECK_EQ(n, 12 + SEAL_RECORD_BYTES);                                    /* one size                  */
@@ -344,9 +399,7 @@ static void test_sealed_records(void)
     for (unsigned i = 0; i < 9; i++) {
         CHECK(dp_push_tlp(A, tlp, sealed_write(0, 8, 60 + i)));
     }
-    for (unsigned t = 0; t < 4 * ERA_CELLS / INTERVALS; t++) {
-        tick();
-    }
+    ticks(4 * ERA_CELLS / INTERVALS);
     for (unsigned i = WRITES; i < WRITES + 11; i++) {
         size_t n = dp_pop_tlp(H, got);
         CHECK_EQ(n, 12 + SEAL_RECORD_BYTES);
@@ -374,9 +427,7 @@ static void test_sealed_records(void)
     uint64_t before = A->n.sealed_records;
     CHECK(dp_push_tlp(A, tlp, sealed_write(16 * 4096 - 8, 16, 1)));
     CHECK(dp_push_tlp(A, tlp, tlp_build_mwr(tlp, 0x0300, 1, SEALED_BASE - 4, payload, 8)));
-    for (unsigned t = 0; t < 2 * ERA_CELLS; t++) {
-        tick();
-    }
+    ticks(2 * ERA_CELLS);
     CHECK_EQ(A->n.sealed_records, before);
     CHECK(A->n.cap_waits > 0);                              /* held: this cap lets nothing readable out */
     CHECK_EQ(dp_pop_tlp(H, got), 0);
@@ -385,9 +436,7 @@ static void test_sealed_records(void)
     vector_policy(&p, 60000);
     start(&p, false);
     CHECK(dp_push_tlp(A, tlp, sealed_write(0, 64, 1)));
-    for (unsigned t = 0; t < 2 * ERA_CELLS; t++) {
-        tick();
-    }
+    ticks(2 * ERA_CELLS);
     CHECK_EQ(A->n.sealed_records, 0);
     CHECK_EQ(A->n.readable_tlps, 1);
     CHECK_EQ(dp_pop_tlp(H, got), 12 + 64);
@@ -443,9 +492,7 @@ static void test_restore(void)
     for (unsigned i = 0; i < 3; i++) {
         CHECK(dp_push_tlp(A, tlp, sealed_write(writes[i].offset, writes[i].bytes, 40 + i)));
     }
-    for (unsigned t = 0; t < 3 * ERA_CELLS / INTERVALS; t++) {
-        tick();
-    }
+    ticks(3 * ERA_CELLS / INTERVALS);
     for (unsigned i = 0; i < 4; i++) {                      /* four records: the full-size write made two */
         CHECK_EQ(dp_pop_tlp(H, got), 12 + SEAL_RECORD_BYTES);
         memcpy(records[i], got + 12, SEAL_RECORD_BYTES);
@@ -457,9 +504,7 @@ static void test_restore(void)
         CHECK(dp_push_tlp(H, tlp, tlp_build_mwr(tlp, 0x0100, (uint8_t)i, UNSEAL_BASE + 4096 * (i % 4),
                                                 records[back[i]], SEAL_RECORD_BYTES)));
     }
-    for (unsigned t = 0; t < 8; t++) {
-        tick();
-    }
+    ticks(8);
     static const struct { uint64_t offset; unsigned bytes, seed, skip; } want[] = {
         { 0xC000, 4, 42, 0 }, { 0x0040, 64, 40, 0 }, { 0x1000 + SEAL_DATA_MAX, 4096 - SEAL_DATA_MAX, 41, SEAL_DATA_MAX },
         { 0x1000, SEAL_DATA_MAX, 41, 0 },
@@ -477,17 +522,11 @@ static void test_restore(void)
     CHECK_EQ(csr_alarms(A), 0);
 
     /* A later run: the datapath asks firmware for the old run's key and waits for it. */
-    uint8_t new_run[32];
-    fill_pattern(new_run, 32, 99);
-    csr_restart(A);
-    csr_restart(H);
-    CHECK(csr_policy_load(A, &p));
-    key_both(true);
-    kdf10_seal_key(storage, new_run, key, salt);
-    csr_seal_key_write(A, new_run, key, salt);
-    CHECK(dp_push_tlp(H, tlp, tlp_build_mwr(tlp, 0x0100, 1, UNSEAL_BASE, records[0], SEAL_RECORD_BYTES)));
-    tick();
-    tick();
+    uint8_t later_run[32];
+    fill_pattern(later_run, 32, 99);
+    new_run(&p, later_run);
+    CHECK(offer_record(1, records[0]));
+    ticks(2);
     CHECK_EQ(dp_pop_tlp(A, got), 0);
     CHECK(csr_unseal_wanted(A, wanted));
     CHECK_BYTES(wanted, run_id, 32);
@@ -500,13 +539,11 @@ static void test_restore(void)
 
     /* What does not restore: an altered record, one of a run firmware has no key for, one of the wrong size. */
     records[2][100] ^= 1;
-    CHECK(dp_push_tlp(H, tlp, tlp_build_mwr(tlp, 0x0100, 2, UNSEAL_BASE, records[2], SEAL_RECORD_BYTES)));
+    CHECK(offer_record(2, records[2]));
     records[1][0] ^= 1;                                     /* another run id */
-    CHECK(dp_push_tlp(H, tlp, tlp_build_mwr(tlp, 0x0100, 3, UNSEAL_BASE, records[1], SEAL_RECORD_BYTES)));
+    CHECK(offer_record(3, records[1]));
     CHECK(dp_push_tlp(H, tlp, tlp_build_mwr(tlp, 0x0100, 4, UNSEAL_BASE, records[3], 64)));
-    for (unsigned t = 0; t < 6; t++) {
-        tick();
-    }
+    ticks(6);
     CHECK_EQ(dp_pop_tlp(A, got), 0);
     CHECK_EQ(A->n.unseal_failures, 1);                      /* the altered one; the next waits for its key */
     CHECK(csr_unseal_wanted(A, wanted));
@@ -515,6 +552,53 @@ static void test_restore(void)
     CHECK_EQ(A->n.unseal_failures, 3);
     CHECK_EQ(csr_alarms(A), ALARM_UNSEAL);
     CHECK_EQ(A->n.unsealed_records, 4 + 1);                 /* counters run from power-on */
+}
+
+/**
+ * A record sealed under a larger window is not restored beyond the present policy's sealed window: restore
+ * is not subject to the allow-list, so the guard holds it to the window itself.
+ */
+static void test_restore_stays_in_window(void)
+{
+    static uint8_t far[SEAL_RECORD_BYTES], near[SEAL_RECORD_BYTES];
+    policy_t       p, smaller;
+    tlp_info_t     info;
+    uint8_t        wanted[32], key[32], salt[4], later_run[32];
+
+    vector_policy(&p, 60000);                               /* a sealed window of 16 pages */
+    p.allow_count = 0;
+    start(&p, true);
+    CHECK(dp_push_tlp(A, tlp, sealed_write(0xC000, 64, 50)));   /* in its 13th page */
+    CHECK(dp_push_tlp(A, tlp, sealed_write(0x0040, 64, 51)));   /* in its first */
+    ticks(3 * ERA_CELLS / INTERVALS);
+    CHECK_EQ(dp_pop_tlp(H, got), 12 + SEAL_RECORD_BYTES);
+    memcpy(far, got + 12, SEAL_RECORD_BYTES);
+    CHECK_EQ(dp_pop_tlp(H, got), 12 + SEAL_RECORD_BYTES);
+    memcpy(near, got + 12, SEAL_RECORD_BYTES);
+
+    /* A later run, under a policy whose sealed window is 8 pages. */
+    smaller              = p;
+    smaller.sealed_bytes = 8 * 4096;
+    fill_pattern(later_run, 32, 98);
+    CHECK(new_run(&smaller, later_run));
+
+    CHECK(offer_record(1, near));
+    ticks(2);
+    CHECK_EQ(dp_pop_tlp(A, got), 0);                        /* the datapath asks for the earlier run's key */
+    CHECK(csr_unseal_wanted(A, wanted));
+    kdf10_seal_key(storage, run_id, key, salt);
+    csr_unseal_key_write(A, run_id, key, salt);
+    size_t n = dp_pop_tlp(A, got);                          /* inside the present window: restored */
+    CHECK_EQ(n, 12 + 64);
+    CHECK(tlp_parse(got, n, &info));
+    CHECK(info.address == RESTORE_BASE + 0x0040);
+
+    CHECK(offer_record(2, far));
+    ticks(6);
+    CHECK_EQ(dp_pop_tlp(A, got), 0);                        /* beyond it: refused, counted, alarmed */
+    CHECK_EQ(A->n.unseal_failures, 1);
+    CHECK_EQ(csr_alarms(A), ALARM_UNSEAL);
+    CHECK_EQ(A->n.unsealed_records, 1);
 }
 
 /**
@@ -555,10 +639,7 @@ static void test_allow_list(void)
     SEND(atomic(0x1B, 4, 12, 0xE0000000), false, true);                                     /* a DMWr elsewhere             */
     SEND(atomic(0x0D, 2, 13, BAR_BASE + 0xFC), false, true);                                /* a Swap running past the row  */
 #undef SEND
-    for (unsigned t = 0; t < 6; t++) {
-        tick();
-        tick();
-    }
+    ticks(12);
     unsigned passed = 0, refusals = 0;
     size_t   n;
     while ((n = dp_pop_tlp(A, got)) != 0) {
@@ -569,9 +650,7 @@ static void test_allow_list(void)
         CHECK_EQ(n, c[passed].n);
         passed++;
     }
-    for (unsigned t = 0; t < 6; t++) {
-        tick();
-    }
+    ticks(6);
     static const uint8_t refused_tags[] = { 2, 3, 5, 7, 9, 11, 12, 13 };
     while ((n = dp_pop_tlp(H, got)) != 0) {                 /* ... yet the refusals arrive: they are the guard's own */
         CHECK_EQ(n, 12);
@@ -605,9 +684,7 @@ static void test_refused_on_arrival(void)
     for (unsigned t = 0; t < TICKS; t++) {                  /* the accelerator takes nothing */
         CHECK(dp_push_tlp(H, tlp, tlp_build_mrd(tlp, 0x0100, (uint8_t)t, 0xE0000000, 1)));
         for (unsigned i = 0; i < WRITES_PER_TICK; i++, writes++) {
-            fill_pattern(payload, 1024, writes);
-            CHECK(dp_push_tlp(H, tlp, tlp_build_mwr(tlp, (uint16_t)writes, 0, BAR_BASE + 0x400 * (writes % 64),
-                                                    payload, 1024)));
+            CHECK(dp_push_tlp(H, tlp, bar_write(writes)));
         }
         tick();
         CHECK_EQ(H->to_tunnel.used, 0);                     /* all of it crossed: nothing waits for credit */
@@ -621,15 +698,7 @@ static void test_refused_on_arrival(void)
     CHECK_EQ(A->n.tlps_out, 0);
     CHECK_EQ(A->n.inbound_dropped, 0);
 
-    /* The accelerator takes them at last: every write, in order. */
-    for (unsigned w = 0; w < writes; w++) {
-        size_t n = dp_pop_tlp(A, got);
-        CHECK_EQ(n, WRITE_BYTES);
-        CHECK_EQ(load_u16_be(got + 4), (uint16_t)w);
-        fill_pattern(payload, 1024, w);
-        CHECK_BYTES(got + 12, payload, 1024);
-    }
-    CHECK_EQ(dp_pop_tlp(A, got), 0);
+    check_bar_writes(writes);                               /* the accelerator takes them at last, in order */
     CHECK_EQ(csr_alarms(A), ALARM_FILTER);
 }
 
@@ -692,9 +761,7 @@ static void test_dropped_when_full(void)
     unsigned sent = 0;
     for (unsigned t = 0; t < TICKS; t++) {                  /* the accelerator takes nothing */
         for (unsigned i = 0; i < PER_TICK; i++, sent++) {
-            fill_pattern(payload, 1024, sent);
-            CHECK(dp_push_tlp(H, tlp, tlp_build_mwr(tlp, (uint16_t)sent, 0, BAR_BASE + 0x400 * (sent % 64),
-                                                    payload, 1024)));
+            CHECK(dp_push_tlp(H, tlp, bar_write(sent)));
         }
         tick();
         CHECK_EQ(H->to_tunnel.used, 0);
@@ -707,16 +774,8 @@ static void test_dropped_when_full(void)
     CHECK_EQ(csr_alarms(A), 0);                             /* not an alarm: nothing the host may learn of */
     CHECK(dp_link_up(A) && dp_link_up(H));
 
-    /* The ones kept are the first that arrived, in order; then the queue takes new ones again. */
-    for (unsigned w = 0; w < kept; w++) {
-        size_t n = dp_pop_tlp(A, got);
-        CHECK_EQ(n, WRITE_BYTES);
-        CHECK_EQ(load_u16_be(got + 4), (uint16_t)w);
-        fill_pattern(payload, 1024, w);
-        CHECK_BYTES(got + 12, payload, 1024);
-    }
-    CHECK_EQ(dp_pop_tlp(A, got), 0);
-    CHECK(dp_push_tlp(H, tlp, test_mwr(tlp, BAR_BASE, 4, 7)));
+    check_bar_writes(kept);                                 /* the first that arrived, in order ... */
+    CHECK(dp_push_tlp(H, tlp, test_mwr(tlp, BAR_BASE, 4, 7)));   /* ... and then the queue takes new ones again */
     tick();
     CHECK_EQ(dp_pop_tlp(A, got), 12 + 16);
     CHECK_EQ(A->n.inbound_dropped, sent - kept);
@@ -842,15 +901,13 @@ static void test_places_after_restart(void)
 {
     policy_t   p;
     tlp_info_t info;
-    uint8_t    new_run[32], key[32], salt[4];
+    uint8_t    later_run[32];
     vector_policy(&p, 8000);                                /* the bucket starts empty */
     start(&p, true);
 
     CHECK(dp_push_tlp(A, tlp, sealed_write(0, 64, 1)));
     CHECK(dp_push_tlp(A, tlp, sealed_write(0, 64, 2)));
-    for (unsigned t = 0; t < 2 * ERA_CELLS / INTERVALS; t++) {
-        tick();
-    }
+    ticks(2 * ERA_CELLS / INTERVALS);
     for (unsigned i = 0; i < 2; i++) {
         size_t n = dp_pop_tlp(H, got);
         CHECK(n == 12 + SEAL_RECORD_BYTES && tlp_parse(got, n, &info));
@@ -862,26 +919,18 @@ static void test_places_after_restart(void)
     for (unsigned i = 0; i < 5; i++) {
         CHECK(dp_push_tlp(A, tlp, sealed_write(0x100 * i, 64, 10 + i)));
     }
-    tick();
-    tick();
+    ticks(2);
     CHECK_EQ(dp_pop_tlp(H, got), 0);
     CHECK(A->gov.held.used > 5 * SEAL_RECORD_BYTES);
-    csr_restart(A);
-    csr_restart(H);
 
-    fill_pattern(new_run, 32, 98);
-    CHECK(csr_policy_load(A, &p));
-    key_both(true);
-    kdf10_seal_key(storage, new_run, key, salt);
-    csr_seal_key_write(A, new_run, key, salt);
+    fill_pattern(later_run, 32, 98);
+    CHECK(new_run(&p, later_run));
     CHECK(dp_push_tlp(A, tlp, sealed_write(0, 64, 20)));
-    for (unsigned t = 0; t < 2 * ERA_CELLS / INTERVALS; t++) {
-        tick();
-    }
+    ticks(2 * ERA_CELLS / INTERVALS);
     size_t n = dp_pop_tlp(H, got);
     CHECK(n == 12 + SEAL_RECORD_BYTES && tlp_parse(got, n, &info));
     CHECK(info.address == SEALED_BASE + 2 * SEAL_RECORD_BYTES);        /* the next place: the five took none */
-    CHECK_BYTES(got + 12, new_run, 32);
+    CHECK_BYTES(got + 12, later_run, 32);
     CHECK(load_u64_be(got + 12 + 32) == 0);
 }
 
@@ -954,9 +1003,7 @@ static void test_seal_epochs(void)
                                       : sealed_write(0x100 * i, 64, 50 + i)));
     }
     CHECK_EQ(A->gov.seal_epoch, 1);
-    for (unsigned t = 0; t < 4 * ERA_CELLS / INTERVALS; t++) {
-        tick();
-    }
+    ticks(4 * ERA_CELLS / INTERVALS);
     for (unsigned i = 0; i < RECORDS; i++) {
         CHECK_EQ(dp_pop_tlp(H, got), 12 + SEAL_RECORD_BYTES);
         CHECK(load_u64_be(got + 12 + 32) == first + i);
@@ -967,12 +1014,9 @@ static void test_seal_epochs(void)
     /* Back in mixed order, so the guard needs epoch 1's key, then 0's, then 1's again. */
     static const unsigned back[RECORDS] = { 2, 0, 5, 1, 3, 4 };
     for (unsigned i = 0; i < RECORDS; i++) {
-        CHECK(dp_push_tlp(H, tlp, tlp_build_mwr(tlp, 0x0100, (uint8_t)i, UNSEAL_BASE, records[back[i]],
-                                                SEAL_RECORD_BYTES)));
+        CHECK(offer_record((uint8_t)i, records[back[i]]));
     }
-    for (unsigned t = 0; t < 12; t++) {
-        tick();
-    }
+    ticks(12);
     for (unsigned i = 0; i < RECORDS; i++) {
         bool   later = back[i] == RECORDS - 1;
         size_t n     = dp_pop_tlp(A, got);
@@ -987,12 +1031,57 @@ static void test_seal_epochs(void)
 
     /* A record's sequence names its epoch's key: moved into another epoch, it does not open. */
     store_u64_be(records[0] + 32, first + ((uint64_t)1 << SEAL_EPOCH_SHIFT));
-    CHECK(dp_push_tlp(H, tlp, tlp_build_mwr(tlp, 0x0100, 9, UNSEAL_BASE, records[0], SEAL_RECORD_BYTES)));
-    for (unsigned t = 0; t < 4; t++) {
-        tick();
-    }
+    CHECK(offer_record(9, records[0]));
+    ticks(4);
     CHECK_EQ(dp_pop_tlp(A, got), 0);
     CHECK_EQ(A->n.unseal_failures, 1);
+}
+
+/**
+ * SEAL_KEY is taken once a run.  A second write, of the same root or another, is refused and changes
+ * nothing, so the record sequence, and with it the nonces under the root, never starts again.
+ */
+static void test_seal_key_once(void)
+{
+    policy_t p;
+    uint8_t  key[32], salt[4], other_run[32];
+
+    vector_policy(&p, 60000);
+    start(&p, true);                                        /* writes the run's seal root */
+    CHECK(dp_push_tlp(A, tlp, sealed_write(0x0040, 64, 60)));
+    ticks(3 * ERA_CELLS / INTERVALS);
+    CHECK_EQ(dp_pop_tlp(H, got), 12 + SEAL_RECORD_BYTES);
+    CHECK_BYTES(got + 12, run_id, 32);
+    CHECK(load_u64_be(got + 12 + 32) == 0);
+
+    kdf10_seal_key(storage, run_id, key, salt);
+    CHECK(!csr_seal_key_write(A, run_id, key, salt));       /* the same root again */
+    fill_pattern(other_run, 32, 97);
+    kdf10_seal_key(storage, other_run, key, salt);
+    CHECK(!csr_seal_key_write(A, other_run, key, salt));    /* another run's */
+
+    CHECK(dp_push_tlp(A, tlp, sealed_write(0x0080, 64, 61)));
+    ticks(3 * ERA_CELLS / INTERVALS);
+    CHECK_EQ(dp_pop_tlp(H, got), 12 + SEAL_RECORD_BYTES);
+    CHECK_BYTES(got + 12, run_id, 32);                      /* still the first root's run ... */
+    CHECK(load_u64_be(got + 12 + 32) == 1);                 /* ... and its sequence ran on */
+
+    CHECK(new_run(&p, other_run));                          /* a new run takes one again */
+}
+
+/** A cap near 2^32 bytes an interval still refills the bucket to the burst: the sum is taken in 64 bits. */
+static void test_refill_does_not_wrap(void)
+{
+    policy_t p;
+    vector_policy(&p, UINT32_MAX);
+    p.release_intervals_per_era = 1;                        /* the whole cap in one interval */
+    start(&p, true);
+    CHECK_EQ(A->gov.refill, UINT32_MAX - RELEASE_PATTERN_CHARGE_BYTES);
+    CHECK_EQ(A->gov.interval_cells, ERA_CELLS);
+    for (unsigned interval = 1; interval <= 3; interval++) {
+        ticks(ERA_CELLS);
+        CHECK_EQ(A->gov.tokens, p.burst_bytes);             /* in 32 bits the second sum wrapped to less */
+    }
 }
 
 static const test_case_t tests[] = {
@@ -1004,6 +1093,7 @@ static const test_case_t tests[] = {
     TEST(test_sealed_records),
     TEST(test_order_is_kept),
     TEST(test_restore),
+    TEST(test_restore_stays_in_window),
     TEST(test_allow_list),
     TEST(test_refused_on_arrival),
     TEST(test_refusal_without_room),
@@ -1012,6 +1102,8 @@ static const test_case_t tests[] = {
     TEST(test_places_after_restart),
     TEST(test_intervals_round_up),
     TEST(test_seal_epochs),
+    TEST(test_seal_key_once),
+    TEST(test_refill_does_not_wrap),
 };
 
 TEST_MAIN(tests)

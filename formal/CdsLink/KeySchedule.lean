@@ -20,8 +20,8 @@ import CdsLink.Params
 Assumptions:
 
 * A key pair's contents are a function of its era (one pair is generated per era), so a table
-  slot is modelled by the era whose key it holds.
-* The `dk` table is modelled from the run's first era onwards.  The transmit thread may enter
+  slot is modeled by the era whose key it holds.
+* The `dk` table is modeled from the run's first era onward.  The transmit thread may enter
   its next era at any time (`tick`), and preparation runs at most one era ahead of it.
 * `key_choice_exact` assumes that the receiver holds an era key only for eras the sender
   prepared.  A genuine `CT` gives this, by the AEAD and `Symbolic.era_secret_agrees`.
@@ -31,9 +31,8 @@ namespace CdsLink.KeySchedule
 
 /-! ## Own decapsulation keys (`schedule_t.dks`, `core/src/schedule.c`) -/
 
-/-- The `dk` table, in which slot `i` holds the era whose key pair sits there, if any.  A key's
-contents are a function of its era (one is generated per era), so the era tag is all that
-matters. -/
+/-- The `dk` table: slot `i` holds the era whose key pair sits there, if any (see the first
+assumption above). -/
 structure Dk where
   slot     : Nat → Option Nat    -- slots 0..3
   prepared : Nat                 -- `prepared_era`
@@ -170,10 +169,10 @@ theorem dk_sound {e0 : Nat} {d : Dk} (h : DkReach (dkInit e0) d) (i j : Nat)
 
 `store` models `drain_keys` in `receiver.c`, which puts each key that the engine derived from a
 `CT` into slot `era mod 4`.  `retireKeys` models `retire_era_keys`, and `eraKey` models
-`era_key`.  The silence alarm wipes every key (`forget_era_keys`), and since the fix of finding
-11 the count alarm wipes those of eras up to the mark's, when none of the datagrams it counted was
-a fresh packet of the run.  That wipe is not modelled here, since it only removes keys;
-`Replay.junk_cannot_silence` and `Replay.stale_traffic_wipes_keys` show how often it happens. -/
+`era_key`.  Two alarms also wipe keys, which is not modeled here since it only removes them: the
+silence alarm wipes every key (`forget_era_keys`), and the count alarm wipes those of eras up to
+the mark's when none of the datagrams it counted was a fresh packet of the run.
+`Replay.junk_cannot_silence` and `Replay.stale_traffic_wipes_keys` show how often that happens. -/
 
 def keepEras : Nat := 4
 
@@ -222,9 +221,11 @@ inductive Key | k0 | era (g : Nat)
   deriving DecidableEq
 
 /-- The key under which the sender seals a row (`sender.c` `prepare`, `begin_era`).  Key rows
-are sealed under `K0`.  Data rows and repairs are sealed under the era key if one was made for
-the era, that is, if a peer `EK` was held when the era was prepared (`era.c` `engine_prepare`:
-`have_next && next_era == era`), and under `K0` otherwise. -/
+are sealed under `K0`.  Data rows and repairs are sealed under the era key when `prepared g`
+holds, and under `K0` otherwise.  `prepared` stands for two conditions: a peer `EK` was held
+when the era was prepared (`era.c` `engine_prepare`: `have_next && next_era == era`), and the
+carousel carrying that era's `CT` (the previous snapshot's) went out in full (`begin_era`'s
+`ct_out`). -/
 def senderKey (keyRows i g : Nat) (prepared : Nat → Bool) : Key :=
   if i < keyRows then .k0 else if prepared g then .era g else .k0
 

@@ -6,7 +6,7 @@
  * run (forgeries, copies, packets of an earlier run) go to a tray under the grid.
  *
  * The same grid has two views:
- *   wire    the page's opening view.  Every packet is one grey, as it is from outside; magenta is what the
+ *   wire    the page's opening view.  Every packet is one gray, as it is from outside; magenta is what the
  *           attacker did to it; the row under the grid is green where a block was delivered.
  *   inside  the X-ray.  What each packet carried and what the receiver did with it, the backward channel
  *           (Enclave to External) as a second grid, and the receiver's reasons for refusing.
@@ -30,15 +30,7 @@
   var BESIDE_MIN = 210;   /* the narrowest column the refusals may take beside that grid */
   var TITLE = 20;         /* a line of words over a grid or the tray */
 
-  /* "dropped by the attacker" -> "Dropped by the attacker." */
-  function sentence(text) {
-    text = String(text === null || text === undefined ? "" : text);
-    if (!text) return "";
-    return text.charAt(0).toUpperCase() + text.slice(1) + (/[.!?]$/.test(text) ? "" : ".");
-  }
-  function capital(text) { return sentence(text).replace(/\.$/, ""); }
-
-  /* ---- What a trace holds, shared by both lanes (so both lanes get the same layout) ---------------- */
+  /* ---- The trace's shape, taken over both lanes so that both get the same layout ------------------ */
 
   function shapeOf(trace, api) {
     if (trace._edgeShape) return trace._edgeShape;
@@ -87,7 +79,7 @@
   /* ---- Layout: a pure function of the host width, the trace's shape and the view ------------------- */
 
   /* The forward grid, the attacker's count and the tray sit in the same place in both views, so switching
-     views recolours the picture without moving it; the inside view (full) adds the backward grid and the
+     views recolors the picture without moving it; the inside view (full) adds the backward grid and the
      refusals below. */
   function layoutFor(w, S, full) {
     var L = { regions: [], height: 0, size: 8, pitch: 10, margin: 0 };
@@ -166,6 +158,7 @@
     var spyTried = null, spyOpened = null, spyLabel = "";   /* prefix counts over the rows */
     var focusKey = null, hoverKey = null;
     var captionMargin = null;
+    var sentence = api.sentence, capital = api.capital;
 
     var grid = api.canvas(host, { height: function (w) { layout = layoutFor(w, S, view === INSIDE); return layout.height; } });
 
@@ -324,8 +317,8 @@
         if (TRAY[r[C.wire]]) { tray.push(i); return; }
         if (r[C.blk] === null || r[C.blk] < 0 || r[C.idx] === null) return;
         var g = S[ch];
-        /* sendRow: the row at whose time the packet was sent (for a delayed one, the first row at or after
-           its send time); row: the row of its arrival, or of its loss */
+        /* row: the row of the packet's arrival or loss; sendRow: the row of its sending (for a delayed
+           packet, the last row at or before its send time) */
         var sendRow = i;
         if (r[C.wire] === "delayed" && r[C.sent] !== null) sendRow = api.upto(lane, r[C.sent]) - 1;
         cells[ch][r[C.blk] * g.m + r[C.idx]] = { row: i, sendRow: Math.max(0, sendRow), kind: r[C.kind], rebuiltRow: -1 };
@@ -380,9 +373,9 @@
 
     /* ---- Drawing.  style is "wire" or "inside": the view on the page, or the inside view under the lens ---- */
 
-    function cornerMark(ctx, x, y, s, colour) {
+    function cornerMark(ctx, x, y, s, color) {
       var d = Math.max(3, Math.round(s * 0.45));
-      ctx.fillStyle = colour;
+      ctx.fillStyle = color;
       ctx.beginPath();
       ctx.moveTo(x - 1, y - 1); ctx.lineTo(x - 1 + d, y - 1); ctx.lineTo(x - 1, y - 1 + d);
       ctx.closePath(); ctx.fill();
@@ -393,7 +386,7 @@
       return { shape: "slot", token: "line-2", corner: r[C.wire] === "delayed" && c.sendRow < n };
     }
 
-    /* from outside: one grey for every packet; magenta where the attacker dropped, altered, held or read one */
+    /* from outside: one gray for every packet; magenta where the attacker dropped, altered, held or read one */
     function wireState(c, n) {
       if (c.row >= n) return notYet(c, n);
       var r = lane.events.rows[c.row], wire = r[C.wire];
@@ -418,12 +411,6 @@
       return { shape: "filled", token: kindTok, corner: corner, faded: lost };
     }
 
-    function outline(ctx, x, y, size, focus) {
-      ctx.strokeStyle = api.color(focus ? "focus" : "ink");
-      ctx.lineWidth = focus ? 2 : 1.5;
-      ctx.strokeRect(x - 2, y - 2, size + 4, size + 4);
-    }
-
     /* box, when given, is the lens's bounding box: columns and cells outside it are skipped */
     function drawGrid(ctx, R, n, style, box) {
       var rows = lane.events.rows, g = S[R.ch], inside = style === INSIDE;
@@ -445,13 +432,13 @@
           if (box && (p.y + R.pitch < box.y0 || p.y - 2 > box.y1)) continue;
           if (!c) { api.shape(ctx, "slot", p.x, p.y, R.size, R.size, api.color("line-2")); continue; }
           var st = inside ? insideState(c, n, f) : wireState(c, n);
-          var colour = api.color(st.token);
-          if (st.faded) colour = api.alpha(colour, 0.35);
+          var color = api.color(st.token);
+          if (st.faded) color = api.alpha(color, 0.35);
           if (st.quiet) {
             ctx.fillStyle = api.alpha(api.color("ink-2"), 0.45);
             ctx.beginPath(); ctx.arc(p.x + R.size / 2, p.y + R.size / 2, Math.max(1.2, R.size * 0.18), 0, Math.PI * 2); ctx.fill();
           } else {
-            api.shape(ctx, st.shape, p.x, p.y, R.size, R.size, colour,
+            api.shape(ctx, st.shape, p.x, p.y, R.size, R.size, color,
               st.token === "k-repair" ? { edge: st.faded ? api.alpha(api.color("k-repair-edge"), 0.35) : api.color("k-repair-edge") } : null);
           }
           if (st.corner) cornerMark(ctx, p.x, p.y, R.size, api.color("attack"));
@@ -463,7 +450,7 @@
             ctx.strokeStyle = api.color("surface"); ctx.lineWidth = 1; ctx.stroke();
           }
           var key = R.ch + ":" + blk + ":" + idx;
-          if (focusKey === key || hoverKey === key) outline(ctx, p.x, p.y, R.size, focusKey === key);
+          if (focusKey === key || hoverKey === key) api.outline(ctx, p.x, p.y, R.size, focusKey === key);
         }
         /* the block's fate: from outside, delivered or not; inside, also whether it had to be rebuilt */
         if (decided) {
@@ -472,7 +459,7 @@
         } else {
           api.shape(ctx, "slot", x0 + R.size * 0.3, R.fateY + R.size * 0.3, R.size * 0.4, R.size * 0.4, api.color("line"));
         }
-        if (hoverKey === "fate:" + R.ch + ":" + blk) outline(ctx, x0, R.fateY, R.size, false);
+        if (hoverKey === "fate:" + R.ch + ":" + blk) api.outline(ctx, x0, R.fateY, R.size, false);
       }
     }
 
@@ -547,49 +534,36 @@
       }
     }
 
-    /* "Read by the attacker: 0 of 1,056 packets" */
+    /* a line of 13 px words in runs of their own weight and color: [[text, weight, token], ...] */
+    function writeRuns(ctx, x, y, runs) {
+      ctx.textBaseline = "top"; ctx.textAlign = "left";
+      runs.forEach(function (run) {
+        ctx.font = api.font(13, run[1], "body");
+        ctx.fillStyle = api.color(run[2]);
+        ctx.fillText(run[0], x, y);
+        x += ctx.measureText(run[0]).width;
+      });
+    }
+
+    /* "Read by the attacker: 0 of the 1,056 packets it tried" */
     function drawSpy(ctx, R, n) {
       var tried = spyTried[n], opened = spyOpened[n];
       if (!spyTried[spyTried.length - 1]) return;          /* nobody listens on this lane */
-      ctx.textBaseline = "top"; ctx.textAlign = "left";
-      ctx.font = api.font(13, 600, "body");
-      ctx.fillStyle = api.color("ink");
-      var head = (spyLabel || "Read by the attacker") + ": ", x = R.x0;
-      ctx.fillText(head, x, R.y + 1);
-      x += ctx.measureText(head).width;
-      ctx.font = api.font(13, 700, "body");
-      ctx.fillStyle = api.color(opened ? "attack" : "good");
-      ctx.fillText(api.fmt(opened), x, R.y + 1);
-      x += ctx.measureText(api.fmt(opened)).width;
-      ctx.font = api.font(13, 400, "body");
-      ctx.fillStyle = api.color("ink-2");
-      ctx.fillText(" of the " + api.fmt(tried) + " packets it tried", x, R.y + 1);
+      writeRuns(ctx, R.x0, R.y + 1, [
+        [(spyLabel || "Read by the attacker") + ": ", 600, "ink"],
+        [api.fmt(opened), 700, opened ? "attack" : "good"],
+        [" of the " + api.fmt(tried) + " packets it tried", 400, "ink-2"]]);
     }
 
     function drawTray(ctx, R, n, style) {
       var rows = lane.events.rows, inside = style === INSIDE;
       var shown = 0, taken = 0;
       for (var i = 0; i < tray.length; i++) if (tray[i] < n) { shown++; if (rows[tray[i]][C.rx] === "accepted") taken++; }
-      ctx.textBaseline = "top"; ctx.textAlign = "left";
-      if (!tray.length) {
-        ctx.font = api.font(13, 400, "body");
-        ctx.fillStyle = api.color("ink-2");
-        ctx.fillText("Nothing added on this wire.", R.x0, R.y + 1);
-      } else {
-        ctx.font = api.font(13, 600, "body");
-        ctx.fillStyle = api.color("ink");
-        var head = "Added by the attacker: " + api.fmt(shown);
-        ctx.fillText(head, R.x0, R.y + 1);
-        if (shown) {
-          var x = R.x0 + ctx.measureText(head).width;
-          ctx.font = api.font(13, 400, "body");
-          ctx.fillStyle = api.color("ink-2");
-          ctx.fillText(" · accepted by the receiver: ", x, R.y + 1);
-          x += ctx.measureText(" · accepted by the receiver: ").width;
-          ctx.font = api.font(13, 700, "body");
-          ctx.fillStyle = api.color(taken ? "attack" : "good");
-          ctx.fillText(api.fmt(taken), x, R.y + 1);
-        }
+      /* "Added by the attacker: 12 · accepted by the receiver: 0" */
+      if (!tray.length) writeRuns(ctx, R.x0, R.y + 1, [["Nothing added on this wire.", 400, "ink-2"]]);
+      else {
+        writeRuns(ctx, R.x0, R.y + 1, [["Added by the attacker: " + api.fmt(shown), 600, "ink"]].concat(shown ? [
+          [" · accepted by the receiver: ", 400, "ink-2"], [api.fmt(taken), 700, taken ? "attack" : "good"]] : []));
       }
       var ty = R.y + TITLE;
       for (var k = 0; k < tray.length; k++) {
@@ -605,7 +579,7 @@
           else api.shape(ctx, "crossed", px, py, R.size, R.size, api.color("ink-2"));
           cornerMark(ctx, px, py, R.size, api.color("attack"));
         }
-        if (hoverKey === "tray:" + k) outline(ctx, px, py, R.size, false);
+        if (hoverKey === "tray:" + k) api.outline(ctx, px, py, R.size, false);
       }
     }
 
@@ -687,15 +661,14 @@
 
   function hasTray(o) { for (var k in TRAY) if (o.wire[k]) return true; return false; }
   function anyRefused(o) { for (var k in REFUSED) if (o.rx[k]) return true; return false; }
-  function list(words) { return words.join(", ").replace(/, ([^,]*)$/, " or $1"); }
 
-  /* the opening view: grey is traffic, magenta is the attacker, the row under the grid is the result */
-  function wireLegend(trace) {
+  /* the opening view: gray is traffic, magenta is the attacker, the row under the grid is the result */
+  function wireLegend(trace, api) {
     var o = occursIn(trace), items = [{ shape: "filled", token: "sealed", label: "sealed packet" }], marked = [];
     if (o.wire.dropped) items.push({ shape: "hollow", token: "attack", label: "dropped by the attacker" });
     if (o.wire.altered) marked.push("altered");
     if (hasTray(o)) marked.push("added");
-    if (marked.length) items.push({ shape: "crossed", token: "attack", label: list(marked) + " by the attacker" });
+    if (marked.length) items.push({ shape: "crossed", token: "attack", label: api.orList(marked) + " by the attacker" });
     if (o.taken) items.push({ shape: "ringed", token: "attack", label: "the attacker's, accepted" });
     if (o.wire.delayed) items.push({ shape: "corner", token: "attack", label: "held back by the attacker" });
     if (o.spy.opened) items.push({ shape: "filled", token: "attack", label: "read by the attacker" });
@@ -705,7 +678,7 @@
   }
 
   /* the X-ray: what a packet carried, what the receiver did with it, what became of its block */
-  function insideLegend(trace) {
+  function insideLegend(trace, api) {
     var o = occursIn(trace), items = [], touched = [];
     ["data", "key", "fill", "repair"].forEach(function (k) {
       if (o.kind[k]) items.push({ shape: "filled", token: KIND_TOKEN[k], edge: k === "repair" ? "k-repair-edge" : null, field: "kind", id: k });
@@ -715,7 +688,7 @@
     if (o.wire.altered) touched.push("altered");
     if (o.wire.delayed) touched.push("held back");
     if (hasTray(o)) touched.push("added");
-    if (touched.length) items.push({ shape: "corner", token: "attack", label: list(touched) });
+    if (touched.length) items.push({ shape: "corner", token: "attack", label: api.orList(touched) });
     if (anyRefused(o)) items.push({ shape: "crossed", token: "bad", label: "refused" });
     if (o.fate.rebuilt) items.push({ shape: "ringed", token: "k-data", label: "rebuilt" });
     if (o.trayRx.duplicate || o.trayRx.late || o.trayRx["late-opened"]) items.push({ shape: "crossed", token: "ink-2", label: "copy discarded" });

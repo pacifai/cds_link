@@ -19,24 +19,25 @@
  *                   [--mode pq] [--cpu N] [--counter-file F] [--high-water-file F]
  *                   [--peer-pps N] [--exit-after-eof] < input > output
  *
- * --mode is pq, the quantum-safe exchange, and that is the default.  The
- * classical mode is deprecated and switched off: --mode classical is refused
- * unless the program was built with CLASSICAL_MODE on (constants.h section 8),
- * as the tests build it for their classical runs, which run only when asked
- * (`make CLASSICAL=1 link` in tests/).
+ * Options:
+ *   --mode         pq, the quantum-safe exchange, is the default.  The classical
+ *                  mode is deprecated: --mode classical is refused unless built
+ *                  with CLASSICAL_MODE (constants.h section 8), as the tests'
+ *                  classical runs are (`make CLASSICAL=1 link` in tests/).
+ *   --peer-pps     the other end's --pps.  It sets the era length of the channel
+ *                  this end receives (eras keep the preset's length in seconds,
+ *                  PROTOCOL-edge.md 3.1) and times the silence alarm.  Defaults
+ *                  to that channel's preset rate.
+ *   --key-file, --psk-share-file
+ *                  made by `python3 ../ref_python/secure_link.py --keygen DIR`.
+ *   --secret       derives every key from one phrase, as the Python reference
+ *                  does: testing only (the phrase can be guessed offline, and
+ *                  shows in `ps` until it is blanked).
+ *   --counter-file without it the counter starts from the clock, so replay
+ *                  protection does not survive a restart (5.1): testing only.
+ *   --insecure-k0-data  lets a peer with no partner send data under K0, for
+ *                  timing tests only.
  *
- * --peer-pps is the other end's packet rate, which must equal that end's
- * --pps: it sets the era length of the channel this end receives (eras keep
- * the preset's length in seconds at any rate, PROTOCOL-edge.md 3.1) and times the
- * silence alarm.  It defaults to the channel's preset rate.
- * Key files are made by `python3 ../ref_python/secure_link.py --keygen DIR`.
- * --secret PHRASE in place of the two files derives every key from one
- * phrase, as the Python reference's --secret: a testing convenience (the
- * phrase can be guessed offline, and is briefly visible in `ps` before it
- * is blanked).  --insecure-k0-data lets a peer with no partner send data
- * under K0, for timing tests only.  Without
- * --counter-file the counter starts from the clock, so replay protection
- * does not survive a restart (PROTOCOL-edge.md 5.1): testing only.
  * On Linux the transmit thread's real-time priority and locked memory
  * usually need root, CAP_SYS_NICE and CAP_IPC_LOCK, or matching ulimits.  On
  * macOS an ordinary user can have both.
@@ -95,6 +96,15 @@ static void usage(const char *program)
             program);
 }
 
+/** Removes `count` arguments starting at argv[at]. */
+static void remove_arguments(int *argc, char **argv, int at, int count)
+{
+    for (int j = at; j + count < *argc; j++) {
+        argv[j] = argv[j + count];
+    }
+    *argc -= count;
+}
+
 /**
  * Finds "--name VALUE" in the arguments and removes the pair.
  *
@@ -105,10 +115,7 @@ static bool take_option(int *argc, char **argv, const char *name, const char **v
     for (int i = 1; i < *argc; i++) {
         if (strcmp(argv[i], name) == 0 && i + 1 < *argc) {
             *value = argv[i + 1];
-            for (int j = i; j + 2 < *argc; j++) {
-                argv[j] = argv[j + 2];
-            }
-            *argc -= 2;
+            remove_arguments(argc, argv, i, 2);
             return true;
         }
     }
@@ -120,10 +127,7 @@ static bool take_flag(int *argc, char **argv, const char *name)
 {
     for (int i = 1; i < *argc; i++) {
         if (strcmp(argv[i], name) == 0) {
-            for (int j = i; j + 1 < *argc; j++) {
-                argv[j] = argv[j + 1];
-            }
-            *argc -= 1;
+            remove_arguments(argc, argv, i, 1);
             return true;
         }
     }
@@ -367,6 +371,10 @@ int main(int argc, char **argv)
         usage(argv[0]);
         return 2;
     }
+    /* A reader of standard output that goes away must not kill the process, which would skip peer_stop
+     * (the final high-water mark, the keys wiped): the write fails with EPIPE instead, and the receiver
+     * ends the run. */
+    signal(SIGPIPE, SIG_IGN);
     int started = peer_start(&peer, &config);
     secure_zero(passphrase, sizeof passphrase);      /* the keys are derived: the phrase is no longer needed */
     if (started != 0) {

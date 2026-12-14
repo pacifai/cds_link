@@ -4,7 +4,7 @@ CDSDemo.addTrace({
   "blurb":"A quantum computer plus the pre-shared key reads classical mode; quantum-safe mode stays sealed.",
   "explain":{
     "attacker":"The attacker records the traffic and holds the pre-shared key, and a quantum computer gives it every X25519 secret. The recorder stands in for the computer by reading those secrets out of the receiving end.",
-    "defence":"In classical mode every era key rests on X25519 alone. In quantum-safe mode the keys also need ML-KEM-768 exchanges and a secret held only in the two ends' key files.",
+    "defense":"In classical mode every era key rests on X25519 alone. In quantum-safe mode the keys also need ML-KEM-768 exchanges and a secret held only in the two ends' key files.",
     "why":"Classical mode is the documented gap: once X25519 falls, a recording plus the pre-shared key is enough. Quantum-safe mode closes it.",
     "spec":"SPEC/PROTOCOL-edge.md, section 5.6"},
   "recorded":{"seed":32,"mode":"classical beside quantum-safe","params":[

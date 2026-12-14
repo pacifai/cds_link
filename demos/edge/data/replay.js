@@ -4,8 +4,8 @@ CDSDemo.addTrace({
   "blurb":"The attacker sends packets twice and replays some later. Each is delivered once.",
   "explain":{
     "attacker":"The attacker sends every packet of blocks 2 to 13 twice, keeps the first 40, and replays them one by one from block 20 on.",
-    "defence":"A packet's counter fixes its place. A copy of a packet already held is opened and discarded; one from a block already delivered is set aside unopened.",
-    "why":"The receiver remembers what it holds and how far delivery has got, so no byte is delivered twice. A copy costs it one decryption at most.",
+    "defense":"A packet's counter fixes its place. A copy of a packet already held is opened and discarded; one from a block already delivered is set aside unopened.",
+    "why":"The receiver remembers what it holds and how far delivery has progressed, so no byte is delivered twice. A copy costs it one decryption at most.",
     "spec":"SPEC/PROTOCOL-edge.md, section 4.2"},
   "recorded":{"seed":18,"mode":"quantum-safe","params":[
       {"label":"Packet size","value":"1,024 bytes forward, 256 backward"},

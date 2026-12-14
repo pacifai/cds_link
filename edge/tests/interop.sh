@@ -1,21 +1,20 @@
 #!/bin/sh
 # interop.sh -- the C peer against the Python reference (../../ref_python),
-# in both directions.  Each run pairs one C peer with one
-# Python peer (pipe_tool.py, one end of the link as a raw byte pipe), pipes
-# a file through the link in one direction, and compares what comes out.
-# Both peers send all the time, so every run also exercises the key
-# exchange over the reverse channel; the forward runs last several eras.
+# in both directions.  Each run pairs one C peer with one Python peer
+# (pipe_tool.py, one end of the link as a raw byte pipe), pipes a file
+# through the link one way, and compares what comes out.  Both peers send
+# all the time, so every run also exercises the key exchange over the
+# reverse channel; the forward runs last several eras.
 #
 #   ./interop.sh ./cdslink                       quantum-safe mode
 #   ./interop.sh ./cdslink_classical classical   classical mode (`make CLASSICAL=1 interop`)
 #
-# The modes to run follow the program's path; with none named it is pq.
-# Classical mode is deprecated and switched off, so it runs only when named,
-# and needs a C program built with the switch on (constants.h section 8).
+# Modes to run are named after the program's path (default: pq).  Classical
+# mode is deprecated and switched off, so it runs only when named, and needs
+# a C program built with the switch on (constants.h section 8).
 #
-# The C --role is the opposite of the Python's, so their channels agree:
-# the enclave sends the backward channel and receives the forward one, the
-# external the reverse.
+# The two peers always take opposite roles: the enclave sends the backward
+# channel and receives the forward one, the external the reverse.
 #
 # Needs a Python with numpy, cryptography and kyber-py.  Set PY to that
 # interpreter; it defaults to the venv the vectors were generated with.

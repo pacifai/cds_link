@@ -1,8 +1,8 @@
 /*
  * chacha20poly1305.c -- ChaCha20-Poly1305 AEAD: seal and open packets.
  *
- * See chacha20poly1305.h.  RFC 8439 §2.6 (the one-time
- * key) and §2.8 (the construction).
+ * See chacha20poly1305.h.  RFC 8439 §2.6 (the one-time key) and §2.8 (the
+ * construction).
  *
  * How it works.  Authenticated encryption with associated data (AEAD) keeps
  * a message secret and detects any change to it.  Its inputs are a 32-byte
@@ -122,7 +122,6 @@ bool chacha20poly1305_open(const uint8_t key[AEAD_KEY_BYTES], const uint8_t nonc
     uint8_t expected[AEAD_TAG_BYTES];
     compute_tag(key, nonce, aad, aad_len, ciphertext, length, expected);
 
-    /* Constant-time compare: a forger must not learn how many tag bytes were right. */
     bool ok = ct_equal(expected, tag, AEAD_TAG_BYTES);
     secure_zero(expected, sizeof expected);
     if (!ok) {

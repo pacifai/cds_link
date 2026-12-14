@@ -16,6 +16,9 @@
  *     softguard host        --secret PHRASE --connect 127.0.0.1:9100 --tlp-in a.tlp --tlp-out b.tlp
  *     softguard accelerator --secret PHRASE --listen 9100            --tlp-in c.tlp --tlp-out d.tlp
  *
+ * --listen PORT listens on the loopback address only; --listen HOST:PORT on
+ * HOST (0.0.0.0:PORT for every IPv4 address).
+ *
  * One cell goes out every cell time whatever is offered (--cells-per-second,
  * 200 by default: the model's AES-GCM is a readable reference, not a fast
  * one).  Events and alarms go to stderr.  `softguard --help` lists the options.
@@ -67,16 +70,18 @@ static const char *const USAGE =
     "  --secret PHRASE              every key from one phrase, the same at both ends (testing only)\n"
     "  --key-file F --share-file F  this guard's key file and the second PSK share (tools/guard_keygen)\n"
     "the hop to the other guard (one of)\n"
-    "  --listen PORT                wait for the other guard on this TCP port\n"
+    "  --listen [HOST:]PORT         wait for the other guard on this TCP port, on HOST (default 127.0.0.1)\n"
     "  --connect HOST:PORT          connect to it\n"
     "the local side\n"
     "  --tlp-in FILE                TLPs to carry to the far side, back to back (default: standard input)\n"
-    "  --tlp-out FILE               TLPs arriving from the far side (default: standard output)\n"
+    "  --tlp-out FILE               TLPs arriving from the far side, mode 0600, not through a symlink\n"
+    "                               (default: standard output)\n"
     "clock\n"
     "  --cells-per-second N         cell times per second, 1 to 1000 (default 200)\n"
     "  --era-cells N                cell times per era (default: one second's worth)\n"
     "  --bringup-cells N            cell times per era while under the bootstrap key (default: an eighth of an era)\n"
-    "  --grace N                    eras a key may be kept when the next is late (default 5)\n"
+    "  --grace N                    eras a key may be kept when the next is late (default 5); a key's\n"
+    "                               1 + N eras must stay within one AES-GCM key's limit\n"
     "  --duration SECONDS           stop after this long (default: run until interrupted)\n"
     "policy, accelerator guard (default: the wire profile, which meters and filters nothing)\n"
     "  --guarded                    the guarded profile: outbound sealed or metered, inbound by allow-list;\n"
@@ -85,7 +90,9 @@ static const char *const USAGE =
     "  --intervals N                release intervals per era (default 64, at most the era's cell times)\n"
     "  --sealed-window BASE:BYTES   host addresses that receive sealed records (whole 4 KiB pages)\n"
     "  --unseal-window BASE:BYTES:RESTORE   where the host writes records back (whole 4 KiB pages), and\n"
-    "                               where their data goes (4 KiB aligned)\n"
+    "                               where their data goes (4 KiB aligned); a record is restored only\n"
+    "                               if it fits in --sealed-window; either window needs a storage key\n"
+    "                               (--secret, or storage-key in --key-file)\n"
     "  --allow KINDS:BASE:BYTES     an allow-list row; KINDS from r (read) w (write) c (completion)\n"
     "                               f (configuration) m (message) i (I/O) a (atomic: FetchAdd, Swap,\n"
     "                               CAS, deferrable write); BYTES 0 for any address\n"
@@ -311,9 +318,16 @@ static bool parse_options(int argc, char **argv, options_t *o)
         if (guarded.release_intervals_per_era > o->fw.era_cells) {
             guarded.release_intervals_per_era = o->fw.era_cells;
         }
+        guarded.era_cells = o->fw.era_cells;            /* the cap is per era: the hash names the era */
         o->fw.policy = guarded;
     } else {
         policy_wire(&o->fw.policy);
+    }
+    if ((1 + (uint64_t)o->fw.grace_eras) * o->fw.era_cells > KEY_CELLS_MAX) {
+        fprintf(stderr, "softguard: an era key would seal (1 + %u grace) x %u cells, past the %llu one AES-GCM key "
+                        "may: give fewer --era-cells or a smaller --grace\n", o->fw.grace_eras, o->fw.era_cells,
+                (unsigned long long)KEY_CELLS_MAX);
+        return false;
     }
     if ((o->secret == NULL) == (o->key_file == NULL) || (o->key_file != NULL && o->share_file == NULL)) {
         fprintf(stderr, "softguard: give --secret, or --key-file and --share-file\n");
@@ -349,19 +363,23 @@ static int open_hop(const options_t *o)
     memset(&hints, 0, sizeof hints);
     hints.ai_family   = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    if (o->connect_to != NULL) {
-        const char *colon = strrchr(o->connect_to, ':');
-        if (colon == NULL || (size_t)(colon - o->connect_to) >= sizeof host) {
-            fprintf(stderr, "softguard: --connect needs HOST:PORT\n");
+    const char *address = o->connect_to != NULL ? o->connect_to : o->listen_port;
+    const char *colon   = strrchr(address, ':');
+    if (colon != NULL) {
+        if ((size_t)(colon - address) >= sizeof host) {
+            fprintf(stderr, "softguard: %s: host name too long\n", address);
             return -1;
         }
-        memcpy(host, o->connect_to, (size_t)(colon - o->connect_to));
-        host[colon - o->connect_to] = '\0';
+        memcpy(host, address, (size_t)(colon - address));
+        host[colon - address] = '\0';
         port = colon + 1;
+    } else if (o->connect_to != NULL) {
+        fprintf(stderr, "softguard: --connect needs HOST:PORT\n");
+        return -1;
     } else {
-        hints.ai_flags = AI_PASSIVE;
+        strcpy(host, "127.0.0.1");                      /* the loopback address unless a host is named */
     }
-    int err = getaddrinfo(o->connect_to != NULL ? host : NULL, port, &hints, &list);
+    int err = getaddrinfo(host, port, &hints, &list);
     if (err != 0) {
         fprintf(stderr, "softguard: %s\n", gai_strerror(err));
         return -1;
@@ -423,6 +441,13 @@ static void on_event(void *context, fw_event_t event)
     fprintf(stderr, "softguard %s %8.3f s  %s\n", report.role, now_seconds() - report.started, fw_event_name(event));
 }
 
+static void report_peer_gone(const options_t *o)
+{
+    if (!o->quiet) {
+        fprintf(stderr, "softguard %s: the other guard has gone\n", report.role);
+    }
+}
+
 static void print_summary(const options_t *o)
 {
     csr_counters_t n;
@@ -479,6 +504,7 @@ int main(int argc, char **argv)
                  ? session_identity((const uint8_t *)o.secret, strlen(o.secret), o.role, MODE_PQ1024, &id)
                  : session_load_keys(o.key_file, o.share_file, o.role, MODE_PQ1024, &id);
     if (!keys_ok) {
+        secure_zero(&id, sizeof id);
         fprintf(stderr, "softguard: no keys\n");
         return 1;
     }
@@ -489,16 +515,26 @@ int main(int argc, char **argv)
         } else {
             o.fw.have_storage_key = session_read_key_field(o.key_file, "storage-key", o.fw.storage_key);
         }
+        if (!o.fw.have_storage_key && o.fw.policy.profile == POLICY_GUARDED
+            && (o.fw.policy.sealed_bytes != 0 || o.fw.policy.unseal_bytes != 0)) {
+            /* Without it the guard would seal nothing: the sealed window's writes would leave as readable output. */
+            secure_zero(&id, sizeof id);
+            fprintf(stderr, "softguard: %s has no valid storage-key line, and the policy has a sealed or unseal "
+                            "window: a guard without a storage key can neither seal nor restore\n", o.key_file);
+            return 1;
+        }
     }
 
     report.role  = role_name(o.role);
     report.quiet = o.quiet;
-    if (!guard_init(&guard, &o.fw, &id, os_random, NULL)) {
+    bool init_ok = guard_init(&guard, &o.fw, &id, os_random, NULL);
+    secure_zero(&id, sizeof id);
+    secure_zero(o.fw.storage_key, sizeof o.fw.storage_key);         /* fw_init keeps its own copy */
+    if (!init_ok) {
         fprintf(stderr, "softguard: this configuration cannot work: a bring-up era needs at least %d cell times, an era "
                         "at least three bring-up eras\n", 2 * CTRL_QUEUE_SLOTS);
         return 2;
     }
-    secure_zero(&id, sizeof id);
     guard.fw.on_event = on_event;
     if (o.role == ROLE_ACCELERATOR && !o.quiet) {
         uint8_t hash[POLICY_HASH_BYTES];
@@ -510,13 +546,15 @@ int main(int argc, char **argv)
 
     /* The local side and the hop. */
     int in_fd  = o.tlp_in != NULL ? open(o.tlp_in, O_RDONLY) : STDIN_FILENO;
-    int out_fd = o.tlp_out != NULL ? open(o.tlp_out, O_WRONLY | O_CREAT | O_TRUNC, 0644) : STDOUT_FILENO;
+    int out_fd = o.tlp_out != NULL ? open(o.tlp_out, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600) : STDOUT_FILENO;
     if (in_fd < 0 || out_fd < 0) {
         perror(in_fd < 0 ? o.tlp_in : o.tlp_out);
+        fw_wipe(&guard.fw);
         return 1;
     }
     int hop = open_hop(&o);
     if (hop < 0) {
+        fw_wipe(&guard.fw);
         return 1;
     }
 
@@ -524,6 +562,7 @@ int main(int argc, char **argv)
     const double period = 1.0 / o.cells_per_second;
     double       next   = report.started;
     bool         in_open = true;
+    bool         head_refused = false;      /* the first TLP of local_in was offered while the link was down */
     uint64_t     in_offset = 0;
 
     while (!stop_requested && (o.duration <= 0 || now_seconds() - report.started < o.duration)) {
@@ -545,9 +584,7 @@ int main(int argc, char **argv)
         if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
             ssize_t n = read(hop, hop_in + hop_in_have, sizeof hop_in - hop_in_have);
             if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
-                if (!o.quiet) {
-                    fprintf(stderr, "softguard %s: the other guard has gone\n", report.role);
-                }
+                report_peer_gone(&o);
                 break;
             }
             if (n > 0) {
@@ -582,9 +619,14 @@ int main(int argc, char **argv)
                 local_have = used;
                 break;
             }
-            if (local_have - used < length || !dp_push_tlp(&guard.dp, local_in + used, length)) {
+            if (local_have - used < length || (head_refused && !dp_link_up(&guard.dp))) {
+                break;                      /* not all here yet; or refused once, and counted: it waits for the link */
+            }
+            if (!dp_push_tlp(&guard.dp, local_in + used, length)) {
+                head_refused = head_refused || !dp_link_up(&guard.dp);
                 break;
             }
+            head_refused = false;
             used += length;
         }
         memmove(local_in, local_in + used, local_have - used);
@@ -622,9 +664,7 @@ int main(int argc, char **argv)
             if (n > 0) {
                 hop_out_left -= (size_t)n;
             } else if (n < 0 && errno != EAGAIN && errno != EINTR) {
-                if (!o.quiet) {
-                    fprintf(stderr, "softguard %s: the other guard has gone\n", report.role);
-                }
+                report_peer_gone(&o);
                 break;
             }
         }

@@ -1,6 +1,6 @@
 /*
  * test_pair.c -- two whole guards, datapath model and control plane, joined
- * cell for cell in this process (guard_test.h): the behaviour of
+ * cell for cell in this process (guard_test.h): the behavior of
  * SPEC/PROTOCOL-guard.md sections 4 and 5 end to end.  Bring-up from HELLO
  * to era keys; data both ways; a new key every era; restarts from either
  * side; what happens when a key is late or the firmware stops; the policy
@@ -20,11 +20,17 @@ enum { ERA = 64, BRINGUP = 16, UP_WITHIN = 4 * BRINGUP };
 static pair_t  P;
 static uint8_t tlp[TLP_BYTES_MAX], got[TLP_BYTES_MAX];
 
+/* The default configurations of a host guard and an accelerator guard. */
+static void default_configs(fw_config_t *h, fw_config_t *a)
+{
+    pair_default_config(h, ROLE_HOST);
+    pair_default_config(a, ROLE_ACCELERATOR);
+}
+
 static void start(uint32_t seed)
 {
     fw_config_t h, a;
-    pair_default_config(&h, ROLE_HOST);
-    pair_default_config(&a, ROLE_ACCELERATOR);
+    default_configs(&h, &a);
     CHECK(pair_start(&P, &h, &a, "pair test passphrase", seed));
 }
 
@@ -107,8 +113,7 @@ static void test_firmware_delay(void)
     };
     for (unsigned c = 0; c < sizeof CASES / sizeof CASES[0]; c++) {
         fw_config_t h, a;
-        pair_default_config(&h, ROLE_HOST);
-        pair_default_config(&a, ROLE_ACCELERATOR);
+        default_configs(&h, &a);
         h.era_cells         = a.era_cells         = LONG_ERA;
         h.bringup_era_cells = a.bringup_era_cells = SHORT_ERA;
         CHECK(pair_start(&P, &h, &a, "firmware delay", 30 + c));
@@ -254,8 +259,7 @@ static void test_late_key(void)
 {
     for (unsigned grace = 0; grace <= 2; grace += 2) {
         fw_config_t h, a;
-        pair_default_config(&h, ROLE_HOST);
-        pair_default_config(&a, ROLE_ACCELERATOR);
+        default_configs(&h, &a);
         h.grace_eras = a.grace_eras = grace;
         CHECK(pair_start(&P, &h, &a, "late key", 5 + grace));
         CHECK(pair_run_until_up(&P, UP_WITHIN));
@@ -340,8 +344,8 @@ static void test_no_peer(void)
     CHECK(!P.g[HOST]->fw.keyed && !P.g[HOST]->dp.tx.cur.valid);
 
     /*
-     * The accelerator guard heard the host and took its echo... of nothing: the host never heard it,
-     * so no HELLO echoed the accelerator's nonce and it is not keyed either.
+     * The accelerator guard heard the host's HELLO, but the host never heard the accelerator's, so no
+     * HELLO echoed the accelerator's nonce and it is not keyed either.
      */
     CHECK(!P.g[ACC]->fw.keyed);
     P.hook[ACC] = NULL;                                     /* the wire is mended */
@@ -354,9 +358,9 @@ static void test_policy_report(void)
 {
     fw_config_t h, a;
     uint8_t     hash[POLICY_HASH_BYTES];
-    pair_default_config(&h, ROLE_HOST);
-    pair_default_config(&a, ROLE_ACCELERATOR);
+    default_configs(&h, &a);
     policy_guarded_default(&a.policy);
+    a.policy.era_cells      = a.era_cells;
     a.policy.allow_count    = 1;
     a.policy.allow[0].kinds = TLP_MWR | TLP_MRD | TLP_CPL;
     policy_hash(&a.policy, hash);
@@ -403,9 +407,9 @@ static void test_seal_and_restore_across_runs(void)
     static uint8_t records[RECORDS][SEAL_RECORD_BYTES], data[256];
     fw_config_t    h, a;
     tlp_info_t     info;
-    pair_default_config(&h, ROLE_HOST);
-    pair_default_config(&a, ROLE_ACCELERATOR);
+    default_configs(&h, &a);
     policy_guarded_default(&a.policy);
+    a.policy.era_cells    = a.era_cells;
     a.policy.sealed_base  = SEALED;
     a.policy.sealed_bytes = 64 * 4096;
     a.policy.unseal_base  = UNSEAL;
@@ -499,8 +503,29 @@ static void test_configuration_checks(void)
     CHECK(!fw_init(&fw, &cfg, &id, &dp, test_rng_bytes, &rng));
     pair_default_config(&cfg, ROLE_ACCELERATOR);
     policy_guarded_default(&cfg.policy);
+    cfg.policy.era_cells = cfg.era_cells;
+    CHECK(fw_init(&fw, &cfg, &id, &dp, test_rng_bytes, &rng));
     cfg.policy.burst_bytes = 100;                           /* a policy the datapath would refuse */
     CHECK(!fw_init(&fw, &cfg, &id, &dp, test_rng_bytes, &rng));
+    policy_guarded_default(&cfg.policy);
+    cfg.policy.era_cells = cfg.era_cells * 2;               /* a policy for longer eras: its cap would come twice as fast */
+    CHECK(!fw_init(&fw, &cfg, &id, &dp, test_rng_bytes, &rng));
+
+    /* One era key seals cells for 1 + grace eras, and must stay within AES-GCM's limit (KEY_CELLS_MAX). */
+    pair_default_config(&cfg, ROLE_HOST);
+    cfg.era_cells         = ERA_CELLS_GEN5_X16;
+    cfg.bringup_era_cells = ERA_CELLS_GEN5_X16 / BRINGUP_ERA_DIVISOR;
+    cfg.grace_eras        = GRACE_ERAS_GEN5;
+    CHECK(fw_init(&fw, &cfg, &id, &dp, test_rng_bytes, &rng));
+    cfg.grace_eras        = GRACE_ERAS_GEN5 + 1;
+    CHECK(!fw_init(&fw, &cfg, &id, &dp, test_rng_bytes, &rng));
+    cfg.era_cells         = 2 * ERA_CELLS_GEN5_X16;          /* at least a Gen6 era */
+    cfg.grace_eras        = GRACE_ERAS_GEN6;
+    CHECK(fw_init(&fw, &cfg, &id, &dp, test_rng_bytes, &rng));
+    cfg.grace_eras        = UINT32_MAX;                     /* 1 + grace would wrap to 0 in 32 bits */
+    CHECK(!fw_init(&fw, &cfg, &id, &dp, test_rng_bytes, &rng));
+    fw_datapath_config(&cfg, &dc);
+    CHECK(dc.key_cells_max == ((uint64_t)UINT32_MAX + 1) * cfg.era_cells);
 }
 
 static const test_case_t tests[] = {

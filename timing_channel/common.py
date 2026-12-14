@@ -12,6 +12,7 @@ Pure stdlib. Core pieces:
 """
 from __future__ import annotations
 import collections
+import json
 import math
 import random
 import secrets
@@ -27,6 +28,12 @@ def check_carrier_count(n_carriers: int) -> None:
     if n_carriers > MAX_CARRIERS:
         raise ValueError(f"this run needs {n_carriers:,} carriers, more than the {MAX_CARRIERS:,} the "
                          f"2-byte carrier index can number: use a smaller --payload-bytes, or more bits per carrier")
+
+
+def send_json(w, msg) -> None:
+    """Write one JSON line to the control connection (a text file object) and flush it."""
+    w.write(json.dumps(msg) + "\n")
+    w.flush()
 
 
 # --------------------------------------------------------------------------- #
@@ -175,13 +182,24 @@ def capacity_bits(width: int, p_bit_error: float) -> float:
     return width * (1.0 - binary_entropy(p_bit_error))
 
 
+def _erased(y) -> bool:
+    """A received digit that marks an erased (lost) carrier: None or negative."""
+    return y is None or y < 0
+
+
+def _shuffled(col: list, seed: int) -> list:
+    """`col` shuffled by a fixed seed: received digits detached from what was sent."""
+    out = list(col)
+    random.Random(seed).shuffle(out)
+    return out
+
+
 def blahut_arimoto(rows: dict, tol: float = 1e-3, max_iter: int = 2000) -> float:
-    """Capacity in bits of the discrete memoryless channel whose input x has the output
-    distribution rows[x] ({output: probability}), by the Blahut-Arimoto iteration.  Every step
-    brackets the capacity: it lies between log2(sum_x p(x) 2^D(x)) and max_x D(x), D(x) the
-    divergence of row x from the output distribution p induces.  The least upper end seen is
-    returned, once the bracket is narrower than tol or after max_iter steps, so the figure is never
-    below the capacity of `rows`."""
+    """Capacity in bits of the discrete memoryless channel with output distribution rows[x]
+    ({output: probability}) for input x, by the Blahut-Arimoto iteration.  Each step brackets the
+    capacity between log2(sum_x p(x) 2^D(x)) and max_x D(x), D(x) being the divergence of row x
+    from the output distribution.  Returns the lowest upper bound seen (so never below the true
+    capacity), once the bracket is narrower than tol or after max_iter steps."""
     xs = list(rows)
     if len(xs) < 2:
         return 0.0
@@ -212,33 +230,28 @@ def channel_rows(sent_col: list, recv_col: list) -> dict:
     some symbols are erased more often than others."""
     counts: dict = collections.defaultdict(collections.Counter)
     for x, y in zip(sent_col, recv_col):
-        counts[x][-1 if y is None or y < 0 else y] += 1
+        counts[x][-1 if _erased(y) else y] += 1
     return {x: {y: c / sum(ys.values()) for y, c in ys.items()} for x, ys in counts.items()}
 
 
 def capacity_measured(sent_col: list, recv_col: list, seed: int = 0) -> tuple:
-    """(capacity, chance) in bits per carrier of the channel a run measured: the Blahut-Arimoto
-    capacity of its confusion matrix, the frequencies of what was received for each symbol sent.
+    """(capacity, chance) in bits per carrier: the Blahut-Arimoto capacity of the run's confusion
+    matrix (what was received for each symbol sent).
 
-    The capacity of frequencies from a finite run errs upward: a few carriers per symbol read
-    chance agreement as structure, so a channel that carries nothing measures as carrying some.
-    `chance` is the size of that error: the same figure for the received column shuffled against
-    the sent one (fixed seed), which keeps the alphabet and the number of carriers and destroys
-    whatever the channel carried.  The capacity is not reduced by it: as a leak figure it errs on
-    the high side."""
+    On a finite run this errs upward: chance agreement looks like structure, so even a channel that
+    carries nothing measures above zero.  `chance` estimates that bias: the same figure with the
+    received column shuffled against the sent one.  The capacity is not reduced by it, so as a leak
+    figure it errs on the high side."""
     n = min(len(sent_col), len(recv_col))
     sent, recv = list(sent_col[:n]), list(recv_col[:n])
     cap = blahut_arimoto(channel_rows(sent, recv))
-    shuffled = list(recv)
-    random.Random(seed).shuffle(shuffled)
-    chance = blahut_arimoto(channel_rows(sent, shuffled))
+    chance = blahut_arimoto(channel_rows(sent, _shuffled(recv, seed)))
     return cap, chance
 
 
-# A run too short for its alphabet cannot show a channel's structure: the confusion matrix of n
-# carriers has at most n distinct values in it, so its capacity cannot exceed log2 of those, and a
-# padded size or a jittered gap looks no different from noise.  Such a run measures nothing about
-# the channel above that, and the figure for the dimension is log2(M), the most it could carry.
+# A run too short for its alphabet cannot show the channel's structure: with few carriers per value
+# the measured capacity is capped near log2(distinct values seen).  Such a dimension is scored at
+# log2(M), the most it could carry.
 CARRIERS_PER_VALUE = 10           # fewer carriers than this per distinct value: the run is short
 SHORT_MARGIN = 0.25               # bits: an estimate this close to log2(values) is at the ceiling
 
@@ -250,21 +263,19 @@ def run_too_short(sent_col: list, recv_col: list, measured: float, M: int) -> bo
     n = min(len(sent_col), len(recv_col))
     if n == 0:
         return True
-    k = min(len(set(sent_col[:n])), len({-1 if y is None or y < 0 else y for y in recv_col[:n]}))
+    k = min(len(set(sent_col[:n])), len({-1 if _erased(y) else y for y in recv_col[:n]}))
     return k < M and n < CARRIERS_PER_VALUE * k and measured >= math.log2(k) - SHORT_MARGIN
 
 
 def capacity_bitwise(width: int, sent_col: list, recv_col: list) -> float:
-    """Capacity (bits/carrier) of a `width`-bit field as `width` binary symmetric channels, each
-    bit position with its own measured error rate, over the carriers received and scaled by the
-    fraction received (an erased carrier is an erasure, not `width` bit flips).  Bits that a path
-    rewrites cost only themselves: a field whose top half survives scores half its width, where one
-    error rate for the whole field would score it near zero.  The finite-run error is upward, as
-    for capacity_measured (1 - H2 of a measured rate exceeds it on average)."""
+    """Capacity (bits/carrier) of a `width`-bit field as `width` binary symmetric channels, one per
+    bit position with its own measured error rate, scaled by the fraction of carriers received
+    (an erased carrier is an erasure, not `width` bit flips).  So a field whose top half survives
+    scores half its width.  Like capacity_measured, a finite run errs upward."""
     n = min(len(sent_col), len(recv_col))
     flips, received = [0] * width, 0
     for x, y in zip(sent_col[:n], recv_col[:n]):
-        if y is None or y < 0:
+        if _erased(y):
             continue
         diff = (int(x) ^ int(y)) & ((1 << width) - 1)
         received += 1
@@ -350,34 +361,32 @@ def score_dimension(dim: dict, sent_col: list, recv_col: list, seed: int = 0) ->
         width = param
         bit_errs = 0              # every bit not delivered correctly, an erased carrier's included
         for x, y in zip(sent, recv):
-            if y is None or y < 0:
+            if _erased(y):
                 bit_errs += width
             else:
                 bit_errs += bin((int(x) ^ int(y)) & ((1 << width) - 1)).count("1")
         ber = bit_errs / (n * width) if n else 1.0
-        shuffled = list(recv)
-        random.Random(seed).shuffle(shuffled)
         return {"name": dim["name"], "raw_bits": float(width), "err": ber, "err_label": "BER",
                 "cap_bits": capacity_bitwise(width, sent, recv),
-                "chance_bits": capacity_bitwise(width, sent, shuffled), "short": False}
+                "chance_bits": capacity_bitwise(width, sent, _shuffled(recv, seed)), "short": False}
 
 
 # --------------------------------------------------------------------------- #
 # Dimension categories -- let the CLI toggle whole groups (timing / header
-# storage fields / behaviours) without hand-listing every dimension. This is
+# storage fields / behaviors) without hand-listing every dimension. This is
 # the single source of truth for which dimension belongs to which group.
 # --------------------------------------------------------------------------- #
 TIMING_DIMS = ["timing"]
 
 # "Header storage fields" = dimensions that hide data in a header/size *value*
-# (as opposed to timing, a symbol channel, or behaviours, which are packet
+# (as opposed to timing, a symbol channel, or behaviors, which are packet
 # actions). This is exactly the set the --header-fields toggle turns on/off.
 STORAGE_FIELD_DIMS = {
     "udp": ["length"],                                   # datagram-size channel
     "tcp": ["ipid", "seq", "window", "urg", "dscp"],     # IP/TCP header fields
 }
 
-BEHAVIOUR_DIMS = {
+BEHAVIOR_DIMS = {
     "udp": [],                                           # need raw sockets; n/a here
     "tcp": ["rst", "retx", "frag"],
 }
@@ -399,10 +408,10 @@ def _expand_group(arg, universe):
     return picked, unknown
 
 
-def resolve_enabled(mode, use_timing, header_fields, behaviours):
+def resolve_enabled(mode, use_timing, header_fields, behaviors):
     """Build the ordered 'enabled' dimension list from group toggles.
 
-    header_fields / behaviours each accept 'all' | 'none' | comma-list | None.
+    header_fields / behaviors each accept 'all' | 'none' | comma-list | None.
     Returns (enabled, warnings). The enabled list is what build_dimensions()
     consumes, so turning header fields on/off here is all it takes.
     """
@@ -416,9 +425,9 @@ def resolve_enabled(mode, use_timing, header_fields, behaviours):
         warnings.append(f"header field {u!r} not available in {mode} mode; ignored")
     enabled += hf
 
-    bh, unknown = _expand_group(behaviours, BEHAVIOUR_DIMS.get(mode, []))
+    bh, unknown = _expand_group(behaviors, BEHAVIOR_DIMS.get(mode, []))
     for u in unknown:
-        warnings.append(f"behaviour {u!r} not available in {mode} mode; ignored")
+        warnings.append(f"behavior {u!r} not available in {mode} mode; ignored")
     enabled += bh
 
     if not enabled:

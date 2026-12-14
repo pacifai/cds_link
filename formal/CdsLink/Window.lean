@@ -7,10 +7,9 @@ block that already holds `k` symbols is delivered rather than discarded.
 
 The receiver keeps `W + 1` slots, where `W = REORDER_WINDOW`.  When a packet arrives for a block
 more than `W` blocks past the head (`next`), `rx_window_insert` moves the head forward, dropping
-blocks as it goes.  Before the fix (R1 of the external assessment, finding 7 in
-`formal/README.md`), it dropped every block it passed, whether complete or not;
-`old_insert_can_drop_complete` is the counterexample.  Now it stops when the head is complete
-and returns `RX_DRAIN_FIRST`.  The receiver then drains the window (`rx_window_next`) and
+blocks as it goes.  It used to drop every block it passed, complete or not (finding 7 in
+`formal/README.md`; counterexample `old_insert_can_drop_complete`).  Now it stops when the head
+is complete and returns `RX_DRAIN_FIRST`.  The receiver then drains the window (`rx_window_next`) and
 retries the insert.
 
 The model keeps only what the loop reads: the head, the highest block seen, and the number of
@@ -26,7 +25,7 @@ symbols each block holds.  The flag `waited` stands for the loss timeout of `rx_
 * `old_insert_can_drop_complete`: the previous loop pushed out a block holding `k`
   symbols, and from the same state the new loop asks for a drain instead.
 
-Not modelled: the two other ways the window moves.  A rejoin (a packet more than
+Not modeled: the two other ways the window moves.  A rejoin (a packet more than
 `REJOIN_BLOCKS` blocks past `high_block`) and the adoption of a run both restart the window with
 `rx_window_reset`, which clears it without draining it, so a complete block still waiting there
 is lost.  The theorems above are about the insert and the drain only.
@@ -144,7 +143,7 @@ theorem drain_first_head_delivered (k W b : Nat) (waited : Bool) :
         exact ih (advance s) h
     · simp [insertLoop, hfar] at h
 
-/-- A small instance of the assessment's case, with `k = 2` and `W = 1`.  Block 0 holds one
+/-- A small instance of finding 7, with `k = 2` and `W = 1`.  Block 0 holds one
 symbol and is incomplete.  Block 1 holds two, so it is complete and waits behind block 0.  Then a
 packet of block 5 arrives. -/
 def example0 : Win :=

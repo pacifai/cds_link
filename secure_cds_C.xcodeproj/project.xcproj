@@ -43,7 +43,7 @@
         "PRODUCT_NAME": "$(TARGET_NAME)",
       },
       "build-tool-path": "/usr/bin/make",
-      "build-tool-arguments": "$(ACTION:default=test)",
+      "build-tool-arguments": "$(ACTION:default=short-tests)",
     }, {
       "name": "guard",
       "id": "78659A6C30B5C69700B80B17",

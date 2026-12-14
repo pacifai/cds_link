@@ -24,7 +24,7 @@ results cover it.
 Counters in the model are unbounded, whereas the C stops: `choose_first_counter` refuses to
 start when the counter in the file is within one reserve plus one era of 2^64.  Without
 `--counter-file`, the first counter comes from the wall clock (`wall_clock_ns`) and nothing
-is reserved; that mode is not modelled.
+is reserved; that mode is not modeled.
 -/
 
 namespace CdsLink.Counter

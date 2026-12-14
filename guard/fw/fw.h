@@ -7,18 +7,20 @@
  * exchange (core/schedule.c, as the edge link), the hand-over from each key
  * to the next, and the alarms.  It reaches the datapath only through csr.h.
  *
+ * Two states:
+ *
  *   HELLO   the transmit lane has no key and sends this guard's HELLO.
- *           When the peer's nonce is heard, the run id and K0 follow, and
- *           the receive lane is given its K0.  When the peer shows it holds
- *           this guard's nonce (its HELLO echoes it, or one of its cells opens),
- *           the transmit lane is given its K0 and the run is
- *   KEYED   Eras are counted on the datapath's clock: short ones while this
- *           guard still sends under K0, full ones after.  Each era this
- *           guard publishes an EK for the direction it receives; answers the
- *           peer's newest EK with a CT, which carries the next key of the
- *           direction it sends; and arms that key at the next era boundary
- *           once the peer's READY says its receive lane holds it.  A key not
- *           confirmed within its era is replaced by the next era's.
+ *           Once the peer's nonce is heard, the run id and K0 (the bring-up
+ *           key) are derived and the receive lane gets its K0.  Once the peer
+ *           shows it holds this guard's nonce (its HELLO echoes it, or one of
+ *           its cells opens), the transmit lane gets its K0: the run is keyed.
+ *   KEYED   eras are counted on the datapath's clock: short ones while this
+ *           guard still sends under K0, full ones after.  Each era this guard
+ *           publishes an EK (ML-KEM encapsulation key) for the direction it
+ *           receives, answers the peer's newest EK with a CT (ciphertext)
+ *           that carries the next key of the direction it sends, and arms
+ *           that key at the next era boundary once the peer's READY confirms
+ *           it.  A key not confirmed within its era gives way to the next.
  *
  * A run ends, and the next begins from a fresh nonce, when the datapath
  * raises a fatal alarm, when the peer's HELLO shows it has started over,
@@ -131,10 +133,11 @@ void fw_datapath_config(const fw_config_t *cfg, dp_config_t *out);
  * @param cfg             its configuration; copied
  * @param id              the long-term secrets, from session_identity or session_load_keys with
  *                        MODE_PQ1024; copied
- * @param dp              the datapath, already initialised with fw_datapath_config
+ * @param dp              the datapath, already initialized with fw_datapath_config
  * @param random          the source of randomness
  * @param random_context  passed to it
- * @return false if the configuration cannot work (era lengths, or a policy the datapath refuses)
+ * @return false if the configuration cannot work (era lengths, a key that would seal more than
+ *         KEY_CELLS_MAX cells in 1 + grace eras, or a policy the datapath refuses)
  */
 bool fw_init(fw_t *fw, const fw_config_t *cfg, const identity_t *id, datapath_t *dp,
              fw_random_fn random, void *random_context);

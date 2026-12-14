@@ -126,6 +126,11 @@ def anchor(title):
     return "".join(out)
 
 
+def number(x):
+    """A counter's value: integers with thousands separators."""
+    return "{:,}".format(x) if isinstance(x, int) else str(x)
+
+
 def verdict_word(outcome):
     return {"gap": "known gap", "known-gap": "known gap"}.get(outcome, outcome)
 
@@ -226,7 +231,7 @@ def demo_page(demo, data, tabs, title):
             v.get("detail", ""),
             "",
         ]
-        for label, key in (("What the attacker does", "attacker"), ("How the link responds", "defence"),
+        for label, key in (("What the attacker does", "attacker"), ("How the link responds", "defense"),
                            ("Why that is enough", "why")):
             if ex.get(key):
                 lines += ["**%s.** %s" % (label, ex[key]), ""]
@@ -244,9 +249,8 @@ def demo_page(demo, data, tabs, title):
                 if r is None:
                     continue
                 a_val, r_val = c.get("final"), r.get("final")
-                fmt = (lambda x: "{:,}".format(x) if isinstance(x, int) else str(x))
                 mark = " ◀" if a_val != r_val else ""
-                rows.append("| %s | %s | %s%s |" % (cell(c["label"]), fmt(r_val), fmt(a_val), mark))
+                rows.append("| %s | %s | %s%s |" % (cell(c["label"]), number(r_val), number(a_val), mark))
             if rows:
                 lines += ["| Counter | %s | %s |" % (cell(ref["label"]), cell(att["label"])), "|---|---:|---:|"] + rows
                 lines += ["", "<sub>◀ differs from the untouched run.</sub>", ""]

@@ -33,6 +33,7 @@ def pattern(length, seed):
     return out[:length]
 
 
+# memory_header and total_bytes mirror ref_python/guard_ref.py, copied so that this tool needs only Python.
 def memory_header(with_data, requester, tag, address, words):
     wide = address > 0xFFFFFFFF
     head = bytes([((2 if with_data else 0) | (1 if wide else 0)) << 5, 0, (words >> 8) & 3, words & 0xFF])

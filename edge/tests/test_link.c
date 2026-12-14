@@ -162,6 +162,13 @@ static void note(const char *fmt, ...)
     va_end(args);
 }
 
+/** A test could not be set up: counts as a failure, with the reason as a note. */
+static void setup_failed(const char *why)
+{
+    checks_failed++;
+    note("%s", why);
+}
+
 static void section(const char *fmt, ...)
 {
     va_list args;
@@ -754,7 +761,7 @@ static void check_rate_and_spacing(const received_t *r, const timing_t *t, int s
     double lo = (double)RATE_PPS * (1 - RATE_TOLERANCE), hi = (double)RATE_PPS * (1 + RATE_TOLERANCE);
     row(t->tick_rate > lo && t->tick_rate < hi, "The counter advanced %.2f ticks a second (want: %.0f to %.0f).",
         t->tick_rate, lo, hi);
-    row(t->counter_not_increasing == 0, "The counter went backwards %d times (want: 0).", t->counter_not_increasing);
+    row(t->counter_not_increasing == 0, "The counter went backward %d times (want: 0).", t->counter_not_increasing);
     uint64_t missed = t->missed_ticks > excused_ticks ? t->missed_ticks - excused_ticks : 0;
     row(missed <= t->ticks * MISSED_FRACTION_MAX, "%llu of %llu ticks had no packet, excluding any deliberate stall "
         "(allowed: %g%%).", (unsigned long long)missed, (unsigned long long)t->ticks, MISSED_FRACTION_MAX * 100);
@@ -802,8 +809,7 @@ static void test_steady_rate(void)
     received_t *r = new_received(TOTAL_BYTES);
     int status;
     if (run_single_peer(TOTAL_BYTES, 0, 0, r, &status) != 0) {
-        checks_failed++;
-        note("The peer could not be run (real-time priority or locked memory denied?).");
+        setup_failed("The peer could not be run (real-time priority or locked memory denied?).");
         free_received(r);
         return;
     }
@@ -824,8 +830,7 @@ static void test_data_and_dummy_timing_match(void)
     /* Feed the whole stream in small timed chunks: the stream often underflows, so data
      * symbols and decoys both arrive in quantity, interleaved finely in time. */
     if (run_single_peer(TOTAL_BYTES, 0, 1, r, &status) != 0) {
-        checks_failed++;
-        note("The peer could not be run.");
+        setup_failed("The peer could not be run.");
         free_received(r);
         return;
     }
@@ -859,8 +864,7 @@ static void test_stall_drops_missed_ticks(void)
     received_t *r = new_received(TOTAL_BYTES);
     int status;
     if (run_single_peer(TOTAL_BYTES, 1, 0, r, &status) != 0) {
-        checks_failed++;
-        note("The peer could not be run.");
+        setup_failed("The peer could not be run.");
         free_received(r);
         return;
     }
@@ -1488,8 +1492,7 @@ static void test_end_to_end_both_channels(void)
         e2e_t e;
         section("%s, %s mode", runs[i].what, link_mode_id == MODE_PQ ? "quantum-safe" : "classical");
         if (run_pair(runs[i].sender, PASSPHRASE, link_mode, runs[i].total, runs[i].pace_us, &transparent, &e) != 0) {
-            checks_failed++;
-            note("The peers could not be run.");
+            setup_failed("The peers could not be run.");
             continue;
         }
         check_exits(&e);
@@ -1512,8 +1515,7 @@ static void test_wrong_passphrase_delivers_nothing(void)
     memset(&e, 0, sizeof e);
     e.sender_max_s = 10;
     if (run_pair(ROLE_EXTERNAL, "not the " PASSPHRASE, link_mode, E2E_FWD_BYTES / 4, 0, NULL, &e) != 0) {
-        checks_failed++;
-        note("The peers could not be run.");
+        setup_failed("The peers could not be run.");
         return;
     }
     section("The two peers");
@@ -1545,8 +1547,7 @@ static void test_silence_raises_stall_alarm(void)
     e2e_t e;
     memset(&e, 0, sizeof e);
     if (e2e_open(&e, ROLE_ENCLAVE, PASSPHRASE, link_mode, NULL) != 0) {
-        checks_failed++;
-        note("The receiving peer could not be run.");
+        setup_failed("The receiving peer could not be run.");
         return;
     }
     /* The sending peer, fed nothing: key rows and decoys at the forward rate. */
@@ -1554,8 +1555,7 @@ static void test_silence_raises_stall_alarm(void)
                          .dest = e.recv_port, .pps = E2E_FWD_PPS, .stdin_fd = -1, .stdout_fd = -1 };
     pid_t sender = spawn_peer(&spec);
     if (sender < 0) {
-        checks_failed++;
-        note("The sending peer could not be run.");
+        setup_failed("The sending peer could not be run.");
         e2e_close(&e);
         free_e2e(&e);
         return;
@@ -1609,8 +1609,7 @@ static void test_adversary_within_budget(void)
         section("%s", runs[i].what);
         attack.budget = channel_for(runs[i].sender, true)->r;    /* the channel this sender sends */
         if (run_pair(runs[i].sender, PASSPHRASE, link_mode, runs[i].total, 0, &attack, &e) != 0) {
-            checks_failed++;
-            note("The peers could not be run.");
+            setup_failed("The peers could not be run.");
             continue;
         }
         note_relay(&e.relay);
@@ -1635,8 +1634,7 @@ static void test_loss_beyond_budget_is_one_hole(void)
     attack_t attack = { .burst_block = 2 * ch->era_blocks + 6, .burst_len = ch->r + 1 };
     e2e_t e;
     if (run_pair(ROLE_EXTERNAL, PASSPHRASE, link_mode, E2E_FWD_BYTES, 0, &attack, &e) != 0) {
-        checks_failed++;
-        note("The peers could not be run.");
+        setup_failed("The peers could not be run.");
         return;
     }
     note_relay(&e.relay);
@@ -1652,8 +1650,7 @@ static void test_loss_at_budget_is_repaired(void)
     attack_t attack = { .burst_block = 2 * ch->era_blocks + 6, .burst_len = ch->r };   /* the same block, r packets */
     e2e_t e;
     if (run_pair(ROLE_EXTERNAL, PASSPHRASE, link_mode, E2E_FWD_BYTES, 0, &attack, &e) != 0) {
-        checks_failed++;
-        note("The peers could not be run.");
+        setup_failed("The peers could not be run.");
         return;
     }
     note_relay(&e.relay);
@@ -1685,8 +1682,7 @@ static void test_old_run_is_not_replayed(void)
     attack_t    inject = { .burst_block = -1, .inject = &rec };
     e2e_t e;
     if (e2e_open(&e, ROLE_ENCLAVE, PASSPHRASE, link_mode, NULL) != 0) {
-        checks_failed++;
-        note("The receiving peer could not be run.");
+        setup_failed("The receiving peer could not be run.");
         return;
     }
     section("Run A, every packet recorded by the relay");
@@ -1697,8 +1693,7 @@ static void test_old_run_is_not_replayed(void)
     note("%u packets of run A injected.", e.relay.injected_old);
     e2e_close(&e);
     if (!ok) {
-        checks_failed++;
-        note("A sending peer could not be run.");
+        setup_failed("A sending peer could not be run.");
         free_e2e(&e);
         return;
     }
@@ -1724,8 +1719,7 @@ static void test_unknown_run_costs_no_more_than_a_bad_tag(void)
     if (run_pair(ROLE_EXTERNAL, PASSPHRASE, link_mode, RUN_BYTES, 0, &none, &base) != 0 ||
         run_pair(ROLE_EXTERNAL, PASSPHRASE, link_mode, RUN_BYTES, 0, &bad_tag, &tag) != 0 ||
         run_pair(ROLE_EXTERNAL, PASSPHRASE, link_mode, RUN_BYTES, 0, &bogus, &run) != 0) {
-        checks_failed++;
-        note("The peers could not be run.");
+        setup_failed("The peers could not be run.");
         return;
     }
     section("Delivery under the floods");
@@ -1765,8 +1759,7 @@ static void test_persisted_counters_survive_restarts(void)
     char counter_file[] = "/tmp/cdslink-counter-XXXXXX", high_file[] = "/tmp/cdslink-high-XXXXXX";
     int cfd = mkstemp(counter_file), hfd = mkstemp(high_file);
     if (cfd < 0 || hfd < 0) {
-        checks_failed++;
-        note("Could not make the counter files.");
+        setup_failed("Could not make the counter files.");
         return;
     }
     close(cfd); close(hfd);
@@ -1776,8 +1769,7 @@ static void test_persisted_counters_survive_restarts(void)
     section("Run A: sending peer with --counter-file, receiving peer with --high-water-file");
     if (e2e_open(&a, ROLE_ENCLAVE, PASSPHRASE, link_mode, high_file) != 0 ||
         e2e_send(&a, RUN_BYTES, 0, 0, &record, counter_file) != 0) {
-        checks_failed++;
-        note("The peers could not be run.");
+        setup_failed("The peers could not be run.");
         return;
     }
     e2e_close(&a);
@@ -1798,8 +1790,7 @@ static void test_persisted_counters_survive_restarts(void)
     section("Both restart; run B with every packet of run A replayed into it");
     if (e2e_open(&b, ROLE_ENCLAVE, PASSPHRASE, link_mode, high_file) != 0 ||
         e2e_send(&b, RUN_BYTES, RUN_BYTES, 0, &inject, counter_file) != 0) {
-        checks_failed++;
-        note("The peers could not be run.");
+        setup_failed("The peers could not be run.");
         free_e2e(&a);
         return;
     }

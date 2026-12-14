@@ -6,9 +6,9 @@ The model covers one direction, between the firmware `S` of the sending guard an
 `prepare_era` puts before the CT, and that `READY` echoes back.  There are two queues.  Both
 deliver in order and lose nothing within a run, since a lost cell ends the run (`Tunnel`):
 
-* the queue towards `R`, in the cell stream, carries `ct id` (a CT carrying key `id`) and
+* the queue toward `R`, in the cell stream, carries `ct id` (a CT carrying key `id`) and
   `sw id` (the first cell under key `id`, which tells the receive lane to move to its next key);
-* the queue towards `S` carries `READY id`.
+* the queue toward `S` carries `READY id`.
 
 The steps follow `fw.c` and `datapath.c`:
 
@@ -49,9 +49,9 @@ Results about the datapath (`dp_tx_cell`, `key_cells_max`):
 
 `fw_datapath_config` sets `key_cells_max` to `(1 + grace_eras) · era_cells`, the figure that
 `Params.grace_fits_usage_limit` checks.  With no grace eras (`GRACE_ERAS_GEN7`) that is exactly
-one era of cells.  `era_boundary` counts each era from the firmware pass that notices the
-boundary.  So if firmware notices a boundary late, the datapath wipes the key and the run ends
-(`ALARM_KEY_EXHAUSTED`).  The bound still holds, at the cost of the run.
+one era of cells.  Since `era_boundary` starts each era when firmware notices the boundary, a
+late firmware pass makes the datapath wipe the key and end the run (`ALARM_KEY_EXHAUSTED`): the
+bound still holds, at the cost of the run.
 -/
 
 namespace CdsLink.Guard.KeySwitch
@@ -367,8 +367,7 @@ The transmit lane counts the cells it has sealed since its key was armed, and wi
 the count reaches `key_cells_max`.  That bounds the cells *per arming*.  It bounds the cells
 *per key* only if no key is armed twice, because a key armed again starts a fresh count
 (`rearm_exceeds`).  The lane below records, as ghost state, which key each arming installed and
-which key sealed each cell.  That lets the per-key bound be stated and proved
-(`cells_per_key_le`), and `armed_nodup` above shows that the hand-over arms each key only once. -/
+which key sealed each cell, so that the per-key bound can be stated (`cells_per_key_le`). -/
 
 /-- A transmit lane, over one run.  `key` and `count` are the datapath's state; `armed` and
 `cells` are ghost history. -/

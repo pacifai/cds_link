@@ -2,10 +2,8 @@
  * bytes.h -- byte-order, rotation and constant-time helpers shared by every
  * module in this library.
  *
- * The functions are `static inline` so that this header can be included from
- * any number of source files without a separate .c file (as util.h does in
- * edge).  Each is a few lines of shifts and masks: the form a
- * hardware description would take.
+ * The functions are `static inline`, so the header needs no .c file.  Each
+ * is a few lines of shifts and masks.
  */
 
 #ifndef BYTES_H
@@ -233,7 +231,6 @@ static inline uint8_t ct_equal_mask(const uint8_t *a, const uint8_t *b, size_t l
  */
 static inline void secure_zero(void *p, size_t length)
 {
-    // avoid memset so that the compiler doesn't optimize it out
     volatile uint8_t *v = (volatile uint8_t *)p;
     for (size_t i = 0; i < length; i++) {
         v[i] = 0;

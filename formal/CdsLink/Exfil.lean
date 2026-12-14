@@ -23,11 +23,9 @@ exfiltration bound"):
 **The model.**  The sender sends one packet per *tick* (`sender.c` `sender_thread`).  A *symbol*
 is what the malware puts into one data row: either nothing (the row then carries a decoy) or up
 to `A = appPerSymbol` bytes.  Under A1, choosing symbols is the malware's only way to influence
-the sender.  (In the C, `build_block` fills all of a block's data rows from the stream when it
-builds the block: `stream_take` gives each row up to `app_per_symbol` bytes, or `T_DUMMY` when
-the stream is empty, and `prepare` then seals each row at its tick.  The model lets every symbol
-depend on every packet sent before it.  That gives the malware more choice than the C does, not
-less.)  So each packet is a function of:
+the sender.  (The C fills a whole block's data rows at once, in `build_block`, and seals each row
+at its tick.  The model instead lets every symbol depend on every packet sent before it, which
+gives the malware more choice than the C does, not less.)  So each packet is a function of:
 
 * the *environment*: everything the malware does not choose, fixed for the run (keys, the
   hardware's randomness, the peer's input, an accomplice's or a path attacker's replies);

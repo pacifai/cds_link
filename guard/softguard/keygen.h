@@ -23,6 +23,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/types.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -31,45 +32,125 @@
 #include "mlkem1024.h"
 #include "x25519.h"
 
-static inline void keygen_hex_line(FILE *f, const char *name, const uint8_t *value, size_t length)
+/*
+ * A key file being written.  Not stdio: its buffer would leave secret hex in the heap.  Lines are
+ * formatted into `buffer`, on the stack of the caller, and written out with write().
+ */
+typedef struct {
+    int     fd;
+    bool    ok;
+    size_t  used;
+    char    buffer[256];
+} keygen_file_t;
+
+static inline void keygen_flush(keygen_file_t *f)
 {
-    fprintf(f, "%s ", name);
-    for (size_t i = 0; i < length; i++) {
-        fprintf(f, "%02x", value[i]);
+    for (size_t done = 0; f->ok && done < f->used; ) {
+        ssize_t n = write(f->fd, f->buffer + done, f->used - done);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        f->ok = n > 0;
+        done += n > 0 ? (size_t)n : 0;
     }
-    fputc('\n', f);
+    f->used = 0;
 }
 
-/* Creates a file that must not exist yet, readable by its owner only. */
-static inline FILE *keygen_create(const char *directory, const char *name)
+static inline void keygen_char(keygen_file_t *f, char c)
 {
-    char path[1024];
-    snprintf(path, sizeof path, "%s/%s", directory, name);
-    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
-    if (fd < 0) {
+    if (f->used == sizeof f->buffer) {
+        keygen_flush(f);
+    }
+    f->buffer[f->used++] = c;
+}
+
+static inline void keygen_text(keygen_file_t *f, const char *text)
+{
+    for (; *text != '\0'; text++) {
+        keygen_char(f, *text);
+    }
+}
+
+static inline void keygen_hex_line(keygen_file_t *f, const char *name, const uint8_t *value, size_t length)
+{
+    static const char HEX[] = "0123456789abcdef";
+    keygen_text(f, name);
+    keygen_text(f, " ");
+    for (size_t i = 0; i < length; i++) {
+        keygen_char(f, HEX[value[i] >> 4]);
+        keygen_char(f, HEX[value[i] & 15]);
+    }
+    keygen_text(f, "\n");
+}
+
+/* Creates a file that must not exist yet, readable by its owner only.  Sets path; false if it cannot. */
+static inline bool keygen_create(keygen_file_t *f, const char *directory, const char *name, char path[1024])
+{
+    int n = snprintf(path, 1024, "%s/%s", directory, name);
+    memset(f, 0, sizeof *f);
+    f->fd = -1;
+    if (n < 0 || n >= 1024) {
+        fprintf(stderr, "%s/%s: path too long\n", directory, name);   /* not a key file under a cut-off name */
+        return false;
+    }
+    f->fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (f->fd < 0) {
         if (errno == EEXIST) {
             fprintf(stderr, "%s: already exists, and key files are never overwritten\n", path);
         } else {
             perror(path);
         }
-        return NULL;
+        return false;
     }
-    return fdopen(fd, "w");
+    f->ok = true;
+    return true;
+}
+
+/* Writes out what is buffered, syncs the file to disk and closes it; wipes the buffer.  False on any error. */
+static inline bool keygen_close(keygen_file_t *f, const char *path)
+{
+    keygen_flush(f);
+    bool ok = f->ok && fsync(f->fd) == 0;
+    ok = close(f->fd) == 0 && ok;
+    if (!ok) {
+        fprintf(stderr, "%s: could not be written\n", path);
+    }
+    secure_zero(f, sizeof *f);
+    return ok;
+}
+
+/* Syncs the directory, so that the new files' names are on disk as well as their contents. */
+static inline bool keygen_sync_directory(const char *directory)
+{
+    int  fd = open(directory, O_RDONLY);
+    bool ok = fd >= 0 && fsync(fd) == 0;
+    if (fd >= 0) {
+        close(fd);
+    }
+    if (!ok) {
+        perror(directory);
+    }
+    return ok;
 }
 
 /**
  * Writes host.key, accelerator.key and psk-share-b.key into a directory that does not hold them yet.
+ * If any cannot be written, those it did create are removed.
  *
  * @param directory       where; it must exist
  * @param random          the source of randomness
  * @param random_context  passed to it
- * @return true if all three were written
+ * @return true if all three were written and synced to disk
  */
 static inline bool guard_keygen(const char *directory, fw_random_fn random, void *random_context)
 {
+    static const char *const NAMES[3] = { "host.key", "accelerator.key", "psk-share-b.key" };
     static const char *const ROLES[2] = { "host", "accelerator" };
     static uint8_t ek[2][MLKEM1024_EK_BYTES], dk[2][MLKEM1024_DK_BYTES];
     uint8_t        sk[2][32], pk[2][32], seeds[2][32], share_a[32], share_b[32], pair[32], storage[32];
+    char           paths[3][1024];
+    keygen_file_t  f;
+    int            created = 0;
     bool           ok = true;
 
     random(random_context, share_a, 32);
@@ -83,33 +164,37 @@ static inline bool guard_keygen(const char *directory, fw_random_fn random, void
             random(random_context, (uint8_t *)seeds, sizeof seeds);
         } while (!mlkem1024_keygen(seeds[0], seeds[1], ek[r], dk[r]));
     }
-    for (int r = 0; r < 2 && ok; r++) {
-        char name[32];
-        snprintf(name, sizeof name, "%s.key", ROLES[r]);
-        FILE *f = keygen_create(directory, name);
-        ok = f != NULL;
-        if (ok) {
-            fprintf(f, "# cds_link guard key file for the %s guard: keep secret (mode 0600)\n", ROLES[r]);
-            fprintf(f, "role %s\n", ROLES[r]);
-            keygen_hex_line(f, "secret-key", sk[r], 32);
-            keygen_hex_line(f, "peer-public-key", pk[1 - r], 32);
-            keygen_hex_line(f, "kem-secret-key", dk[r], MLKEM1024_DK_BYTES);
-            keygen_hex_line(f, "peer-kem-public-key", ek[1 - r], MLKEM1024_EK_BYTES);
-            keygen_hex_line(f, "pair-secret", pair, 32);
-            keygen_hex_line(f, "psk-share-a", share_a, 32);
-            if (r == 1) {
-                keygen_hex_line(f, "storage-key", storage, 32);
-            }
-            ok = fclose(f) == 0;
+    for (int i = 0; i < 3 && ok; i++) {
+        ok = keygen_create(&f, directory, NAMES[i], paths[i]);
+        if (!ok) {
+            break;
         }
+        created++;
+        if (i < 2) {
+            keygen_text(&f, "# cds_link guard key file for the ");
+            keygen_text(&f, ROLES[i]);
+            keygen_text(&f, " guard: keep secret (mode 0600)\nrole ");
+            keygen_text(&f, ROLES[i]);
+            keygen_text(&f, "\n");
+            keygen_hex_line(&f, "secret-key", sk[i], 32);
+            keygen_hex_line(&f, "peer-public-key", pk[1 - i], 32);
+            keygen_hex_line(&f, "kem-secret-key", dk[i], MLKEM1024_DK_BYTES);
+            keygen_hex_line(&f, "peer-kem-public-key", ek[1 - i], MLKEM1024_EK_BYTES);
+            keygen_hex_line(&f, "pair-secret", pair, 32);
+            keygen_hex_line(&f, "psk-share-a", share_a, 32);
+            if (i == 1) {
+                keygen_hex_line(&f, "storage-key", storage, 32);
+            }
+        } else {
+            keygen_text(&f, "# second PSK share: install on both guards, apart from the .key file\n");
+            keygen_hex_line(&f, "psk-share-b", share_b, 32);
+        }
+        ok = keygen_close(&f, paths[i]);
     }
-    if (ok) {
-        FILE *f = keygen_create(directory, "psk-share-b.key");
-        ok = f != NULL;
-        if (ok) {
-            fprintf(f, "# second PSK share: install on both guards, apart from the .key file\n");
-            keygen_hex_line(f, "psk-share-b", share_b, 32);
-            ok = fclose(f) == 0;
+    ok = ok && keygen_sync_directory(directory);
+    if (!ok) {
+        for (int i = 0; i < created; i++) {
+            unlink(paths[i]);                               /* only files this call created: O_EXCL */
         }
     }
     secure_zero(sk, sizeof sk);

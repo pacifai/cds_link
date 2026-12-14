@@ -11,8 +11,10 @@
  * the real loop's poll timeouts happen only where a scenario calls
  * node_idle().
  *
- * Shared by the threat suite (test_threats.c) and the per-packet benchmark
- * (bench_link.c).  Include it once per program, after the system headers.
+ * Shared by the threat suite (test_threats.c), the per-packet benchmark
+ * (bench_link.c), the demo recorder (demo_record.c) and the receive path's
+ * unit test (test_receiver.c).  Include it once per
+ * program, after the system headers.
  * Its functions are static inline, so a program need not use them all.
  */
 #ifndef LINK_SIM_H
@@ -116,6 +118,26 @@ static inline bool sim_wire_open(const uint8_t key[32], const uint8_t *packet, s
 #pragma pop_macro("stderr")
 
 /* ------------------------------------------------------------------------ */
+/* Packets made and opened by hand                                          */
+/* ------------------------------------------------------------------------ */
+
+/** @return whether a packet of channel `ch` opens under `key` (an uncounted AEAD open) */
+static inline bool opens(const uint8_t key[32], const uint8_t *packet, const channel_t *ch)
+{
+    uint8_t symbol[PAYLOAD_BYTES_MAX];
+    return wire_open(key, packet, ch->packet_bytes, symbol);
+}
+
+/** Seals one symbol of `type` carrying `body` into a packet of channel `ch`, as an attacker with `key` could. */
+static inline void seal_by_hand(uint8_t *out, const uint8_t key[32], const uint8_t run_id[RUN_ID_BYTES],
+                                uint64_t counter, uint8_t type, const void *body, size_t length, const channel_t *ch)
+{
+    uint8_t symbol[PAYLOAD_BYTES_MAX];
+    symbol_make(symbol, ch->payload_bytes, type, body, length);
+    wire_seal(key, run_id, counter, symbol, ch->payload_bytes, out);
+}
+
+/* ------------------------------------------------------------------------ */
 /* Parameters of the simulation                                             */
 /* ------------------------------------------------------------------------ */
 
@@ -195,12 +217,6 @@ typedef struct {
     const uint64_t *clock;             /* the simulated time its receive path reads (sim_new and
                                           sim_replace set it); NULL: always 0, so no silence alarm */
 } node_t;
-
-/** @return the packets per second of a channel preset */
-static inline long preset_pps(const channel_t *preset)
-{
-    return 1000000L / preset->interval_us;
-}
 
 /**
  * Sets up one end as peer_start() does (identity, run keys, engine, first

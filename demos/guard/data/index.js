@@ -26,7 +26,7 @@ CDSDemo.addIndex({
   {"id": "earlier-run", "group": "tamper", "title": "Playing back an earlier run", "blurb": "The attacker plays back a recording of an earlier run.", "outcome": "contained"},
   {"id": "watch", "group": "watch", "title": "Idle and busy, side by side", "blurb": "An idle link beside a busy one.", "outcome": "held"},
   {"id": "flood-readable", "group": "ends", "title": "Flooding readable output", "blurb": "The accelerator sends all the readable output it can.", "outcome": "contained"},
-  {"id": "signal-sealed", "group": "ends", "title": "Signalling through sealed writes", "blurb": "The accelerator hides bits in the shape of its encrypted writes.", "outcome": "held"},
+  {"id": "signal-sealed", "group": "ends", "title": "Signaling through sealed writes", "blurb": "The accelerator hides bits in the shape of its encrypted writes.", "outcome": "held"},
   {"id": "host-reads", "group": "ends", "title": "Reading outside the allow-list", "blurb": "The host reaches outside its permitted memory.", "outcome": "held"},
   {"id": "firmware-hang", "group": "ends", "title": "Firmware hangs", "blurb": "Both guards' firmware stops.", "outcome": "contained"}]
 });

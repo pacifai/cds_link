@@ -4,7 +4,7 @@ CDSDemo.addTrace({
   "blurb":"The attacker flips bits in transit. Altered packets are refused, then rebuilt like lost ones.",
   "explain":{
     "attacker":"The attacker flips one bit, header included, in 8 percent of the packets.",
-    "defence":"Every packet carries a ChaCha20-Poly1305 tag over its header and contents. An altered packet fails its checks and is refused; the repair packets cover it like a lost one.",
+    "defense":"Every packet carries a ChaCha20-Poly1305 tag over its header and contents. An altered packet fails its checks and is refused; the repair packets cover it like a lost one.",
     "why":"Altering a packet gains the attacker no more than dropping it. No delivered byte changes.",
     "spec":"SPEC/PROTOCOL-edge.md, section 4.2"},
   "recorded":{"seed":15,"mode":"quantum-safe","params":[

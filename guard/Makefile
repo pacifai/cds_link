@@ -5,11 +5,10 @@
 #   make test         the unit tests, then the guard pair (both in this process, no network)
 #   make threats      the threat suite: one scenario per adversary capability, on a guard pair
 #   make demo         two softguard processes over a local socket carry TLPs both ways (tests/demo.sh)
-#   make bench        how fast the guard is: the cipher per cell (against OpenSSL's hardware AES if its
-#                     headers are found; OPENSSL=no to skip), one era's key exchange, the whole model, memory; then,
-#                     with the cipher replaced by a copy, the datapath's logic per cell, the throughput
-#                     ratio R measured on the model, and latency in cell times by load.  About two
-#                     minutes; BENCH_ARGS=--quick for a few seconds
+#   make bench        speed: the cipher per cell (vs OpenSSL's AES if found; OPENSSL=no to skip), one
+#                     era's key exchange, the whole model, memory; then, with the cipher replaced by a
+#                     copy, the datapath's logic per cell, the throughput ratio R and latency by load.
+#                     About two minutes; BENCH_ARGS=--quick for a few seconds
 #   make demo-data    record the runs the guard replay demo shows (tests/demo_record.c) into
 #                     ../demos/guard/data; check them with python3 ../tools/demo_check.py ../demos/guard
 #   make asan         every test under AddressSanitizer + UndefinedBehaviorSanitizer

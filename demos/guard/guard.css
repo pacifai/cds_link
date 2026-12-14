@@ -1,4 +1,4 @@
-/* guard.css -- the guard lane view's own few rules.  Every colour is a kit token. */
+/* guard.css -- the guard lane view's own few rules.  Every color is a kit token. */
 .guard-caption { margin: 0 0 8px; max-width: var(--measure); }
 .guard-tape { overflow: hidden; }
 .guard-panel { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }

@@ -8,17 +8,11 @@
  *   GAP   a documented, expected weakness (printed so it stays visible)
  *   FAIL  unexpected
  *
- * The first 26 scenarios of each mode run offline: both ends of the link are
- * built in this process from the program's own sources (peer.c, sender.c and
- * receiver.c are #included below, so their static per-packet functions can be
- * called), with no sockets and no threads.  A simulator plays the network: it
- * takes each packet the transmit side prepares, hands it to an adversary
- * (a hook) and on to the other end's receive path, and steps each end's
- * engine every millisecond of simulated time.  Forward and backward packets
- * go 4:1, the ratio of the two presets' rates (2,000 and 500 a second), so
- * both channels keep their schedule.  The channels, eras and every protocol
- * constant are the presets of constants.h.  These scenarios are
- * deterministic apart from the key material.
+ * The first 27 scenarios of each mode run offline, in the simulator of
+ * link_sim.h: both ends in this process, built from the program's own
+ * sources, with an adversary hook between them and no sockets or threads.
+ * The channels, eras and protocol constants are the presets of constants.h.
+ * These scenarios are deterministic apart from the key material.
  *
  * The last two of each mode are live: real `cdslink` peers (the DEBUG build,
  * which reports its statistics) over loopback in real time.
@@ -195,23 +189,6 @@ static pos_t pos_of(const channel_t *ch, const uint8_t *packet)
     at.era     = at.block / ch->era_blocks;
     return at;
 }
-
-/** @return whether `key` authenticates the packet */
-static bool opens(const uint8_t key[32], const uint8_t *packet, const channel_t *ch)
-{
-    uint8_t symbol[PAYLOAD_BYTES_MAX];
-    return wire_open(key, packet, ch->packet_bytes, symbol);
-}
-
-/** A packet made by hand: HDR || AEAD(key, nonce(counter), symbol, aad = HDR). */
-static void seal_by_hand(uint8_t *out, const uint8_t key[32], const uint8_t run_id[RUN_ID_BYTES], uint64_t counter,
-                         uint8_t type, const void *body, size_t length, const channel_t *ch)
-{
-    uint8_t symbol[PAYLOAD_BYTES_MAX];
-    symbol_make(symbol, ch->payload_bytes, type, body, length);
-    wire_seal(key, run_id, counter, symbol, ch->payload_bytes, out);
-}
-
 
 /** Sends forward packets, delivered, until one of era g in a data row or repair goes out.  @return whether one did */
 static bool fwd_data_row_of(sim_t *sim, uint64_t g, uint8_t *out)
@@ -2492,11 +2469,108 @@ static void live_attack(link_mode_t mode)
 /* Main                                                                     */
 /* ------------------------------------------------------------------------ */
 
+/* 29 (run with the offline scenarios). Replaying the blocks a re-adoption resets the window back to
+ *     (C only).  An attacker on the path holds K0 (one end's long-term keys, as in PROTOCOL-edge.md
+ *     5.6) and has recorded the live run.  It gets a made-up run adopted just above the high-water
+ *     mark, so the live run's next packet is adopted again; adoption resets the reorder window
+ *     REORDER_WINDOW blocks back.  Recorded packets of those blocks belong to the current run, so
+ *     they are checked against the window, not the mark: replaying them (key rows first, which
+ *     rebuild the era key, then data rows) delivers their data a second time.  A documented
+ *     weakness against a key holder; no new data is exposed. */
+static void s_window_reset_replay(link_mode_t mode)
+{
+    sim_t           *sim = sim_new(mode, 41);
+    node_t          *enc = sim->enclave, *ext = sim->external;
+    const channel_t *ch  = ext->peer.send_channel;
+    receiver_t      *rx  = &enc->peer.receiver;
+    unsigned         m   = ch->m, kr = rx->config.key_rows;
+    size_t           pb  = ch->packet_bytes;
+    sim_key_up(sim);
+
+    size_t    N = 4000000;                                      /* enough that the reset-back blocks carry data, not decoys */
+    node_feed(ext, random_message(&sim->rng, N), N);
+    log_ctx_t tap = {.expect = pb};
+    sim_run(sim, 3 * era_ticks(sim) / 2, (adversary_t){hook_log, &tap}, NONE);
+
+    /* A second run adopted just above the mark, then the live run re-adopted. */
+    uint8_t  run2[RUN_ID_BYTES], rt[32], k0[32], p[PACKET_BYTES_MAX_CHANNEL];
+    rng_bytes(&sim->rng, run2, sizeof run2);
+    kdf_root(enc->peer.id.psk, run2, enc->peer.id.static_ss, rt);
+    kdf_packet_key(rt, ZERO32, k0);
+    uint64_t c0 = (atomic_load(&rx->high) / m + 1) * m;
+    seal_by_hand(p, k0, run2, c0, T_APP, "x", 1, ch);
+    node_receive(enc, p, pb);
+    uint64_t runs1  = rx_stats(enc)->runs;
+    unsigned waited = 0;
+    while (rx_stats(enc)->runs < runs1 + 1 && waited < 10 * m) {
+        sim_fwd(sim, 1, (adversary_t){hook_log, &tap}, NULL);
+        node_step(enc);
+        waited++;
+    }
+    bool     readopted = rx_stats(enc)->runs == runs1 + 1;
+    unsigned recorded  = (unsigned)(tap.wire.len / pb);
+    uint64_t nb   = rx->window.next_block;
+
+    /* Replay the region's key rows, stepping the engine, to rebuild the era keys. */
+    for (unsigned i = 0; i < recorded; i++) {
+        const uint8_t *pk = tap.wire.b + (size_t)i * pb;
+        uint64_t cnt = load_u64_be(pk + OFFSET_COUNTER);
+        if (cnt / m >= nb && cnt % m < kr) {
+            node_receive(enc, pk, pb);
+            node_step(enc);
+        }
+    }
+    for (int t = 0; t < 8; t++) {
+        node_step(enc);
+    }
+    drain_keys(rx);
+
+    /* Replay the region block by block, oldest first, so each completes before the next advances the stream. */
+    size_t   got_before = enc->got.len;
+    uint64_t blocks0 = rx_stats(enc)->delivered_blocks + rx_stats(enc)->recovered_blocks;
+    uint64_t top = atomic_load(&rx->high) / m;
+    for (uint64_t b = nb; b <= top; b++) {
+        for (unsigned i = 0; i < recorded; i++) {
+            const uint8_t *pk = tap.wire.b + (size_t)i * pb;
+            if (load_u64_be(pk + OFFSET_COUNTER) / m == b) {
+                node_receive(enc, pk, pb);
+            }
+        }
+        node_step(enc);
+    }
+    node_step(enc);
+    drain_keys(rx);
+
+    size_t   got_after = enc->got.len;
+    uint64_t blocks1   = rx_stats(enc)->delivered_blocks + rx_stats(enc)->recovered_blocks;
+
+    /* The re-delivered bytes repeat data delivered live: find their first 256 bytes in the earlier output. */
+    bool redelivered = readopted && got_after > got_before && blocks1 > blocks0;
+    bool duplicate   = false;
+    if (redelivered) {
+        size_t grew  = got_after - got_before;
+        size_t probe = grew < 256 ? grew : 256;
+        for (size_t o = 0; o + probe <= got_before; o++) {
+            if (memcmp(enc->got.b + o, enc->got.b + got_before, probe) == 0) {
+                duplicate = true;
+                break;
+            }
+        }
+    }
+    rec("Replaying the window-reset blocks", false, redelivered && duplicate ? "GAP" : "FAIL",
+        "a party holding K0 adopts a second run above the mark; the live run is re-adopted and its window "
+        "resets %u blocks back; replaying the recorded reset-back blocks delivers %llu blocks (%zu bytes) a "
+        "second time, a repeat of data delivered live, with no new data (PROTOCOL-edge.md 5.6)",
+        (unsigned)REORDER_WINDOW, (unsigned long long)(blocks1 - blocks0), got_after - got_before);
+    buf_free(&tap.wire);
+    sim_free(sim);
+}
+
 static void (*const offline[])(link_mode_t) = {
     s_reading_and_volume, s_inject_random, s_forge_header, s_corrupt, s_drop, s_replay_within, s_reorder,
     s_far_future, s_unknown_runs, s_replay_old_run, s_forward_secrecy, s_break_in, s_stolen_psk, s_restart,
     s_stolen_identity, s_key_rows, s_loss_detection, s_delay, s_quantum_passive, s_quantum_active, s_replay_awaited,
-    s_silence, s_engine_held, s_trial_starve,
+    s_silence, s_engine_held, s_trial_starve, s_window_reset_replay,
 };
 
 int main(int argc, char **argv)

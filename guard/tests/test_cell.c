@@ -33,6 +33,14 @@ static void data_cell(cell_plain_t *c, unsigned first, unsigned used, unsigned c
     fill_pattern(c->body, 4 * (size_t)used, seed);
 }
 
+static void fill_cell(cell_plain_t *c, unsigned credit)
+{
+    memset(c, 0, sizeof *c);
+    c->type      = CELL_FILL;
+    c->first_tlp = CELL_NO_TLP;
+    c->credit    = (uint8_t)credit;
+}
+
 /** The sizes of PROTOCOL-guard.md section 1, and the TLP header in front of every cell. */
 static void test_layout(void)
 {
@@ -74,10 +82,7 @@ static void test_round_trip(void)
     CHECK_EQ(cell_open(&slot, 0, wire, &back), CELL_OK);
     CHECK_EQ(back.first_tlp, CELL_NO_TLP);
 
-    memset(&plain, 0, sizeof plain);
-    plain.type      = CELL_FILL;
-    plain.first_tlp = CELL_NO_TLP;
-    plain.credit    = 9;
+    fill_cell(&plain, 9);
     cell_seal(&slot, UINT64_MAX, &plain, wire);
     CHECK_EQ(cell_open(&slot, UINT64_MAX, wire, &back), CELL_OK);
     CHECK_EQ(back.type, CELL_FILL);
@@ -109,9 +114,7 @@ static void test_python_cells(void)
     CHECK_SHA256(wire, CELL_WIRE_BYTES, CV_CTRL_SHA256);
 
     vector_slot(&slot, CELL_FLAG_EPOCH);
-    memset(&plain, 0, sizeof plain);
-    plain.type      = CELL_FILL;
-    plain.first_tlp = CELL_NO_TLP;
+    fill_cell(&plain, 0);
     cell_seal(&slot, 0, &plain, wire);
     CHECK_BYTES(wire + CELL_WIRE_BYTES - CELL_TAG_BYTES, CV_FILL_TAG, CELL_TAG_BYTES);
     CHECK_SHA256(wire, CELL_WIRE_BYTES, CV_FILL_SHA256);

@@ -104,13 +104,12 @@ typedef struct {
 void schedule_init(schedule_t *s, link_mode_t mode, const exchange_identity_t *ident);
 
 /**
- * Sets the clock the age of the peer's EK is counted on: this end's era by
- * the caller's own measure, for an end that may prepare its eras late.  An
- * EK is dropped at an era's preparation once the later of that era and the
- * clock is more than KEEP_DK - 1 past the era it was heard in, and an EK
- * given no time of arrival (schedule_on_peer_ek) is stamped with the later
- * of the clock and the newest era prepared.  Without a call the clock stays
- * 0 and both count in eras prepared alone.
+ * Sets the clock the peer EK's age is counted on: this end's era by the
+ * caller's own measure, for an end that may prepare its eras late.  "Now" is
+ * then the later of this clock and the newest era prepared: a held EK is
+ * dropped once now is more than KEEP_DK - 1 past the era it was heard in, and
+ * schedule_on_peer_ek stamps an EK with now.  Without a call the clock stays
+ * 0 and only eras prepared count.
  *
  * @param s    the schedule
  * @param era  this end's era now, by the caller's clock; it never goes back
@@ -131,10 +130,12 @@ bool schedule_prepare(schedule_t *s, uint64_t era, const uint8_t keygen_seeds[][
                       const uint8_t encaps_seeds[][32], schedule_step_t *out);
 
 /**
- * A complete EK(j) arrived from the peer: kept if it is newer than the one
- * held, or from a different peer run (whose numbers may be lower); a repeat
- * of the one held marks it as still current.  It is taken as heard now: in
- * the later of the newest era prepared and the clock.
+ * A complete EK(j) arrived from the peer.  It is kept if it is newer than the
+ * one held or from a different peer run (whose numbers may be lower).  A
+ * repeat of the one held marks it as still current; the reassembler ignores
+ * repeats of a completed object, so this happens only after it dropped the
+ * first copy.  The EK counts as heard now: in the later of the newest era
+ * prepared and the clock.
  *
  * @param s        the schedule
  * @param run_tag  the peer run it arrived under
