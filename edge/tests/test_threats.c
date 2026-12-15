@@ -1095,6 +1095,8 @@ typedef struct {
     uint8_t kem_ek[MLKEM768_EK_BYTES];
     uint8_t kem_dk[MLKEM768_DK_BYTES];
 } made_up_t;
+_Static_assert(sizeof ((made_up_t *)0)->kem_dk <= sizeof ((exchange_identity_t *)0)->own_kem_dk,
+               "a made-up ML-KEM-768 key fits the identity's decapsulation-key field");
 
 static void made_up_identity(rng_t *rng, made_up_t *id)
 {
@@ -1145,7 +1147,7 @@ static void s_stolen_identity(link_mode_t mode)
     memset(&thief, 0, sizeof thief);
     memcpy(thief.own_sk, mal.x_sk, 32);
     x25519_base(thief.peer_pk, enc->peer.id.ex.own_sk);                 /* the enclave's public identity */
-    memcpy(thief.own_kem_dk, mal.kem_dk, sizeof thief.own_kem_dk);
+    memcpy(thief.own_kem_dk, mal.kem_dk, sizeof mal.kem_dk);                   /* an ML-KEM-768 key: the rest stays zero */
     memcpy(thief.peer_kem_ek, ext->peer.id.ex.peer_kem_ek, sizeof thief.peer_kem_ek);   /* the enclave's static ek */
     uint8_t seeds[SEEDS_MAX][32], ct[CT_PQ_BYTES], ss_thief[32];
     seeds_from(&sim->rng, seeds);
@@ -1215,6 +1217,7 @@ static void s_key_rows(link_mode_t mode)
     sim = sim_new(mode, 29);
     enc = sim->enclave;
     ext = sim->external;
+    ch  = ext->peer.send_channel;                     /* the first simulation's channel went with it */
     sim_run(sim, 20, NONE, NONE);                     /* adopted; the first era is under K0, no era key yet */
     unsigned   stall_ticks = STALL_ERAS * era_ticks(sim);
     kill_ctx_t kb          = {ch, ext->peer.send_key_rows, true, UINT64_MAX, 0};
@@ -1431,8 +1434,8 @@ static void s_quantum_active(link_mode_t mode)
     made_up_identity(&sim->rng, &mal);
     exchange_identity_t as_ext = ext->peer.id.ex, as_enc = enc->peer.id.ex;
     if (pq) {
-        memcpy(as_ext.own_kem_dk, mal.kem_dk, sizeof as_ext.own_kem_dk);
-        memcpy(as_enc.own_kem_dk, mal.kem_dk, sizeof as_enc.own_kem_dk);
+        memcpy(as_ext.own_kem_dk, mal.kem_dk, sizeof mal.kem_dk);              /* an ML-KEM-768 key, smaller than the field */
+        memcpy(as_enc.own_kem_dk, mal.kem_dk, sizeof mal.kem_dk);
     }
     /* The attacker's root: the PSK and the X25519 static secret.  Classically that IS the root; in
      * quantum-safe mode the pair secret is missing, so its K0 is wrong and it cannot seal or open a key
@@ -2488,7 +2491,9 @@ static void s_window_reset_replay(link_mode_t mode)
     sim_key_up(sim);
 
     size_t    N = 4000000;                                      /* enough that the reset-back blocks carry data, not decoys */
-    node_feed(ext, random_message(&sim->rng, N), N);
+    uint8_t  *msg = random_message(&sim->rng, N);
+    node_feed(ext, msg, N);                                    /* node_feed copies it */
+    free(msg);
     log_ctx_t tap = {.expect = pb};
     sim_run(sim, 3 * era_ticks(sim) / 2, (adversary_t){hook_log, &tap}, NONE);
 
