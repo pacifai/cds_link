@@ -170,8 +170,8 @@ static void bench_control_plane(void)
 {
     static identity_t host, acc, enclave, external;
     static dk_t       dk;
-    static uint8_t    ek[EK_MAX_BYTES], ct[CT_MAX_BYTES];
-    uint8_t           seeds[SEEDS_MAX][32], ss1[32], ss2[32];
+    static uint8_t    ek[EX_EK_MAX_BYTES], ct[EX_CT_MAX_BYTES];
+    uint8_t           seeds[EX_SEEDS_MAX][32], ss1[32], ss2[32];
     test_rng_t        rng;
     unsigned          n = quick ? 5 : 30;
     double            guard_ms = 0;
@@ -282,7 +282,7 @@ static void bench_memory(void)
     printf("  datapath (model/)  %9zu bytes, of which three TLP queues of %d KiB\n", sizeof(datapath_t), TLP_QUEUE_BYTES / 1024);
     printf("  one key slot       %9zu bytes (an expanded AES-256 key, its hash key, nonce salt, flags)\n", sizeof(key_slot_t));
     printf("  control plane      %9zu bytes, of which %zu bytes the schedule (key pairs kept for %d eras)\n", sizeof(fw_t),
-           sizeof(schedule_t), KEEP_DK);
+           sizeof(schedule_t), SCH_KEEP_DK);
     printf("\n  The queues are what a hardware guard needs as buffer: RX_WINDOW_BYTES = %d KiB of receive window\n"
            "  covers the round trip of credit across the tunnel.\n", RX_WINDOW_BYTES / 1024);
 }

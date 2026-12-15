@@ -9,7 +9,7 @@
  *
  *   stream_write   stores as many of the offered bytes as fit, and says how many.
  *   stream_take    removes up to the requested number of bytes, and says how many;
- *                  0 when the stream is empty, which is how a tick becomes a dummy.
+ *                  0 when the stream is empty, which is how a tick becomes a decoy.
  *
  * See src/stream.c for how the two counters make this safe without locks.
  */
@@ -38,8 +38,8 @@ typedef struct {
 void stream_init(stream_t *stream);
 
 /**
- * Appends bytes.  Never blocks.  At most one thread may write at a time
- * (unchecked).
+ * Appends as many of the bytes as fit.  Never blocks.  At most one thread
+ * may write at a time (unchecked).
  *
  * @param stream  the stream
  * @param data    bytes to copy
@@ -61,7 +61,7 @@ size_t stream_write(stream_t *stream, const uint8_t *data, size_t length);
 size_t stream_take(stream_t *stream, uint8_t *out, size_t max);
 
 /**
- * Safe from either thread.
+ * Gives how many bytes are waiting.  Safe from either thread.
  *
  * @param stream  the stream
  * @return bytes written and not yet taken, 0 to STREAM_BYTES

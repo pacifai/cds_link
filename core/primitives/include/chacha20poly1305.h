@@ -5,18 +5,18 @@
  * seal:  encrypt the plaintext with ChaCha20 (blocks 1, 2, ...), then tag
  *        the associated data and the ciphertext with Poly1305 under a
  *        one-time key taken from ChaCha20 block 0.
- * open:  recompute the tag over what arrived; only if it matches, in
- *        constant time, decrypt.  A packet whose tag fails is discarded
- *        unread, and the link treats it as lost (an erasure the FEC repairs).
+ * open:  recompute the tag over what arrived (compared in constant time)
+ *        and decrypt only if it matches.  A packet whose tag fails is
+ *        discarded unread and treated as lost, an erasure the receiver
+ *        rebuilds.
  *
  * The associated data is sent in the clear but covered by the tag: the
- * protocol puts the packet header there (secure_link.py, Peer._next_packet), so a
- * header altered in flight fails the tag too.
+ * protocol puts the packet header there (secure_link.py, Peer._next_packet),
+ * so a header altered in flight fails the tag too.
  *
- * The key and nonce together must never be reused.  The protocol's nonce is
- * the packet counter (kdf.h, nonce_from_counter), which the sender never
- * repeats, across restarts included (PROTOCOL-edge.md 5.1), and every run and
- * every era has its own key.
+ * A (key, nonce) pair must never be reused.  The protocol's nonce is the
+ * packet counter (kdf.h, nonce_from_counter), which the sender never repeats,
+ * even across restarts (PROTOCOL-edge.md 5.1), and every era has its own key.
  *
  * See src/chacha20poly1305.c.
  */
@@ -43,7 +43,8 @@ enum {
 #define AEAD_MESSAGE_BYTES_MAX UINT64_C(274877906880)
 
 /**
- * Encrypts and authenticates (RFC 8439 §2.8.1).
+ * Encrypts and authenticates (RFC 8439 §2.8.1).  A message longer than
+ * AEAD_MESSAGE_BYTES_MAX is refused: ciphertext and tag are all zero.
  *
  * @param key         the key
  * @param nonce       the nonce, unique for this key
@@ -61,7 +62,8 @@ void chacha20poly1305_seal(const uint8_t key[AEAD_KEY_BYTES], const uint8_t nonc
                            uint8_t *ciphertext, uint8_t tag[AEAD_TAG_BYTES]);
 
 /**
- * Authenticates and, if the tag is right, decrypts (RFC 8439 §2.8.2).
+ * Authenticates and, if the tag is right, decrypts (RFC 8439 §2.8.2).  The
+ * tag is compared in constant time.
  *
  * @param key         the key
  * @param nonce       the nonce the sender used
@@ -72,10 +74,10 @@ void chacha20poly1305_seal(const uint8_t key[AEAD_KEY_BYTES], const uint8_t nonc
  * @param tag         the received tag
  * @param plaintext   receives `length` bytes on success; may equal
  *                    `ciphertext`.  On failure nothing is decrypted: a
- *                    separate buffer is zeroed, and one equal to `ciphertext`
- *                    keeps the ciphertext, so that nothing unauthenticated
- *                    can be read from it by mistake.
- * @return true if the tag matched and `plaintext` is valid; false otherwise
+ *                    separate buffer is zeroed; an in-place one keeps the
+ *                    ciphertext.
+ * @return true if the tag matched and `plaintext` is valid; false for a
+ *         wrong tag or a message longer than AEAD_MESSAGE_BYTES_MAX
  */
 bool chacha20poly1305_open(const uint8_t key[AEAD_KEY_BYTES], const uint8_t nonce[AEAD_NONCE_BYTES],
                            const uint8_t *aad, size_t aad_len,

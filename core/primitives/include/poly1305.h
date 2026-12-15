@@ -36,6 +36,17 @@ typedef struct {
 } poly1305_t;
 
 /**
+ * Computes the tag of one buffer: init, update, final.
+ *
+ * @param key     the one-time key
+ * @param data    the message
+ * @param length  bytes of message
+ * @param tag     receives POLY1305_TAG_BYTES bytes
+ */
+void poly1305(const uint8_t key[POLY1305_KEY_BYTES], const uint8_t *data, size_t length,
+              uint8_t tag[POLY1305_TAG_BYTES]);
+
+/**
  * Starts an authenticator under a one-time key (RFC 8439 §2.5: r is
  * clamped, s is kept).
  *
@@ -61,16 +72,5 @@ void poly1305_update(poly1305_t *ctx, const uint8_t *data, size_t length);
  * @param tag  receives POLY1305_TAG_BYTES bytes
  */
 void poly1305_final(poly1305_t *ctx, uint8_t tag[POLY1305_TAG_BYTES]);
-
-/**
- * Authenticates one buffer: init, update, final.
- *
- * @param key     the one-time key
- * @param data    the message
- * @param length  bytes of message
- * @param tag     receives POLY1305_TAG_BYTES bytes
- */
-void poly1305(const uint8_t key[POLY1305_KEY_BYTES], const uint8_t *data, size_t length,
-              uint8_t tag[POLY1305_TAG_BYTES]);
 
 #endif /* POLY1305_H */

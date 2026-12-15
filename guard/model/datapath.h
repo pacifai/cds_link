@@ -127,7 +127,9 @@ struct datapath {
 void dp_init(datapath_t *dp, const dp_config_t *cfg);
 
 /**
- * One cell time on the tunnel hop: the next cell to send.
+ * Runs one cell time on the tunnel hop: ticks the governor's clock and produces the next cell to send.
+ *
+ * A transmit key that has reached key_cells_max is wiped first (ALARM_KEY_EXHAUSTED).
  *
  * @param dp   the datapath
  * @param out  receives CELL_WIRE_BYTES
@@ -136,15 +138,20 @@ void dp_init(datapath_t *dp, const dp_config_t *cfg);
 bool dp_tx_cell(datapath_t *dp, uint8_t out[CELL_WIRE_BYTES]);
 
 /**
- * One TLP arrived on the tunnel hop.
+ * Takes one cell (a TLP on the tunnel hop) from the far guard.
+ *
+ * A HELLO is stored for firmware.  A cell that is not a cell or does not open is dropped and counted
+ * until the run is established; after that it ends the run (ALARM_TAG), as does any protocol breach.
  *
  * @param dp  the datapath
- * @param in  the TLP: CELL_WIRE_BYTES.  Anything that is not a cell, or does not open, is dropped
+ * @param in  the cell: CELL_WIRE_BYTES
  */
 void dp_rx_cell(datapath_t *dp, const uint8_t in[CELL_WIRE_BYTES]);
 
 /**
- * One TLP from the local side, bound for the far side of the tunnel.
+ * Takes one TLP from the local side, bound for the far side of the tunnel.
+ *
+ * Where gov_active() it goes to the governor (gov_submit), else straight to to_tunnel.
  *
  * @param dp      the datapath
  * @param tlp     the TLP
@@ -155,7 +162,10 @@ void dp_rx_cell(datapath_t *dp, const uint8_t in[CELL_WIRE_BYTES]);
 bool dp_push_tlp(datapath_t *dp, const uint8_t *tlp, size_t length);
 
 /**
- * The next TLP for the local side.
+ * Delivers the next TLP for the local side.
+ *
+ * TLPs the governor refuses are dropped on the way (gov_inbound); a restored record is delivered in
+ * place of the write that carried it.
  *
  * @param dp   the datapath
  * @param out  receives the TLP; TLP_BYTES_MAX bytes of room
@@ -167,37 +177,71 @@ size_t dp_pop_tlp(datapath_t *dp, uint8_t out[TLP_BYTES_MAX]);
 /* Between datapath.c, governor.c and csr.c                                 */
 /* ------------------------------------------------------------------------ */
 
-/** RESTART (csr.h): ends the run. */
+/**
+ * Ends the run (the RESTART register, csr.h): wipes both lanes' keys, the received HELLO, the control
+ * queues and the TLP queues, disables data and restarts the governor (gov_restart).
+ *
+ * @param dp  the datapath
+ */
 void dp_restart(datapath_t *dp);
 
-/** SLOT_ARM (csr.h): the transmit lane's next key becomes the key in use, if there is one. */
+/**
+ * Makes the transmit lane's next key the key in use, if there is one (the SLOT_ARM register, csr.h).
+ *
+ * @param dp  the datapath
+ */
 void dp_tx_switch(datapath_t *dp);
 
-/** Whether TLPs are flowing: a policy loaded, data enabled, both lanes on era keys, the run not ended. */
+/**
+ * Tells whether TLPs are flowing: a policy loaded, data enabled, both lanes on era keys, the run not ended.
+ *
+ * @param dp  the datapath
+ * @return true if the link is up
+ */
 bool dp_link_up(const datapath_t *dp);
 
-/** A new run: what the governor forgets (held TLPs, seal keys) and what it keeps (bucket, clock, window position). */
+/**
+ * Starts a new run in the governor: forgets the held TLPs, the seal keys and the loaded policy; keeps
+ * the bucket, the release clock and the sealed window's position.
+ *
+ * @param dp  the datapath
+ */
 void gov_restart(datapath_t *dp);
 
-/** Wipes the cached restore key: a seal root it may come from was written (SEAL_KEY, UNSEAL_KEY). */
+/**
+ * Wipes the cached restore key; called when a seal root it may come from is written (SEAL_KEY, UNSEAL_KEY).
+ *
+ * @param g  the governor
+ */
 void gov_forget_restore_key(governor_t *g);
 
 /**
- * Whether the governor stands between the tunnel and the local side: an accelerator guard under a
- * guarded policy.  Outbound TLPs then go through the governor, and inbound TLPs are judged, and
- * their credit returned, as they arrive.
+ * Tells whether the governor stands between the tunnel and the local side: an accelerator guard under
+ * a loaded guarded policy.  Outbound TLPs then go through the governor, and inbound TLPs are judged,
+ * and their credit returned, as they arrive.
+ *
+ * @param dp  the datapath
+ * @return true if the governor is active
  */
 bool gov_active(const datapath_t *dp);
 
 /**
- * Takes one outbound TLP: seals it into records if it writes into the sealed window, and holds it
- * for the next release.
+ * Takes one outbound TLP and holds it for release: as sealed records if it is a memory write into the
+ * sealed window and this run has a seal key, else as it is, to be charged as readable.
  *
- * @return false if there is no room
+ * @param dp    the datapath
+ * @param tlp   the TLP
+ * @param info  tlp_parse of it
+ * @return false if the governor has no room to hold it
  */
 bool gov_submit(datapath_t *dp, const uint8_t *tlp, const tlp_info_t *info);
 
-/** One cell time of the governor's clock: at each interval, releases what the cap allows into to_tunnel. */
+/**
+ * Advances the governor's clock by one cell time.  At each release interval it refills the bucket and,
+ * while gov_active(), releases held TLPs into to_tunnel in order, as far as the cap and room allow.
+ *
+ * @param dp  the datapath
+ */
 void gov_tick(datapath_t *dp);
 
 typedef enum {
@@ -208,12 +252,14 @@ typedef enum {
 } gov_verdict_t;
 
 /**
- * Judges one inbound TLP as it arrives from the tunnel, where gov_active(): kept for the accelerator
- * (allowed, or a record offered for restore) or refused.  A refused request that needs an answer gets
- * it at once, into to_tunnel; if there is no room there it gets none, and the refusal is counted as
- * dropped.  What this decides, and when, depends on the TLP and on to_tunnel only, never on how fast
- * the accelerator takes what is kept.
+ * Judges one inbound TLP as it arrives from the tunnel, where gov_active(): kept if the allow-list
+ * allows it or it is a record offered for restore, else refused.
  *
+ * A refused non-posted request is answered at once through to_tunnel; with no room there it gets no
+ * answer and is counted in refusals_dropped.  The verdict depends on the TLP, the policy and to_tunnel
+ * only, never on how fast the accelerator takes what is kept.
+ *
+ * @param dp      the datapath
  * @param tlp     the TLP
  * @param length  its length, which unpack has checked
  * @return true to keep it
@@ -221,14 +267,20 @@ typedef enum {
 bool gov_arrival(datapath_t *dp, const uint8_t *tlp, size_t length);
 
 /**
- * Judges one inbound TLP as the local side takes it: the restore of sealed records; and at a host
- * guard with allow-list rows, the allow-list, a refused request that needs an answer getting one
- * back through the tunnel.  Where gov_active() the allow-list has already judged it (gov_arrival).
+ * Judges one inbound TLP as the local side takes it.  Without a loaded guarded policy every TLP passes.
  *
+ * At an accelerator guard the allow-list has already judged it (gov_arrival), so only the restore of
+ * a record written into the unseal window remains; a record of a run whose seal root firmware has not
+ * yet written waits (GOV_WAIT).  At a host guard the allow-list judges it now; a
+ * refused non-posted request is answered through the tunnel, and waits (GOV_WAIT) while to_tunnel has
+ * no room.
+ *
+ * @param dp       the datapath
  * @param tlp      the TLP
  * @param info     tlp_parse of it
  * @param out      receives the replacement for GOV_REPLACED
  * @param out_len  receives its length
+ * @return what to do with the TLP
  */
 gov_verdict_t gov_inbound(datapath_t *dp, const uint8_t *tlp, const tlp_info_t *info,
                           uint8_t out[TLP_BYTES_MAX], size_t *out_len);

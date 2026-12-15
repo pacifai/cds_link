@@ -3,8 +3,8 @@
  * on it: SHA3-256, SHA3-512, SHAKE128 and SHAKE256 (FIPS 202).
  *
  * The protocol itself hashes with SHA-256 (sha256.h).  Keccak is here for
- * the quantum-safe key exchange, ML-KEM-768 (mlkem768.h, FIPS 203), which
- * uses all four of these functions internally.
+ * the quantum-safe key exchange, ML-KEM (mlkem768.h and mlkem1024.h,
+ * FIPS 203), which uses all four of these functions internally.
  *
  * The sponge: a 1600-bit state (25 lanes of 64 bits) absorbs the message
  * `rate` bytes at a time, permuting between blocks, then squeezes output
@@ -50,22 +50,11 @@ typedef struct {
 } shake_t;
 
 /* ------------------------------------------------------------------------ */
-/* The permutation                                                          */
-/* ------------------------------------------------------------------------ */
-
-/**
- * Keccak-f[1600] (FIPS 202 §3.3): 24 rounds of theta, rho, pi, chi, iota.
- *
- * @param state  25 lanes, permuted in place
- */
-void keccak_f1600(uint64_t state[KECCAK_LANES]);
-
-/* ------------------------------------------------------------------------ */
 /* SHA3: fixed-length output                                                */
 /* ------------------------------------------------------------------------ */
 
 /**
- * SHA3-256 (FIPS 202 §6.1) of one buffer.
+ * Computes SHA3-256 (FIPS 202 §6.1) of one buffer.
  *
  * @param data    the bytes
  * @param length  how many
@@ -74,7 +63,7 @@ void keccak_f1600(uint64_t state[KECCAK_LANES]);
 void sha3_256(const uint8_t *data, size_t length, uint8_t digest[SHA3_256_DIGEST_BYTES]);
 
 /**
- * SHA3-512 (FIPS 202 §6.1) of one buffer.
+ * Computes SHA3-512 (FIPS 202 §6.1) of one buffer.
  *
  * @param data    the bytes
  * @param length  how many
@@ -108,7 +97,7 @@ void shake256_init(shake_t *ctx);
  * @param data    the bytes; not read if `length` is 0
  * @param length  how many
  * @return true; false, absorbing nothing, if squeezing has already begun
- *         (a caller error: the sponge cannot take more input)
+ *         (a caller error)
  */
 bool shake_absorb(shake_t *ctx, const uint8_t *data, size_t length);
 
@@ -122,5 +111,17 @@ bool shake_absorb(shake_t *ctx, const uint8_t *data, size_t length);
  * @param length  how many
  */
 void shake_squeeze(shake_t *ctx, uint8_t *out, size_t length);
+
+/* ------------------------------------------------------------------------ */
+/* The permutation                                                          */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Applies Keccak-f[1600] (FIPS 202 §3.3): 24 rounds of theta, rho, pi, chi,
+ * iota.  Called by the sponge functions above; exposed for the tests.
+ *
+ * @param state  25 lanes, permuted in place
+ */
+void keccak_f1600(uint64_t state[KECCAK_LANES]);
 
 #endif /* KECCAK_H */

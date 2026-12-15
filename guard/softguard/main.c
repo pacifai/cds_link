@@ -43,6 +43,7 @@
 #include <string.h>
 #include <sys/random.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -74,7 +75,8 @@ static const char *const USAGE =
     "  --connect HOST:PORT          connect to it\n"
     "the local side\n"
     "  --tlp-in FILE                TLPs to carry to the far side, back to back (default: standard input)\n"
-    "  --tlp-out FILE               TLPs arriving from the far side, mode 0600, not through a symlink\n"
+    "  --tlp-out FILE               TLPs arriving from the far side, mode 0600, not through a symlink;\n"
+    "                               an existing file must be this user's and have no other link\n"
     "                               (default: standard output)\n"
     "clock\n"
     "  --cells-per-second N         cell times per second, 1 to 1000 (default 200)\n"
@@ -353,6 +355,41 @@ static bool parse_options(int argc, char **argv, options_t *o)
 /* The hop: a TCP connection                                                */
 /* ------------------------------------------------------------------------ */
 
+/**
+ * Opens --tlp-out, which receives plaintext.  A new file is created with mode
+ * 0600.  An existing regular file keeps its inode, and with it its owner and
+ * mode, so it must be this user's and have no other name (a hard link would
+ * aim the write at another file); it is then set to mode 0600 and emptied.
+ * A pipe or a device (/dev/null, a terminal) is taken as it is.
+ * @return the descriptor, or -1 with errno set
+ */
+static int open_tlp_out(const char *path)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        return -1;
+    }
+    struct stat st;
+    int         err = 0;
+    if (fstat(fd, &st) != 0) {
+        err = errno;
+    } else if (S_ISREG(st.st_mode)) {
+        if (st.st_uid != geteuid() || st.st_nlink != 1) {
+            err = EPERM;
+        } else if (fchmod(fd, 0600) != 0 || ftruncate(fd, 0) != 0) {
+            err = errno;
+        }
+    } else if (!S_ISFIFO(st.st_mode) && !S_ISCHR(st.st_mode)) {
+        err = EINVAL;
+    }
+    if (err != 0) {
+        close(fd);
+        errno = err;
+        return -1;
+    }
+    return fd;
+}
+
 static int open_hop(const options_t *o)
 {
     struct addrinfo hints, *list = NULL;
@@ -546,7 +583,7 @@ int main(int argc, char **argv)
 
     /* The local side and the hop. */
     int in_fd  = o.tlp_in != NULL ? open(o.tlp_in, O_RDONLY) : STDIN_FILENO;
-    int out_fd = o.tlp_out != NULL ? open(o.tlp_out, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600) : STDOUT_FILENO;
+    int out_fd = o.tlp_out != NULL ? open_tlp_out(o.tlp_out) : STDOUT_FILENO;
     if (in_fd < 0 || out_fd < 0) {
         perror(in_fd < 0 ? o.tlp_in : o.tlp_out);
         fw_wipe(&guard.fw);
@@ -635,13 +672,22 @@ int main(int argc, char **argv)
 
         /* TLPs out to the local side. */
         size_t length;
-        while ((length = dp_pop_tlp(&guard.dp, tlp)) != 0) {
+        /* A write that fails ends the run at once: no further TLP is taken off the queue (and its
+         * credit returned) only to be lost. */
+        bool out_failed = false;
+        while (!out_failed && (length = dp_pop_tlp(&guard.dp, tlp)) != 0) {
             for (size_t done = 0; done < length; ) {
                 ssize_t n = write(out_fd, tlp + done, length - done);
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                    struct pollfd w = {.fd = out_fd, .events = POLLOUT};
+                    (void)poll(&w, 1, 100);                  /* a non-blocking pipe or terminal is full */
+                    continue;
+                }
                 if (n < 0 && errno != EINTR) {
                     perror("softguard: --tlp-out");
                     stop_requested = 1;
                     status = 1;
+                    out_failed = true;
                     break;
                 }
                 done += n > 0 ? (size_t)n : 0;

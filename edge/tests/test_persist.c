@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "test_main.h"
@@ -140,7 +141,39 @@ static void test_planted_link(void)
     unlink(path);
 }
 
+/** A symbolic link at the file's own name is not read through: whoever planted it would choose the value. */
+static void test_read_refuses_link(void)
+{
+    fresh_path();
+    char target[300];
+    snprintf(target, sizeof target, "%s.target", path);
+    CHECK_EQ(persist_write_u64(target, 5), 0);
+    CHECK_EQ(symlink(target, path), 0);
+    uint64_t v = 9;
+    CHECK(persist_read_u64(path, &v) != 0);
+    CHECK_EQ(v, 0);
+    unlink(path);
+    unlink(target);
+}
+
+/** A file others may write is refused: another user could lower the mark or raise the counter. */
+static void test_read_refuses_writable_by_others(void)
+{
+    fresh_path();
+    CHECK_EQ(persist_write_u64(path, 5), 0);
+    uint64_t v = 9;
+    CHECK_EQ(chmod(path, 0622), 0);
+    CHECK_EQ(persist_read_u64(path, &v), EPERM);
+    CHECK_EQ(v, 0);
+    CHECK_EQ(chmod(path, 0644), 0);                    /* readable by others is fine: the value is no secret */
+    CHECK_EQ(persist_read_u64(path, &v), 0);
+    CHECK(v == 5);
+    unlink(path);
+}
+
 static const test_case_t tests[] = {
+    TEST(test_read_refuses_link),
+    TEST(test_read_refuses_writable_by_others),
     TEST(test_round_trip),
     TEST(test_layout),
     TEST(test_wrong_size_is_an_error),

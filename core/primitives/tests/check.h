@@ -1,9 +1,9 @@
 /*
  * check.h -- the minimal test harness shared by the test programs.
  *
- * CHECK and CHECK_EQ record a failure and carry on, so one run reports every
- * problem.  A test program resets `checks_failed` before each test and reads
- * it afterward.
+ * The CHECK macros record a failure and carry on, so one run reports every
+ * problem.  The runner (TEST_MAIN in test_main.h, or a program's own) resets
+ * `checks_failed` before each test and reads it afterward.
  */
 #ifndef CHECK_H
 #define CHECK_H
@@ -12,8 +12,10 @@
 
 static int checks_failed;   /* failed checks in the current test */
 
-/* Failures go to stdout, flushed, so each one prints just above its test's
- * [FAIL] line even when the output is piped. */
+/**
+ * Records a failure if `cond` is false.  Failures go to stdout, flushed, so
+ * each prints just above its test's [FAIL] line even when piped.
+ */
 #define CHECK(cond)                                                        \
     do {                                                                   \
         if (!(cond)) {                                                     \
@@ -24,8 +26,7 @@ static int checks_failed;   /* failed checks in the current test */
         }                                                                  \
     } while (0)
 
-/* CHECK with a printf-style explanation, for conditions that say nothing
- * on their own (a loop's "found a bad byte"). */
+/** CHECK with a printf-style message, for conditions that say nothing on their own. */
 #define CHECK_MSG(cond, ...)                                               \
     do {                                                                   \
         if (!(cond)) {                                                     \
@@ -37,6 +38,7 @@ static int checks_failed;   /* failed checks in the current test */
         }                                                                  \
     } while (0)
 
+/** Records a failure unless a == b, both compared as long long; prints both values. */
 #define CHECK_EQ(a, b)                                                     \
     do {                                                                   \
         long long a_ = (long long)(a), b_ = (long long)(b);                \
@@ -54,6 +56,7 @@ typedef struct {
     void (*fn)(void);
 } test_case_t;
 
+/** One test_case_t entry for the test function `fn`, named after it. */
 #define TEST(fn) { #fn, fn }
 
 #endif /* CHECK_H */

@@ -99,9 +99,77 @@ The two `make link` failures under "Tests run" are still not findings.  A check 
 every packet it was given would let `test_unknown_run_costs_no_more_than_a_bad_tag` tell a slow host
 from a silenced link.
 
+## Status on 2026-12-15: vulnerability review
+
+Ari Trachtenberg asked Claude for a vulnerability review of the code: memory safety, state changed before
+authentication, nonce reuse, secret handling, and the handling of files, signals and sockets.  Three
+review agents read the code in parallel: the edge link and `core/src`; the guard (model, firmware,
+softguard, `tools/guard_keygen.c`); and the primitives, the adapters and the Python.  Claude then read the
+code behind each candidate again.  At the user's request every item was then checked by running it, and
+the ones found real were patched.  Details are under "Vulnerability review (2026-12-15)" below.
+
+**No High or Medium issue was found.**  Every length, offset and index taken from the wire is bounded
+before use.  Tags are compared in constant time before any decryption.  A forged packet changes only
+counters, and nothing is allocated per packet.  ML-KEM decapsulation checks the key as FIPS 203 requires
+and rejects implicitly, in constant time.  The items below are Low: local files, signals, and one ordering
+bug that only an end of the link can reach.
+
+| Item | In one line | Status | Suggested correction |
+|---|---|---|---|
+| V1 | `adopt_run` could lower the receiver's high-water mark below counters the flush had just spent | Resolved 2026-12-15 (uncommitted): the mark is only ever raised; `test_adoption_keeps_high_water` (failed before the fix) | None |
+| V2 | The counter and high-water files were read through symbolic links, and accepted if others could write them | Resolved 2026-12-15 (uncommitted): `O_NOFOLLOW`, then `fstat`: a regular file of this user that group and others cannot write, or `EPERM`; two tests in `test_persist.c` (both failed before) | None.  The edge program now refuses to start with such a file |
+| V3 | A directory flush that failed after the rename was ignored, so a power loss could bring back the old counter reserve | Resolved 2026-12-15 (uncommitted): an `EIO` from the flush is now a write failure; other errors (filesystems that cannot flush a directory) are still ignored | None.  Not tested: no I/O error could be produced here |
+| V4 | softguard `--tlp-out`: an existing file kept its mode (0666 stayed 0666), and a hard link sent the plaintext into another file | Resolved 2026-12-15 (uncommitted): `open_tlp_out` takes an existing regular file only if it is this user's with one link, then sets 0600 and empties it; pipes and devices as before | None |
+| V5 | softguard went on taking TLPs off the queue after a write to `--tlp-out` failed (4 "Broken pipe" errors for one failure) | Resolved 2026-12-15 (uncommitted): it leaves both loops at the first failure, and waits out `EAGAIN` with `poll` (1 error) | None |
+| V6 | `cdslink`: SIGHUP and SIGQUIT killed it without `peer_stop` (no final high-water write, no wiping), as did any stop signal before the handlers were set | Resolved 2026-12-15 (uncommitted): the four stop signals are blocked while the threads start and handled after; SIGHUP, SIGQUIT and SIGTERM now all write the final mark | None |
+| V7 | `cdslink` could leave a core file holding the PSK and the identity keys | Resolved 2026-12-15 (uncommitted): `RLIMIT_CORE` 0, and `PR_SET_DUMPABLE` 0 on Linux | Later, if wanted: `mlock` the whole peer on macOS (only the sender and the snapshot box are locked) |
+| V8 | `ref_python` `write_hex(secret=True)` kept an existing file's mode (0644 stayed 0644) | Resolved 2026-12-15 (uncommitted): `O_NOFOLLOW`, owner and link check, `fchmod`.  Nothing calls the helper | Or delete `write_hex` and `read_hex` |
+| V9 | `ref_python` drew the trial gaps from `random.Random` (Mersenne Twister, predictable from its output); the C uses a private ChaCha20 keystream | Resolved 2026-12-15 (uncommitted): `random.SystemRandom()`; the unit tests still put a seeded generator in its place | None |
+| V10 | `timing_channel/server.py` read control lines of any length (20 MB buffered with no newline) | Resolved 2026-12-15 (uncommitted): a line is limited to 64 Ki characters; a longer one is refused once and the connection closed.  The default `--host 0.0.0.0` is kept: the README's network-namespace runs need it | None |
+| V11 | ChaCha20's 32-bit block counter wraps unchecked, and the two backends differ when it does | Not changed: the one exposed caller (`receiver.c` `trial_draw`) would need about 2^37 draws | Document the limit in `chacha20.h` |
+| V12 | softguard accepts the first TCP connection and closes the listener, so whoever connects first keeps the pair from coming up | Not changed: a denial of service only, like G-c | Document next to G-c, or keep accepting |
+| V13 | softguard's `sscanf("%2x")` and `strtoull` accept a sign or leading space | Not changed: only the operator's own arguments, and later checks catch dangerous values | Accept hex digits and decimal digits only |
+
+**Tests run on 2026-12-15, after the fixes** (macOS arm64, Apple clang, the default backend; the tree
+included the other writer's changes noted below):
+
+| Target | Result | Tests | Threat scenarios | Checks | Time |
+|---|---|---|---|---|---|
+| short-tests | ok | 414 passed | - | - | 1m28s |
+| long-tests | ok | 157 passed | - | - | 3m13s |
+| crosscheck | ok | 9 passed | - | - | 0s |
+| srctest | ok | 154 passed | - | - | 1s |
+| asan | ok | 397 passed | 31 passed | - | 35s |
+| tsan | ok | 17 passed | - | - | 1s |
+| interop | ok | - | - | 4 passed | 31s |
+| threats | ok | - | 28 passed, 1 documented gap | - | 19s |
+| scale | ok (exit status only) | - | - | - | 45s |
+| bench | ok (exit status only) | - | - | - | 35s |
+| bench-link | ok (exit status only) | - | - | - | 2s |
+| guard-threats | ok | - | 31 passed | - | 18s |
+| guard-demo | ok | - | - | 3 passed | 8s |
+| guard-bench | ok (exit status only) | - | - | - | 1m01s |
+| demo-check | ok (exit status only) | - | - | - | 0s |
+| **Total** | **15/15 targets ok** | **1148 passed** | **90 passed, 1 documented gap** | **7 passed** | **8m57s** |
+
+The gap is P6's "Replaying the window-reset blocks", as before.  Outside `make tests`:
+`ref_python/unit_tests.py` (141 tests, OK) and `timing_channel/selftest.py` (all self-tests passed), both
+with the venv's Python.  An earlier full run that day had 9 end-to-end tests fail with exit status 127
+(command not found): the `cdslink` binary disappeared partway through, while the other writer was working in
+the tree.  `short-tests` alone, run again straight after, passed all 414 tests, and so did the full run
+above.
+
+**`make tests` now ends with a summary report** (added 2026-12-15 at the user's request).  Each target's
+output is kept in `test-logs/` (`TARGET.log`, with its exit status and time), and `tools/test_summary.py`
+prints a table: per target, ok or failed, and the tests, threat scenarios and checks it ran, passed,
+failed, skipped or reported as documented gaps; then the failures and gaps by name.  `RUN_TESTS="..."`
+runs some targets only, and `make test-summary` prints the last report again.  The variable is not named
+`TESTS` because a variable given on the command line reaches every sub-make, and `guard/Makefile` and
+`core/primitives/Makefile` have a `TESTS` of their own (found by running: it broke `make unit`).
+
 ## How to resume
 
-1. Read "Status on 2026-12-13" above for where each item stands, then "Findings" and "Open questions"
+1. Read "Status on 2026-12-15" and "Status on 2026-12-13" above for where each item stands, then "Findings" and "Open questions"
    below; each item says where the evidence is.
 2. "Coverage" lists what has been read in full and what has not.
 3. "Checklist: models against the C" lists the comparisons still to make, by file.
@@ -430,6 +498,115 @@ against the source by reading; nothing here was confirmed by an exploit unless i
   `incompatible-pointer-types`); `cdslink` builds; the eleven edge unit programs and the six guard
   programs pass.  Not run on the Mac (where `_DEFAULT_SOURCE` means nothing to the headers, and
   `persist.c` and `receiver.c` already define it) or with gcc 14 itself.
+
+## Vulnerability review (2026-12-15)
+
+Severity as for the findings above.  "Shown" means the failure was produced by running the code before
+the fix, and the same run checked again after it.  The tree also held another writer's uncommitted
+changes during this work: renamed constants (`EX_` prefixes), new option comments in `edge/main.c`, and
+`docs/C_walkthrough/`.  These are not part of this review, and the test runs below include them.
+
+### V1. A new run could lower the high-water mark (Low; shown by a test)
+
+- **Where.**  `edge/src/receiver.c`, `adopt_run`.  Adoption requires `header.counter > high`.  Before the
+  keys are replaced, `flush_window` delivers the old run's complete blocks, and `drain` raises `high` to the
+  last counter of each one (`(block + 1) * m - 1`).  `adopt_run` then stored `high = counter` without a
+  comparison.
+- **Effect.**  Say a block of the old run was complete with its last packets unseen (k of m arrived), and
+  the new run's first counter lies among those unseen counters.  Then the mark fell by up to m - 1, so
+  counters the receiver had already spent became eligible for a new-run trial again.  This can only
+  happen without `--counter-file`, where counters come from the clock and two runs' counters can overlap.
+  An old packet in that gap would also have to authenticate under its run's `K0`, so the practical reach
+  is very small.  But the mark must never go down.
+- **Shown.**  `test_adoption_keeps_high_water` (`edge/tests/test_receiver.c`) holds block B incomplete and
+  block B + 1 with k of its m packets, then has a new run adopted at counter `(B + 1) m + k`.  Before the
+  fix the check `high >= (B + 2) m - 1` failed.
+- **Fix.**  `high` is stored only if the new counter is above it.
+
+### V2. The counter files were read through links and accepted if others could write them (Low; shown by two tests)
+
+- **Where.**  `edge/src/persist.c`, `persist_read_u64`: a plain `open(path, O_RDONLY)`.  The writes were
+  already sound (`O_EXCL | O_NOFOLLOW`, mode 0600, fsync, rename).  The key files are refused if group or
+  others can reach them (`session.c` `read_text`), but these files were not checked at all.
+- **Effect.**  A local user who can write the file or its directory can choose the value: lower the
+  high-water mark, which lets recorded runs back in (the P4 class, a lock-out of the current run), or push
+  the counter near 2^64, which stops the program from starting.  This is not nonce reuse: every run has
+  fresh keys.
+- **Shown.**  `test_read_refuses_link` (a symbolic link at the file's name was followed) and
+  `test_read_refuses_writable_by_others` (a 0622 file was accepted) both failed before the fix.
+- **Fix.**  `O_NOFOLLOW`, then `fstat`: the file must be a regular file owned by the effective user, with
+  no group or other write bit, or the read returns `EPERM`.  Readable by others is allowed, since the value
+  is no secret.  `persist.h` says so.
+
+### V3. A failed directory flush was ignored (Low; by reading, not shown)
+
+- **Where.**  `persist_write_u64` ended with `(void)sync_directory(path)`.  The caller in `peer.c`
+  publishes `counter_limit` once the write returns 0.
+- **Effect.**  If the flush failed with an I/O error, a power loss could undo the rename, and the next run
+  would start from the previous reserve.  Those counters are not reused under the same keys, but the next
+  run waits behind the peer's mark (about 35 minutes at 2,000 packets a second).
+- **Fix.**  `EIO` from the flush is returned as a write failure.  Every other error is still ignored, as
+  the comment there explains: some network and overlay filesystems cannot flush a directory, and calling
+  that a failure would stop the transmit thread for good.  No I/O error could be produced here, so this
+  was not run.
+
+### V4. softguard's `--tlp-out` could leave plaintext readable by others, or write it into another file (Low; shown)
+
+- **Where.**  `guard/softguard/main.c`, which opened the file with
+  `open(o.tlp_out, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600)`.  The mode applies only to a new
+  file, and `O_NOFOLLOW` does not stop a hard link.  The usage text promised "mode 0600".
+- **Shown.**  Softguard was run with no peer (it opens the file before the hop).  A file made beforehand
+  with mode 0666 was still 0666 afterward.  With a hard link to another file at the path, that other file
+  was emptied.
+- **Fix.**  `open_tlp_out` opens without `O_TRUNC`.  An existing regular file must belong to the
+  effective user and have one link (otherwise `EPERM`); it is then given mode 0600 and emptied.  A pipe or
+  a character device (`/dev/null`, a terminal) is taken as it is.  Checked after: 0600, the hard link
+  refused with the other file intact, `/dev/null` accepted.  The usage text says so.
+
+### V5. softguard kept draining after a failed write (Low; shown)
+
+- **Where.**  The local-output loop in `guard/softguard/main.c`: on a write error, `break` left only the
+  inner `for`, so the outer `while (dp_pop_tlp(...))` took more TLPs off the queue, returned their credit
+  and failed again.  `EAGAIN` from an output left non-blocking by the parent was treated as fatal.
+- **Shown.**  A guard pair whose accelerator writes to a FIFO, with a reader that takes 100 bytes and
+  exits: 4 "Broken pipe" errors before the fix, 1 after.
+- **Fix.**  A flag leaves the outer loop too.  `EAGAIN` and `EWOULDBLOCK` wait with `poll(POLLOUT)`.
+
+### V6. Some signals ended `cdslink` without `peer_stop` (Low; shown)
+
+- **Where.**  `edge/main.c`: handlers for SIGINT and SIGTERM only, installed after `peer_start` had
+  started the threads.  SIGHUP (a closed terminal or SSH session) and SIGQUIT killed the process.
+- **Effect.**  No final high-water write (the mark can lag up to one era of the peer) and no wiping of the
+  keys.
+- **Shown.**  Two live peers on loopback, with the enclave's high-water file removed after adoption, so
+  only the final write could bring it back.  It came back after SIGTERM, but not after SIGHUP.  After the
+  fix it comes back after SIGHUP, SIGQUIT and SIGTERM alike.
+- **Fix.**  SIGINT, SIGTERM, SIGHUP and SIGQUIT are blocked with `pthread_sigmask` before `peer_start`, so
+  every worker thread inherits the mask and the signals reach only the main thread.  The handlers are then
+  installed, and the signals unblocked once the input thread has started.  A signal sent during start-up
+  waits for the handler, instead of killing the process or being cleared by `peer_start`'s `memset`.
+
+### V7. Keys could reach a core file (Low; hardening, not shown)
+
+- `edge/main.c` now sets `RLIMIT_CORE` to 0 and, on Linux, `PR_SET_DUMPABLE` to 0 (which also keeps
+  other processes of the same user from `ptrace` and `/proc/PID/mem`).  Not shown, since that would need
+  a crash.  On macOS only the transmit side and the snapshot box are `mlock`ed; the rest of the peer,
+  keys included, can still be swapped.
+
+### V8 to V10. The Python (Low; V8 and V10 shown, V9 by reading)
+
+- **V8.**  `ref_python/secure_link.py` `write_hex(..., secret=True)` used `os.open(..., O_CREAT | O_TRUNC,
+  0o600)`, which leaves an existing file's mode.  A file made beforehand with 0644 was still 0644 after a
+  secret was written into it.  Now: `O_NOFOLLOW`, then for a secret the file must be this user's with one
+  link, then `fchmod` and `ftruncate`.  Checked after: 0600.  Nothing in the repository calls `write_hex`.
+- **V9.**  The reference drew its trial gaps (PROTOCOL-edge.md 5.3, which rests on their being
+  unforeseeable) from `random.Random(os.urandom(32))`, whose state follows from 624 outputs.  Now
+  `random.SystemRandom()`, which keeps `randrange`, so the unit tests that put a seeded generator in its
+  place still work (141 tests pass).
+- **V10.**  `timing_channel/server.py` called `readline()` with no limit.  20 MB with no newline were
+  buffered in full.  Now `readline(MAX_CONTROL_LINE)` (65,536): a line that reaches the limit with no
+  newline is refused once and the connection closed.  Checked after: one refusal, and the handler
+  returned.
 
 ## Open questions (not yet settled; do not report as findings without checking)
 
@@ -1327,3 +1504,7 @@ Protocol design (asked for by the user at 23:02: "Please make sure to review the
 - (2026-12-14) T4 corrected.  The 2026-12-13 fix was wrong: it changed 4.1 to say a carousel repeat refreshes the held `EK`, but in both implementations the reassembler ignores repeats of a completed object (`keyframe.c` line 124, `secure_link.py` `if entry["done"]`), so the refresh branch runs only when the object was dropped and completes again, and 4.2 step 5 already said so.  4.1 restored, with that case added; comments in `core/include/schedule.h` and `edge/include/era.h` clarified.  Comments and spec only.
 - (2026-12-14) Group 6 applied at the user's choice (all as recommended): T1, T2, T5, T8, T11 (comments), D4 (README), T3 (`pack()` wipes `t` and `m`; README narrowed to buffers), T6 (`keygen_create` refuses a truncated path), T10 (recorder sentence; `inject.js` regenerated, the only trace that changed), D12 (gallery text regenerated with `--no-shots`; screenshots unchanged), D3 (covered by F5).  The repository was moved by the user to `~/Documents/githubs/cds_link` before this step.  Checked in the Linux scratch copy: primitives 224/224 (default) and 152/152 (`BACKEND=src`), no warnings; the six guard programs pass; softguard and `guard_keygen` build with no warning, and `guard_keygen` refuses a 1,032-character directory with "path too long" and writes nothing while a normal one gets all three files; the eleven edge unit programs pass; `demo_check`: all traces valid; `lake build` completes; `link_tests.py` parses.  Not run on the Mac.
 - (2026-12-14) D7 to D11 (the SL5 conference talk) left as is: the user asked that the talk remain unchanged as the record.  No item in the status table is now Open.
+- (2026-12-15) Vulnerability review at the user's request: three review agents (edge and core; guard; primitives and Python), each candidate then read again.  No High or Medium.  V1 to V13 recorded.
+- (2026-12-15) At the user's request every item was checked by running it and the real ones patched: V1, V2, V4, V5, V6, V8, V10 shown failing before the fix and passing after; V3, V7, V9 patched by reading; V11 to V13 left unchanged, with reasons.  New tests: `test_adoption_keeps_high_water` (test_receiver.c, 3 tests now), `test_read_refuses_link` and `test_read_refuses_writable_by_others` (test_persist.c, 9 now).  ASan caught a use-after-free in the first version of the new receiver test (a channel pointer kept across `sim_replace`); fixed before the runs recorded.
+- (2026-12-15) `make tests` given a summary report (`tools/test_summary.py`, logs in `test-logs/`, ignored by git; `RUN_TESTS`, `TEST_LOGS`, `make test-summary`).  The first version used `TESTS`, which reached the guard's and the primitives' Makefiles and broke `make unit`; renamed.
+- (2026-12-15) Full `make tests`: 15/15 targets ok, 1148 tests, 90 threat scenarios and 1 documented gap, 7 checks; Python suites pass.  Another writer's uncommitted changes (the `EX_` renames, `edge/main.c`'s option comments, `docs/C_walkthrough/`) were in the tree throughout and are not part of this review.

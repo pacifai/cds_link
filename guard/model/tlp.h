@@ -61,23 +61,23 @@ typedef struct {
 } tlp_info_t;
 
 /**
- * The length of a TLP from its first word.
- *
- * @param first  the TLP's first 4 bytes
- * @return its total length in bytes, a multiple of 4 from 12 to TLP_BYTES_MAX; or 0 if the
- *         format is one this version does not carry
- */
-unsigned tlp_total_bytes(const uint8_t first[4]);
-
-/**
- * Parses one complete TLP.
+ * Parses one complete TLP: its kind, lengths, ids and address.
  *
  * @param tlp     the TLP
  * @param length  its length in bytes
- * @param info    receives what the guard needs
- * @return true if `length` is exactly the length the header states
+ * @param info    receives what the guard needs; zeros if the TLP is refused
+ * @return true if `length` is exactly the length the header states (tlp_total_bytes)
  */
 bool tlp_parse(const uint8_t *tlp, size_t length, tlp_info_t *info);
+
+/**
+ * Reads a TLP's total length from its first word.
+ *
+ * @param first  the TLP's first 4 bytes
+ * @return its length in bytes, a multiple of 4 from 12 to TLP_BYTES_MAX; or 0 if the format is one
+ *         this version does not carry
+ */
+unsigned tlp_total_bytes(const uint8_t first[4]);
 
 /**
  * Builds a memory write request, with a 3-word header below 4 GiB and a 4-word header above,

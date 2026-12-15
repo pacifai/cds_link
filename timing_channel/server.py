@@ -113,6 +113,9 @@ def _drain(udp):
     udp.setblocking(True)
 
 
+MAX_CONTROL_LINE = 1 << 16   # characters in one control line; the longest message is far shorter
+
+
 class BadLine(ValueError):
     """A control line that is not a JSON object."""
 
@@ -125,9 +128,13 @@ def handle_client(conn, args, data):
         common.send_json(w, m)
 
     def recv():
-        line = r.readline()
+        # Bounded: a client that never sends a newline must not fill the server's memory.
+        line = r.readline(MAX_CONTROL_LINE)
         if not line:
             return None
+        if not line.endswith("\n") and len(line) >= MAX_CONTROL_LINE:
+            refuse(f"control line longer than {MAX_CONTROL_LINE} characters; closing")
+            return None                      # not a client of this protocol: the connection ends
         try:
             msg = json.loads(line)
         except ValueError as e:

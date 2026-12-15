@@ -132,37 +132,42 @@ typedef struct {
 } receiver_t;
 
 /**
- * Opens the socket.
+ * Sets up a receiver and opens its socket.  Call before receiver_run().
  *
  * @param receiver  caller-owned storage, overwritten; must not move until receiver_stop() returns
  * @param config    copied
- * @return 0 if the socket is open; -1, with nothing left open, if it cannot be
+ * @return 0 if the socket is open; -1, with nothing left open and the copied
+ *         secrets wiped, if the erasure code or the socket cannot be set up
  */
 int receiver_start(receiver_t *receiver, const receiver_config_t *config);
 
 /**
- * Receives packets, writing the recovered byte stream to standard output,
- * until receiver->stop_requested is set (noticed within RECEIVE_POLL_US).
- * Blocks the calling thread.
+ * Runs the receive thread: receives packets and writes the recovered byte
+ * stream to standard output until receiver->stop_requested is set (noticed
+ * within RECEIVE_POLL_US).  If standard output cannot be written, the failure
+ * is reported once and the receiver stops itself, so the run ends through
+ * peer_stop() rather than by a signal.
  *
- * If standard output cannot be written (its reader has gone, say), the
- * failure is reported once and the receiver stops by itself, so the run
- * ends through peer_stop() rather than by a signal.
- *
+ * @param receiver  a receiver for which receiver_start() returned 0
  * @return 0 once stopped; 1 if receiving or writing the output failed, after printing the reason
  */
 int receiver_run(receiver_t *receiver);
 
 /**
- * Closes the socket and wipes the keys.  Call after receiver_run() has
- * returned.  Statistics are final afterward.
+ * Closes the socket and wipes the keys and any decrypted data held.  Call
+ * after receiver_run() has returned.  Statistics are final afterward.
+ *
+ * @param receiver  a receiver for which receiver_start() returned 0
  */
 void receiver_stop(receiver_t *receiver);
 
 /**
- * @return how long the silence alarm waits: STALL_ERAS eras of `channel` at
- *         `peer_packets_per_second` (0: the channel's preset rate), in
- *         nanoseconds
+ * Gives how long the silence alarm waits: STALL_ERAS eras of a channel at
+ * the peer's packet rate.
+ *
+ * @param channel                  the channel this peer receives on
+ * @param peer_packets_per_second  the peer's rate; 0 for the channel's preset rate
+ * @return the wait in nanoseconds
  */
 int64_t receiver_silence_ns(const channel_t *channel, long peer_packets_per_second);
 

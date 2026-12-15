@@ -10,7 +10,12 @@
 #                    bench-link, guard-threats, guard-demo, guard-bench, demo-check.  Takes as long as
 #                    all of them together, and needs what each one needs: real-time priority for
 #                    the edge link's, a Python with numpy, cryptography and kyber-py for interop
-#                    (PY=...) and guard-demo's last step (PYTHON=...).  Not the proofs (make proofs)
+#                    (PY=...) and guard-demo's last step (PYTHON=...).  Not the proofs (make proofs).
+#                    Each one's output is kept in test-logs/ (TEST_LOGS=...), and a summary report
+#                    ends the run: per target, ok or failed, and the tests, threat scenarios and
+#                    checks it ran, passed, failed, skipped or reported as documented gaps.
+#                    RUN_TESTS="short-tests asan" runs only those
+#   make test-summary  that report again, from the logs of the last `make tests`
 #   make short-tests every test suite, in order: the primitives (15 programs, then the 8 whose code
 #                    differs between backends again against src/), the edge link's unit tests (12
 #                    programs), the guard's (6 programs), then the edge link's end-to-end tests (two
@@ -113,9 +118,24 @@ help:
 ALL_TESTS = short-tests long-tests crosscheck srctest asan tsan interop threats scale bench bench-link \
             guard-threats guard-demo guard-bench demo-check
 
+# RUN_TESTS selects some of them (`make tests RUN_TESTS="short-tests asan"`); TEST_LOGS is where each one's
+# output (TARGET.log), exit status and time are kept for the summary report (tools/test_summary.py).  Not
+# named TESTS: a variable given on the command line reaches every sub-make, and guard/Makefile and
+# core/primitives/Makefile have a TESTS of their own.
+RUN_TESTS ?= $(ALL_TESTS)
+TEST_LOGS ?= test-logs
+
 tests:
-	@status=0; for t in $(ALL_TESTS); do echo "######## make $$t"; $(MAKE) $$t || { status=1; failed="$$failed $$t"; }; \
-	echo; done; if [ $$status -ne 0 ]; then echo "make tests: failed:$$failed"; fi; exit $$status
+	@mkdir -p "$(TEST_LOGS)"; rm -f "$(TEST_LOGS)"/*.log "$(TEST_LOGS)"/*.status "$(TEST_LOGS)"/*.seconds \
+	"$(TEST_LOGS)"/summary.txt; \
+	for t in $(RUN_TESTS); do echo "######## make $$t"; start=$$(date +%s); \
+	{ $(MAKE) $$t; echo $$? > "$(TEST_LOGS)/$$t.status"; } 2>&1 | tee "$(TEST_LOGS)/$$t.log"; \
+	echo $$(( $$(date +%s) - start )) > "$(TEST_LOGS)/$$t.seconds"; echo; done; \
+	$(PYTHON) tools/test_summary.py "$(TEST_LOGS)" $(RUN_TESTS)
+
+# The summary report of the last `make tests` again, from its logs.
+test-summary:
+	@$(PYTHON) tools/test_summary.py "$(TEST_LOGS)" $(RUN_TESTS)
 
 short-tests:
 	@status=0; $(MAKE) -C $(PRIM) test || status=1; echo; $(MAKE) -C $(LINK_TESTS) unit || status=1; echo; \
@@ -199,5 +219,5 @@ clean:
 	$(MAKE) -C $(LINK) clean
 	$(MAKE) -C $(GUARD) clean
 
-.PHONY: all help tests short-tests unit link long-tests crosscheck srctest asan tsan interop scale threats guard guard-threats \
+.PHONY: all help tests test-summary short-tests unit link long-tests crosscheck srctest asan tsan interop scale threats guard guard-threats \
         guard-demo guard-bench rcalc proofs demo-data demo-check demos bench bench-link budget vectors clean

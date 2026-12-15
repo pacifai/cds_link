@@ -53,34 +53,48 @@ typedef struct {
     } allow[POLICY_ALLOW_ENTRIES];
 } policy_t;
 
-/** The policy softguard starts with: the wire profile. */
+/**
+ * Sets the policy softguard starts with: the wire profile, every other field zero.
+ *
+ * @param p  receives the policy
+ */
 void policy_wire(policy_t *p);
 
 /**
- * A guarded policy with the default cap and release clock and nothing else set: no era length,
- * no sealed window, nothing allowed inbound.  The caller fills in the rest; era_cells at least.
+ * Sets a guarded policy with the default cap, burst and release clock, and every other field zero:
+ * no era length, no sealed window, nothing allowed inbound.
+ *
+ * The caller fills in the rest, era_cells at least, before policy_check() will accept it.
+ *
+ * @param p  receives the policy
  */
 void policy_guarded_default(policy_t *p);
 
 /**
- * Checks a policy against the limits the governor's accounting depends on.
+ * Checks a policy against the limits the governor's accounting and the TLP rules depend on.
  *
- * @param p            the policy
- * @param era_cells    the guard's era length in cells (the release clock counts cells); a guarded
- *                     policy must name the same
+ * A wire policy always passes.
+ *
+ * @param p          the policy
+ * @param era_cells  the guard's era length in cells; a guarded policy must name the same
  * @return NULL if the policy can be loaded, else what is wrong with it
  */
 const char *policy_check(const policy_t *p, uint32_t era_cells);
 
 /**
- * The policy's canonical bytes: what is hashed, and what would be signed.
+ * Writes the policy's canonical bytes: what is hashed, and what would be signed.
  *
  * @param p    the policy
- * @param out  receives POLICY_ENCODED_BYTES
+ * @param out  receives POLICY_ENCODED_BYTES; unused allow-list rows are zero
  */
 void policy_encode(const policy_t *p, uint8_t out[POLICY_ENCODED_BYTES]);
 
-/** SHA-256 of the canonical bytes. */
+/**
+ * Hashes the policy's canonical bytes (policy_encode) with SHA-256: the hash reported to the host guard.
+ *
+ * @param p    the policy
+ * @param out  receives the hash
+ */
 void policy_hash(const policy_t *p, uint8_t out[POLICY_HASH_BYTES]);
 
 #endif /* POLICY_H */

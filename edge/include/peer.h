@@ -12,10 +12,9 @@
  *     keeps the counter file ahead of the transmit thread and the
  *       high-water file up to date                                (persist.h)
  *
- * The transmit thread never waits for anything; the receive thread never
- * does cryptography beyond one AEAD per packet (and two HKDFs within a
- * budget); the engine, which does the key work, sits between the two with
- * lock-free mailboxes.  See src/peer.c.
+ * The transmit thread never waits; the receive thread does one AEAD per
+ * packet (and two HKDFs within a budget); the engine does all other key work
+ * and talks to both through lock-free mailboxes.  See src/peer.c.
  */
 
 #ifndef PEER_H
@@ -48,9 +47,9 @@ typedef struct {
     const char  *destination_ip;
     uint16_t     destination_port;
     long         packets_per_second;
-    long         peer_packets_per_second;  /* the peer's rate: sets the era length of the channel it sends
-                                              (it must equal the peer's packets_per_second) and times its
-                                              silence; 0: the preset of that channel (constants.h section 4) */
+    long         peer_packets_per_second;  /* the peer's rate (must equal its packets_per_second): sets
+                                              the eras of the channel it sends and times the silence alarm;
+                                              0: that channel's preset (constants.h section 4)          */
     int          cpu;                  /* core for the transmit thread; -1: none                */
     const char  *counter_file;         /* persists the counter (PROTOCOL-edge.md 5.1); NULL: clock  */
     const char  *high_water_file;      /* persists the peer's high-water mark; NULL: none         */
@@ -68,17 +67,18 @@ typedef struct {
     uint64_t counter_reservations;
     uint64_t high_water_writes;
     uint64_t file_errors;
-    uint64_t peer_eks;                 /* the engine's own totals, copied out before it is wiped   */
+    uint64_t peer_eks;                 /* this and below: the engine's totals, copied before the wipe */
     uint64_t peer_cts;
     uint64_t cts_unknown_key;
     uint64_t cts_rejected;
     uint64_t own_eras_keyed;           /* own eras whose data key came from an exchange            */
-    uint64_t stale_peer_eks;           /* peer EKs dropped as not heard for KEEP_DK - 1 eras        */
+    uint64_t stale_peer_eks;           /* peer EKs dropped as not heard for SCH_KEEP_DK - 1 eras  */
 } peer_stats_t;
 
+/* One end of the link: its configuration, the engine, the mailboxes and both threads' state. */
 typedef struct {
     peer_config_t    config;
-    channel_t        send_at_rate;     /* the presets with era_blocks for each channel's rate (era_channel_at_rate) */
+    channel_t        send_at_rate;     /* each channel's preset with era_blocks for its rate        */
     channel_t        recv_at_rate;
     const channel_t *send_channel;     /* &send_at_rate                                            */
     const channel_t *recv_channel;     /* &recv_at_rate                                            */
@@ -107,38 +107,54 @@ typedef struct {
     uint64_t         high_persisted_era;
     bool             have_high_persisted;
     uint64_t         adoptions_seen;
-    atomic_bool      stop_requested;
+    atomic_bool      stop_requested;   /* set (e.g. by a signal handler) to make peer_run() return */
     peer_stats_t     stats;
 } peer_t;
 
 /**
- * Derives the keys, picks the first counter, publishes the first era's
- * snapshot, and starts the receive and transmit threads.  Prints what it
- * got on standard error.
+ * Starts one end of the link: loads the keys, picks the first counter,
+ * publishes the first era's snapshot, and starts the transmit and receive
+ * threads.  The engine is not started: call peer_run() next.  Prints the
+ * configuration, or the reason for a failure, on standard error.
  *
- * @param peer    caller-owned storage (large: keep it off the stack), overwritten
- * @param config  copied; the strings must outlive the peer
- * @return 0, or -1 with nothing left running, after printing the reason
+ * @param peer    caller-owned storage (large: keep it off the stack); overwritten
+ * @param config  copied; its strings must outlive the peer
+ * @return 0 once both threads are running, or -1 with nothing left running
  */
 int peer_start(peer_t *peer, const peer_config_t *config);
 
 /**
- * One pass of the engine: prepares the next era if the transmit thread has
- * entered a new one, turns received key objects into era keys, keeps the
- * counter and high-water files current.  Call about every millisecond from
- * one thread (the one that called peer_start()).
+ * One pass of the engine: follows a new peer run, turns received key objects
+ * into era keys, prepares the next era as its boundary nears, and keeps the
+ * counter and high-water files current.  Call from one thread only, about
+ * every ENGINE_STEP_NS; peer_run() does this.
+ *
+ * @param peer  a peer started by peer_start()
  */
 void peer_step(peer_t *peer);
 
 /**
- * Runs peer_step() until peer->stop_requested is set.  Blocks the caller.
+ * Runs the engine: calls peer_step() every ENGINE_STEP_NS until
+ * peer->stop_requested is set.  Blocks the caller until then.
+ *
+ * @param peer  a peer started by peer_start()
  */
 void peer_run(peer_t *peer);
 
-/** Stops both threads, closes the sockets and wipes every secret.  Statistics are final afterward. */
+/**
+ * Stops both threads, closes the sockets, writes the final high-water mark
+ * and wipes every secret.  Safe after a failed or partial start.  Statistics
+ * are final afterward.
+ *
+ * @param peer  a peer passed to peer_start(), whether or not it succeeded
+ */
 void peer_stop(peer_t *peer);
 
-/** Sleeps for one packet interval of the sending channel. */
+/**
+ * Sleeps for one packet interval of the channel this end sends.
+ *
+ * @param peer  a started peer
+ */
 static inline void peer_sleep_interval(const peer_t *peer)
 {
     sleep_one_interval(&peer->sender);

@@ -19,8 +19,8 @@ void schedule_init(schedule_t *s, link_mode_t mode, const exchange_identity_t *i
 
 void schedule_retire(schedule_t *s, uint64_t era)
 {
-    for (unsigned i = 0; i < KEEP_DK + 1; i++) {
-        if (s->dks[i].used && s->dks[i].j + (KEEP_DK - 1) < era) {
+    for (unsigned i = 0; i < SCH_KEEP_DK + 1; i++) {
+        if (s->dks[i].used && s->dks[i].j + (SCH_KEEP_DK - 1) < era) {
             secure_zero(&s->dks[i], sizeof s->dks[i]);
         }
     }
@@ -50,9 +50,9 @@ bool schedule_prepare(schedule_t *s, uint64_t era, const uint8_t keygen_seeds[][
     secure_zero(out, sizeof *out);
     out->era = era;
 
-    /* 1. A fresh key pair for the direction we receive; keep the last KEEP_DK (and the one prepared ahead). */
+    /* 1. A fresh key pair for the direction we receive; keep the last SCH_KEEP_DK (and the one prepared ahead). */
     s->era = era;
-    unsigned slot = (unsigned)(era % (KEEP_DK + 1));
+    unsigned slot = (unsigned)(era % (SCH_KEEP_DK + 1));
     secure_zero(&s->dks[slot], sizeof s->dks[slot]);
     if (!exchange_keygen(s->mode, keygen_seeds, &s->ident, out->ek, &s->dks[slot].dk)) {
         return false;
@@ -70,18 +70,18 @@ bool schedule_prepare(schedule_t *s, uint64_t era, const uint8_t keygen_seeds[][
     secure_zero(s->ct_next, sizeof s->ct_next);
     s->have_next = false;
 
-    /* 2. A peer key not heard for KEEP_DK - 1 eras has likely been wiped at the peer: drop it.  The age is
+    /* 2. A peer key not heard for SCH_KEEP_DK - 1 eras has likely been wiped at the peer: drop it.  The age is
      *    counted on the caller's clock if it keeps one: the edge link's engine does, so that a stalled transmit
      *    thread neither keeps a key alive nor stops its age (PROTOCOL-edge.md 4.1).  The guard keeps none; it
      *    prepares each era at its start, so eras prepared are its time. */
-    if (s->peer_ek.valid && schedule_now(s) > s->peer_ek.heard_era + (KEEP_DK - 1)) {
+    if (s->peer_ek.valid && schedule_now(s) > s->peer_ek.heard_era + (SCH_KEEP_DK - 1)) {
         secure_zero(&s->peer_ek, sizeof s->peer_ek);
         s->stats.stale_peer_eks++;
     }
 
     /* 3. The next era: reply to the peer's newest key, if one is held. */
     if (s->peer_ek.valid) {
-        uint8_t ct[CT_MAX_BYTES], ss[32];
+        uint8_t ct[EX_CT_MAX_BYTES], ss[32];
         if (exchange_encaps(s->mode, s->peer_ek.ek, &s->ident, encaps_seeds, ct, ss)) {
             memcpy(s->next_ss, ss, 32);
             store_u64_be(s->ct_next, s->peer_ek.j);
@@ -104,24 +104,24 @@ bool schedule_prepare(schedule_t *s, uint64_t era, const uint8_t keygen_seeds[][
     return true;
 }
 
-void schedule_on_peer_ek(schedule_t *s, const uint8_t run_tag[SCHEDULE_RUN_TAG_BYTES], uint64_t j,
+void schedule_on_peer_ek(schedule_t *s, const uint8_t run_tag[SCH_RUN_TAG_BYTES], uint64_t j,
                          const uint8_t *ek, size_t length)
 {
     schedule_on_peer_ek_at(s, run_tag, j, ek, length, schedule_now(s));
 }
 
-void schedule_on_peer_ek_at(schedule_t *s, const uint8_t run_tag[SCHEDULE_RUN_TAG_BYTES], uint64_t j,
+void schedule_on_peer_ek_at(schedule_t *s, const uint8_t run_tag[SCH_RUN_TAG_BYTES], uint64_t j,
                             const uint8_t *ek, size_t length, uint64_t heard_era)
 {
     if (length != exchange_ek_bytes(s->mode)) {
         return;
     }
     s->stats.peer_eks++;
-    bool other_run = s->peer_ek.valid && memcmp(run_tag, s->peer_ek.run_tag, SCHEDULE_RUN_TAG_BYTES) != 0;
+    bool other_run = s->peer_ek.valid && memcmp(run_tag, s->peer_ek.run_tag, SCH_RUN_TAG_BYTES) != 0;
     if (!s->peer_ek.valid || other_run || j > s->peer_ek.j) {
         s->peer_ek.valid = true;
         s->peer_ek.j     = j;
-        memcpy(s->peer_ek.run_tag, run_tag, SCHEDULE_RUN_TAG_BYTES);
+        memcpy(s->peer_ek.run_tag, run_tag, SCH_RUN_TAG_BYTES);
         memcpy(s->peer_ek.ek, ek, length);
         s->peer_ek.heard_era = heard_era;
     } else if (j == s->peer_ek.j && heard_era > s->peer_ek.heard_era) {
@@ -142,7 +142,7 @@ bool schedule_on_peer_ct(schedule_t *s, const uint8_t *obj, size_t length, uint8
     s->stats.peer_cts++;
     uint64_t    j  = load_u64_be(obj);
     const dk_t *dk = NULL;
-    for (unsigned i = 0; i < KEEP_DK + 1; i++) {
+    for (unsigned i = 0; i < SCH_KEEP_DK + 1; i++) {
         if (s->dks[i].used && s->dks[i].j == j) {
             dk = &s->dks[i].dk;
         }

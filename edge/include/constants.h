@@ -21,10 +21,10 @@
 
 #include <stdint.h>
 
-#include "rs.h"        /* RS_K_MAX, RS_M_MAX: the erasure code's own limits */
-#include "exchange.h"  /* the EK and CT sizes: shared with the guard (../../core/include) */
-#include "schedule.h"  /* KEEP_DK: likewise */
-#include "kdf.h"       /* KDF_RUN_ID_BYTES */
+#include "rs.h"        /* Reed-Solomon erasure code: RS_K_MAX, RS_M_MAX */
+#include "exchange.h"  /* era key exchange (X25519 + ML-KEM), shared with the guard: EK/CT sizes */
+#include "schedule.h"  /* per-era key schedule, shared with the guard: SCH_KEEP_DK */
+#include "kdf.h"       /* key derivations (root, K0 and era keys, nonces): KDF_RUN_ID_BYTES */
 
 /* ------------------------------------------------------------------------ */
 /* 1. Network facts.  Properties of Ethernet, IPv4 and UDP: not tunable.    */
@@ -41,14 +41,14 @@ enum {
 };
 
 /* ------------------------------------------------------------------------ */
-/* 2. Packet layout (PROTOCOL-edge.md section 1).                                */
+/* 2. Packet layout (PROTOCOL-edge.md section 1).                           */
 /*      Multi-byte fields are network byte order (i.e., big-endian).        */
 /*                                                                          */
 /*      offset  size  field                                                 */
 /*           0     1  version     always 9                                  */
-/*           1     3  reserved    always 0; a receiver rejects anything else */
+/*           1     3  reserved    always 0; receivers reject anything else  */
 /*           4    16  run_id      random per run of the sender              */
-/*          20     8  counter     never repeated by this sender, across runs */
+/*          20     8  counter     never reused by this sender, across runs  */
 /*          28     4  reserved    always 0                                  */
 /*          32     *  ciphertext  one symbol (section 3), sealed with AEAD  */
 /*        last    16  tag         the AEAD's authentication tag             */
@@ -56,9 +56,9 @@ enum {
 /*      The header is 32 bytes so that the ciphertext starts, and every     */
 /*      field lies, on a 16-byte boundary.  The header is the AEAD's        */
 /*      associated data; the nonce is 4 zero bytes then the counter.        */
-/*      Everything about a packet's place follows from the counter:        */
-/*        block = counter / m    index = counter % m    era = block / era_blocks */
-/*      index < key_rows is a key row, index < k a data row, else a repair.  */
+/*      Everything about a packet's place follows from the counter:         */
+/*      block = counter / m  index = counter % m  era = block / era_blocks  */
+/*      index < key_rows is a key row, index < k a data row, else a repair. */
 /* ------------------------------------------------------------------------ */
 
 enum {
@@ -95,7 +95,7 @@ _Static_assert(HEADER_BYTES % 16 == 0 && TAG_BYTES % 16 == 0, "header and tag ke
 /*           3     *  body     data, then zeros to the end of the symbol    */
 /*                                                                          */
 /*      The link is a byte stream: an application symbol carries the next   */
-/*      `length` bytes of it.  A dummy has length 0 and fills a tick with   */
+/*      `length` bytes of it.  A decoy has length 0 and fills a tick with   */
 /*      nothing to send; because the symbol is encrypted, it is             */
 /*      indistinguishable from data on the wire.  Key frames (T_KEY) carry  */
 /*      the era exchange (section 7) in the first key_rows rows of every    */
@@ -154,15 +154,13 @@ enum {
     WINDOW_BLOCKS  = REORDER_WINDOW + 1,
 
     /*
-     * LOSS_TIMEOUT_BLOCKS   A block that is still short of k symbols is given
-     *                       up on once this many blocks' worth of later
-     *                       packets have arrived.  The Python waits
+     * LOSS_TIMEOUT_BLOCKS   A block still short of k symbols is given up on
+     *                       once this many blocks' worth of later packets
+     *                       have arrived.  The Python waits
      *                       loss_timeout_blocks (2) block times on a clock;
-     *                       this receiver counts packets instead, since the
-     *                       arrival of later blocks is the same evidence and
-     *                       needs no clock in the data path.  Only packets
-     *                       not held before are counted: a repeat is no
-     *                       evidence, and anyone can replay one.
+     *                       counting packets is the same evidence and keeps
+     *                       the clock out of the data path.  Repeats are not
+     *                       counted: anyone can replay one.
      *   Range:   1 upward, at most REORDER_WINDOW.
      *   Present: 2.
      */
@@ -198,9 +196,9 @@ typedef struct {
     uint8_t  key_rows_classical; /* rows of every block that carry key frames, classical    */
     uint8_t  key_rows_pq;        /* the same, quantum-safe                                  */
     uint16_t era_blocks;         /* blocks per era: keys change this often                  */
-    uint16_t interval_us;        /* the packet interval the eras are sized for (the Python's
-                                    `interval`): it times the silence alarm in eras of the
-                                    peer's channel, unless --peer-pps gives the peer's rate */
+    uint16_t interval_us;        /* the preset's packet interval (the Python's `interval`):
+                                    era_blocks is sized for it, and it gives the peer's rate
+                                    when --peer-pps is not set                              */
 } channel_t;
 
 static const channel_t CHANNEL_FORWARD = {
@@ -242,9 +240,9 @@ enum {
 
     /*
      * PACKETS_PER_SECOND_MIN, _MAX   Limits on the rate the sender accepts.
-     *   Range:   MIN at least 1.  MAX at most NANOSECONDS_PER_SECOND, although
-     *             anything beyond one microsecond could be too fine for system
-     *             timers.
+     *   Range:   MIN at least 1.  MAX at most NANOSECONDS_PER_SECOND, though
+     *            intervals under a microsecond may be too fine for system
+     *            timers.
      *   Present: the widest sensible span.  An ordinary Linux thread holds
      *            its timing up to a few thousand packets a second; above that
      *            it needs the dedicated core and real-time priority below.
@@ -325,12 +323,12 @@ enum {
     /*
      * RECEIVE_POLL_US   How long one recv() waits before the receive loop
      *   checks for a stop request and takes era keys from the engine.  The
-     *   loop also looks at the clock then, and after every datagram, for the
-     *   silence alarm (PROTOCOL-edge.md 5.6), so with nothing arriving the
-     *   alarm fires at most this late.
+     *   loop also checks the silence alarm (PROTOCOL-edge.md 5.6) then and
+     *   after every datagram, so with nothing arriving the alarm is at most
+     *   this late.
      *   Range:   1000 upward, and well below one era of either channel.
-     *   Only latency to a stop request and to a key that arrived while the
-     *   link was quiet, and the resolution of the silence alarm, depend on it.
+     *   Sets only the latency of a stop request, of an era key that arrives
+     *   while the link is quiet, and of the silence alarm.
      */
     RECEIVE_POLL_US = 50 * 1000,
 
@@ -345,7 +343,7 @@ enum {
      * PREPARE_AHEAD_BLOCKS   How many blocks before an era boundary the
      *   engine prepares the next era's snapshot.  Late enough that the
      *   encapsulation in it is made to a fresh peer key (the peer keeps only
-     *   KEEP_DK of its own eras' decapsulation keys), early enough that the
+     *   SCH_KEEP_DK of its own eras' decapsulation keys), early enough that the
      *   snapshot is published before the transmit thread needs it.
      *   Range:   1 upward; the work takes well under one block time.
      */
@@ -353,18 +351,18 @@ enum {
 };
 
 /* ------------------------------------------------------------------------ */
-/* 7. The era exchange (PROTOCOL-edge.md sections 2 to 5).                     */
+/* 7. The era exchange (PROTOCOL-edge.md sections 2 to 5).                  */
 /*                                                                          */
 /*      Each direction has its own exchange, driven by its receiver: every  */
 /*      era the receiver publishes an ephemeral public key EK(j) on the     */
 /*      channel it sends, and the sender encapsulates to the newest one it  */
 /*      holds and announces CT(g+1) during era g.  Key frames ride in the   */
 /*      first key_rows rows of every block, always under K0, cycling        */
-/*      through EK(g), CT(g), CT(g+1) (the carousel).                        */
+/*      through EK(g), CT(g), CT(g+1) (the carousel).                       */
 /*                                                                          */
-/*      key frame body = kind(1) || num(8 BE) || idx(1) || total(1) || slice */
+/*     key frame body = kind(1) || num(8 BE) || idx(1) || total(1) || slice */
 /*        kind 1 = EK, num = the publisher's own era j                      */
-/*        kind 2 = CT, num = the era the key is for; the object is j(8) || CT */
+/*        kind 2 = CT, num = the era its key is for; object = j(8) || CT    */
 /* ------------------------------------------------------------------------ */
 
 enum {
@@ -375,11 +373,12 @@ enum {
     KF_TOTAL_MAX    = 64,              /* fragments per object the format allows             */
 
     /*
-     * Object sizes: EK_CLASSICAL_BYTES (32), EK_PQ_BYTES (2304), CT_CLASSICAL_BYTES (32), CT_PQ_BYTES
-     * (2208) and CT_OBJ_PQ_BYTES (2216: the key number, then the ciphertext) are defined with the
-     * exchange itself, in ../../core/include/exchange.h, which this link shares with the guard.
+     * Object sizes: EX_EK_CLASSICAL_BYTES (32), EX_EK_PQ_BYTES (2304), EX_CT_CLASSICAL_BYTES (32),
+     * EX_CT_PQ_BYTES (2208) and EX_CT_OBJ_PQ_BYTES (2216: the key number, then the ciphertext) are
+     * defined with the exchange itself, in ../../core/include/exchange.h, which this link shares
+     * with the guard.
      */
-    KEY_OBJ_MAX_BYTES  = EK_PQ_BYTES,        /* the largest key object this link carries   */
+    KEY_OBJ_MAX_BYTES  = EX_EK_PQ_BYTES,     /* the largest key object this link carries   */
 
     /*
      * Carousel and reassembly bounds, from the largest objects on the smallest
@@ -395,7 +394,7 @@ enum {
     /*
      * Schedule constants (PROTOCOL-edge.md 4.1, 4.3, 5.1, 5.3).
      */
-    /* KEEP_DK = 3, own receive keys kept in own eras: ../../core/include/schedule.h          */
+    /* SCH_KEEP_DK = 3, own receive keys kept in own eras: ../../core/include/schedule.h      */
     KEEP_ERAS        = 4,              /* peer era keys kept                                   */
     STALL_ERAS       = 3,              /* eras without a new era key before a stall alarm      */
     REJOIN_BLOCKS    = 1000,           /* a counter jump beyond this restarts the window       */
@@ -407,13 +406,13 @@ _Static_assert(FWD_PACKET_BYTES - OVERHEAD_BYTES - SYMBOL_HEADER_BYTES - KF_HEAD
                "frag_per_symbol must match the Python (962 forward, 194 backward)");
 _Static_assert(12 * 194 <= REASM_BYTES && 3 * 962 <= REASM_BYTES && 12 <= REASM_PARTS_MAX && REASM_PARTS_MAX <= 16,
                "a reassembly slot must hold the largest genuine object on either channel");
-_Static_assert((EK_PQ_BYTES + 193) / 194 == 12 && (CT_OBJ_PQ_BYTES + 193) / 194 == 12 && CAROUSEL_FRAGS_MAX == 36,
+_Static_assert((EX_EK_PQ_BYTES + 193) / 194 == 12 && (EX_CT_OBJ_PQ_BYTES + 193) / 194 == 12 && CAROUSEL_FRAGS_MAX == 36,
                "the backward quantum-safe carousel is 12 + 12 + 12 fragments");
 _Static_assert((int)FRAG_BODY_BYTES_MAX == APP_PER_SYMBOL_MAX, "a key-frame body fills a symbol exactly like data");
 _Static_assert((long)RECEIVE_POLL_US * 10 <= (long)BWD_M * 40 * 2000 && (long)RECEIVE_POLL_US * 10 <= (long)FWD_M * 90 * 500,
                "the receive poll must be a small fraction of an era, so the silence alarm keeps to its eras");
 _Static_assert((int)RUN_ID_BYTES == (int)KDF_RUN_ID_BYTES, "the run id of the wire header is the one the root is derived with");
-_Static_assert(KEEP_DK == 3, "the schedule constants of PROTOCOL-edge.md 4.1");
+_Static_assert(SCH_KEEP_DK == 3, "the schedule constants of PROTOCOL-edge.md 4.1");
 
 /* ------------------------------------------------------------------------ */
 /* 8. Classical mode: DEPRECATED, and switched off.                         */

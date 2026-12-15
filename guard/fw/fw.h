@@ -76,9 +76,6 @@ typedef enum {
     FW_EVENTS
 } fw_event_t;
 
-/** @return a short name for the event, for logs */
-const char *fw_event_name(fw_event_t event);
-
 /** Fills `out` with `length` fresh random bytes; must not fail. */
 typedef void (*fw_random_fn)(void *context, uint8_t *out, size_t length);
 
@@ -96,7 +93,7 @@ typedef struct {
     uint8_t      peer_nonce[HELLO_NONCE_BYTES];
     bool         have_peer_nonce;
     uint8_t      run_id[KDF10_RUN_ID_BYTES];
-    uint8_t      root_tx[32], root_rx[32];    /* the roots of the two directions, by which this guard sends */
+    uint8_t      root_tx[32], root_rx[32];    /* the roots of the direction this guard sends and receives  */
     schedule_t   schedule;
 
     uint64_t     hello_since;                 /* cell time this guard began sending its HELLO              */
@@ -121,13 +118,10 @@ typedef struct {
 } fw_t;
 
 /**
- * The datapath configuration that goes with a control-plane configuration: the same era length,
- * and a key limit of (1 + grace) eras.
- */
-void fw_datapath_config(const fw_config_t *cfg, dp_config_t *out);
-
-/**
- * Starts the control plane: a fresh nonce, and the HELLO going out.
+ * Starts the control plane: ends any run in the datapath, draws a fresh nonce and sets the HELLO
+ * going out.
+ *
+ * `fw` is zeroed first; set fw->on_event after this returns, if wanted.
  *
  * @param fw              the control plane
  * @param cfg             its configuration; copied
@@ -136,19 +130,50 @@ void fw_datapath_config(const fw_config_t *cfg, dp_config_t *out);
  * @param dp              the datapath, already initialized with fw_datapath_config
  * @param random          the source of randomness
  * @param random_context  passed to it
- * @return false if the configuration cannot work (era lengths, a key that would seal more than
- *         KEY_CELLS_MAX cells in 1 + grace eras, or a policy the datapath refuses)
+ * @return false if the configuration cannot work (an unknown role, era lengths too short, a key that
+ *         would seal more than KEY_CELLS_MAX cells in 1 + grace eras, or a policy policy_check refuses)
  */
 bool fw_init(fw_t *fw, const fw_config_t *cfg, const identity_t *id, datapath_t *dp,
              fw_random_fn random, void *random_context);
 
-/** One pass of the control loop: alarms, HELLOs, control messages, the era clock. */
+/**
+ * Runs one pass of the control loop: alarms, HELLOs, control messages, requests for an unseal key,
+ * and the era clock.
+ *
+ * @param fw  the control plane
+ */
 void fw_step(fw_t *fw);
 
-/** Ends the run and starts over from a fresh nonce, as a fatal alarm would. */
+/**
+ * Reports an event, ends the run and starts over from a fresh nonce, as a fatal alarm would.
+ *
+ * @param fw   the control plane
+ * @param why  the event to report, normally one of FW_END_*
+ */
 void fw_restart(fw_t *fw, fw_event_t why);
 
-/** Wipes every secret the control plane holds. */
+/**
+ * Wipes every secret the control plane holds, by zeroing the whole of `fw`.
+ *
+ * @param fw  the control plane
+ */
 void fw_wipe(fw_t *fw);
+
+/**
+ * Derives the datapath configuration that goes with a control-plane configuration: the same role
+ * and era length, and a key limit of (1 + grace) eras.
+ *
+ * @param cfg  the control plane's configuration
+ * @param out  receives the datapath's
+ */
+void fw_datapath_config(const fw_config_t *cfg, dp_config_t *out);
+
+/**
+ * Names an event, for logs.
+ *
+ * @param event  the event
+ * @return a short name; "?" for a value that is not an event
+ */
+const char *fw_event_name(fw_event_t event);
 
 #endif /* FW_H */

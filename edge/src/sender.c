@@ -205,23 +205,32 @@ static void leave_out_ct(sender_t *sender, uint64_t era)
 }
 
 /**
- * Called at the first block of every era, and again at every block of an
- * era whose snapshot was late, until it comes.  Constant work: at most two
- * copies of a snapshot, no waiting.
+ * Picks the key this era's data rows are sealed under, and the carousel the
+ * key rows send.  The data key changes only here.  build_block() calls it at
+ * an era's first block, and again at each block while that era's snapshot
+ * is late.  Constant work: at most two snapshot copies, never a wait.
  *
- * The data key changes only here, and it follows what the receiver can
- * hold.  CT(era) is the last item of the previous era's carousel.  If that
- * carousel went out in full, the receiver may hold K_era and opens the era's
- * data rows under it alone (PROTOCOL-edge.md 4.2), so the era must be sealed
- * under K_era.  Otherwise the receiver cannot hold K_era: the era is sealed
- * under K0, carries decoys, and CT(era) is left out of the carousel.  At the
- * engine's pace the first case always holds, as every era has room for two
- * carousel passes (3.1); the second happens only after the engine was held
- * up (6.3).
+ * The rule: seal under the era key only if the receiver can have it.  The
+ * receiver gets the era key from CT(era), the last item of the previous
+ * era's carousel, and then opens the era's data rows only under that key
+ * (PROTOCOL-edge.md 4.2).  So:
  *
- * A snapshot that comes late, during its era, is taken for its carousel
- * (which puts the next era's CT on the wire) and its next_key, but not its
- * data key: the receiver cannot have its CT(era) yet.
+ *   - previous carousel sent in full: seal under the era key;
+ *   - otherwise: seal under K0, send decoys, and drop CT(era) from the
+ *     carousel, so the receiver never holds a key that fails on every packet.
+ *
+ * Every era has room for two carousel passes (3.1), so the second case
+ * happens only after the engine was held up (6.3).  The snapshot can be:
+ *
+ *   - on time: taken; the era key is its data_key;
+ *   - late at the era's start: the old carousel keeps repeating, and the era
+ *     key is the old snapshot's next_key if it prepared this era (else K0);
+ *   - late, arriving mid-era: its carousel (which carries the next era's CT)
+ *     and next_key are taken, but the data key stays, since the receiver
+ *     cannot yet have this era's CT.
+ *
+ * @param sender  the sender; transmit thread only
+ * @param era     the era the block being built belongs to
  */
 static void begin_era(sender_t *sender, uint64_t era)
 {

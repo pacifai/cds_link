@@ -157,7 +157,7 @@ static void op_era_key(void)
 {
     uint8_t S[32], k[32];
     const uint8_t kem[KDF_ERA_KEM_TERMS][32] = {{0}};
-    kdf_era_secret(key, key, key, kem, KDF_ERA_KEM_TERMS, S);   /* once per era: the secret, then the packet key from it */
+    kdf_era_secret(key, key, key, kem, KDF_ERA_KEM_TERMS, S);   /* once per era: the secret, then the era key from it */
     kdf_packet_key(key, S, k);
 }
 

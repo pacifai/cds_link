@@ -144,11 +144,11 @@ What the map leaves out matters as much:
 - Firmware never sees application bytes, and cannot send a packet of its own making.
 - Traffic counters are readable only in debug builds, as the C prints them only with `DEBUG=1`: they are a side channel.
 
-Section 6.3 of the spec asks for one-way links between the three parts, running at a fixed rate with dummy messages. Today's mailboxes are not one-way: a ring's consumer updates a count its producer reads to see whether the ring is full, and the snapshot box's reader marks the buffer it is copying. Phase 0 designs the fixed-rate links into the spec and the C, and Phase 2 builds the RTL mailboxes the same way, so the co-simulation stays byte-exact.
+Section 6.3 of the spec asks for one-way links between the three parts, running at a fixed rate with decoy messages. Today's mailboxes are not one-way: a ring's consumer updates a count its producer reads to see whether the ring is full, and the snapshot box's reader marks the buffer it is copying. Phase 0 designs the fixed-rate links into the spec and the C, and Phase 2 builds the RTL mailboxes the same way, so the co-simulation stays byte-exact.
 
 ### The fixed-rate links
 
-- **One message or one dummy per slot** on every link, whatever the traffic.
+- **One message or one decoy per slot** on every link, whatever the traffic.
 - **No flow backwards.** Each side keeps its own queue, and the sending side never learns whether the far side took a slot.
 - **What that changes.** Today the receive thread sees when the engine's mailbox is full: it forgets the key object, and the carousel's next copy completes it again. Over a one-way link it sees only its own queue. What overflows at the engine's side is lost with no retry, as an era key that finds its mailbox full is today (6.2).
 - **Proposed slots:** 1 ms, the engine's step (`ENGINE_STEP_NS`), for key objects and era keys. A message then waits at most 1 ms, against eras of about a second.
@@ -279,7 +279,7 @@ It has four parts:
 | `Replay`: `lockout_alarms`, `replays_cannot_silence`, `junk_cannot_silence`, `stale_traffic_wipes_keys` | `rx_stall.sv`, `receiver.sv` | The stall and silence clocks restart only on `RX_INSERTED` or an adoption; without one, an alarm is raised within `T + 1` datagrams and within `S` poll pulses, and the era keys are zero within `2 (T + 1)` datagrams |
 | `Exfil`, assumption A1: one packet every tick, the sender fixed before the run | `tick_timer.sv`, `sender.sv`, `net/udp_tx.sv` | Two copies that differ only in the application's bytes and when it writes them: every packet starts on the same cycle, has the same length and the same IP, UDP and link headers, uses the same key and row kind, and differs only in the plaintext of data rows and repairs. For any firmware, once `GO` is written |
 | `Exfil`: `isDataRow` | `tx_build.sv` | Application bytes enter only the symbol of a data row, at most `appPerSymbol` of them |
-| `Guard/Inbound.takes_invisible`, as the pattern; `Links.lean` (new) | `mbox/fixed_rate_link.sv`, `mbox/snapshot_link.sv` | Two copies that differ only in when the far side takes: the sending side sees the same thing. One message or one dummy leaves in every slot, in order, none twice |
+| `Guard/Inbound.takes_invisible`, as the pattern; `Links.lean` (new) | `mbox/fixed_rate_link.sv`, `mbox/snapshot_link.sv` | Two copies that differ only in when the far side takes: the sending side sees the same thing. One message or one decoy leaves in every slot, in order, none twice |
 | The register map's rules; no Lean model | `mbox/engine_regs.sv` with both lanes | Two copies that differ only in `K0`, the PSK, the static secret, the data keys, the era keys or the application's bytes: the firmware reads the same values, with the cut primitives answering alike. Write-once registers take one write |
 | `secure_zero`; no Lean model | Every module that holds a key | After a reset, and after each wipe the C makes, the key registers are zero; for a memory, the word at any one address the checker picks is zero when the wipe ends |
 | The constant-time rule of `docs/BUILDING.md`; no Lean model | `prim/aead_chacha20poly1305.sv`, `prim/gf256_mul.sv`, `prim/rs_encode_add.sv`, `wire_seal.sv`, `wire_open.sv` | Two copies that differ only in key and data finish on the same cycle; `wire_open` takes the same time wherever a tag first differs |

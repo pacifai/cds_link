@@ -6,7 +6,7 @@
  *
  *   - Root (one per sender run):
  *       HKDF(salt = run id, ikm = pre-shared key || static secret, "udp-link/v9 root").
- *   - Packet key:
+ *   - K0 and era keys:
  *       HKDF(salt = era secret, ikm = root, "udp-link/v9 packet key"); K0 uses an all-zero secret.
  *   - Era secret:
  *       SHA-256("udp-link/v9 era secret" || ee || es || se [|| kem_ee || kem_es || kem_se]).

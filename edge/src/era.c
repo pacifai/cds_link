@@ -2,7 +2,7 @@
  * era.c -- see era.h.  The once-per-era schedule itself (Peer._era_start and
  * the key-object half of Peer._key_frame in the Python reference) is shared
  * with the guard and lives in ../../core/src/schedule.c.  This file is what
- * the edge link adds to it: packet keys from era secrets under this run's
+ * the edge link adds to it: era keys from era secrets under this run's
  * root, and the carousel of key-row fragments.
  */
 
@@ -114,15 +114,15 @@ void engine_set_clock(engine_t *e, uint64_t era)
 }
 
 /** The schedule's run tag for a run id: the 16-byte run id, zero-padded. */
-static void run_tag_of(const uint8_t run_id[RUN_ID_BYTES], uint8_t run_tag[SCHEDULE_RUN_TAG_BYTES])
+static void run_tag_of(const uint8_t run_id[RUN_ID_BYTES], uint8_t run_tag[SCH_RUN_TAG_BYTES])
 {
-    memset(run_tag, 0, SCHEDULE_RUN_TAG_BYTES);
+    memset(run_tag, 0, SCH_RUN_TAG_BYTES);
     memcpy(run_tag, run_id, RUN_ID_BYTES);
 }
 
 void engine_on_peer_ek(engine_t *e, const uint8_t run_id[RUN_ID_BYTES], uint64_t j, const uint8_t *ek, size_t length)
 {
-    uint8_t run_tag[SCHEDULE_RUN_TAG_BYTES];
+    uint8_t run_tag[SCH_RUN_TAG_BYTES];
     run_tag_of(run_id, run_tag);
     schedule_on_peer_ek(&e->sch, run_tag, j, ek, length);
 }
@@ -130,7 +130,7 @@ void engine_on_peer_ek(engine_t *e, const uint8_t run_id[RUN_ID_BYTES], uint64_t
 void engine_on_peer_ek_at(engine_t *e, const uint8_t run_id[RUN_ID_BYTES], uint64_t j, const uint8_t *ek,
                           size_t length, uint64_t heard_era)
 {
-    uint8_t run_tag[SCHEDULE_RUN_TAG_BYTES];
+    uint8_t run_tag[SCH_RUN_TAG_BYTES];
     run_tag_of(run_id, run_tag);
     schedule_on_peer_ek_at(&e->sch, run_tag, j, ek, length, heard_era);
 }

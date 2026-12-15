@@ -24,13 +24,15 @@ typedef struct {
     uint8_t mem[TLP_QUEUE_BYTES];
 } byteq_t;
 
-/** @return bytes that can still be put */
-static inline size_t byteq_room(const byteq_t *q)
-{
-    return TLP_QUEUE_BYTES - q->used;
-}
-
-/** Appends `n` bytes; the caller has checked byteq_room(). */
+/**
+ * Appends bytes at the tail.
+ *
+ * The caller has checked byteq_room() first; nothing here does.
+ *
+ * @param q    the queue
+ * @param src  the bytes
+ * @param n    how many; at most byteq_room(q)
+ */
 static inline void byteq_put(byteq_t *q, const uint8_t *src, size_t n)
 {
     size_t at    = (q->head + q->used) & (TLP_QUEUE_BYTES - 1);
@@ -40,7 +42,14 @@ static inline void byteq_put(byteq_t *q, const uint8_t *src, size_t n)
     q->used += n;
 }
 
-/** Copies `n` bytes starting `offset` bytes from the oldest, without removing them; offset + n <= used. */
+/**
+ * Copies bytes out of the queue without removing them.
+ *
+ * @param q       the queue
+ * @param offset  where to start, counted from the oldest byte
+ * @param dst     receives `n` bytes
+ * @param n       how many; offset + n must not exceed the bytes held
+ */
 static inline void byteq_peek(const byteq_t *q, size_t offset, uint8_t *dst, size_t n)
 {
     size_t at    = (q->head + offset) & (TLP_QUEUE_BYTES - 1);
@@ -49,14 +58,34 @@ static inline void byteq_peek(const byteq_t *q, size_t offset, uint8_t *dst, siz
     memcpy(dst + first, q->mem, n - first);
 }
 
-/** Removes the oldest `n` bytes; n <= used. */
+/**
+ * Removes the oldest bytes.
+ *
+ * @param q  the queue
+ * @param n  how many; at most the bytes held
+ */
 static inline void byteq_drop(byteq_t *q, size_t n)
 {
     q->head = (q->head + n) & (TLP_QUEUE_BYTES - 1);
     q->used -= n;
 }
 
-/** Empties the queue and wipes what it held. */
+/**
+ * Tells how much more the queue can take.
+ *
+ * @param q  the queue
+ * @return bytes that can still be put
+ */
+static inline size_t byteq_room(const byteq_t *q)
+{
+    return TLP_QUEUE_BYTES - q->used;
+}
+
+/**
+ * Empties the queue and wipes what it held.
+ *
+ * @param q  the queue
+ */
 static inline void byteq_clear(byteq_t *q)
 {
     secure_zero(q, sizeof *q);

@@ -8,9 +8,8 @@
  *   K0        = HKDF(salt = ZERO32, root)                               per run: key rows, and decoys before a peer key
  *   K_g       = HKDF(salt = era secret, root)                           per era (exchange.h)
  *
- * Keys can also come from a passphrase, exactly as in the Python's --secret
- * mode (derive_psk, derive_identity): a testing convenience, so that only the
- * phrase has to be shared between the two ends.
+ * For testing, keys can also come from a passphrase shared by both ends, as
+ * in the Python's --secret mode (derive_psk, derive_identity).
  *
  * The guard's mode (MODE_PQ1024) uses the same functions with the version-10
  * derivations (kdf10_* in kdf.h), the roles "host" and "accelerator", and
@@ -57,22 +56,7 @@ typedef struct {
 } identity_t;
 
 /**
- * Testing only: every long-term secret of one role from a shared passphrase,
- * as the Python reference's --secret does (derive_psk, derive_identity).  A
- * phrase can be guessed offline; production uses session_load_keys().
- *
- * @param passphrase  the shared phrase, UTF-8
- * @param length      its length in bytes
- * @param role        which end this is
- * @param mode        pq and pq1024 mix the pair secret into the static secret;
- *                    pq1024 derives everything under the version-10 names (kdf10_demo_*)
- * @param id          receives the secrets
- * @return true, or false (wiped) if ML-KEM key generation hit its sampling cap (about 2^-261)
- */
-bool session_identity(const uint8_t *passphrase, size_t length, role_t role, link_mode_t mode, identity_t *id);
-
-/**
- * The long-term secrets of one role from its two files (the format of
+ * Loads the long-term secrets of one role from its two files (the format of
  * ref_python/secure_link.py, load_keys).
  *
  *   key file    "role", and "secret-key", "peer-public-key", "psk-share-a"
@@ -83,9 +67,9 @@ bool session_identity(const uint8_t *passphrase, size_t length, role_t role, lin
  *   share file  "psk-share-b", kept elsewhere
  *
  * The ML-KEM keys are checked: this end's must decapsulate what is
- * encapsulated to it, the peer's must be a valid encapsulation key.  Both
- * files must be readable by their owner only (mode 0600, as the key
- * generators make them), and at most 16,383 bytes (the share file 1,023).
+ * encapsulated to it, and the peer's must be a valid encapsulation key.  Both
+ * files must give group and others no access (mode 0600, as the key
+ * generators make them) and be at most 16,383 bytes (the share file 1,023).
  *
  * @param key_file    this end's key file
  * @param share_file  the PSK's second share
@@ -100,11 +84,26 @@ bool session_identity(const uint8_t *passphrase, size_t length, role_t role, lin
 bool session_load_keys(const char *key_file, const char *share_file, role_t role, link_mode_t mode, identity_t *id);
 
 /**
- * The keys of one run.  The sender calls this once with its fresh run id;
- * the receiver, for a run id it is trying to adopt.
+ * Testing only: derives every long-term secret of one role from a shared
+ * passphrase, as the Python reference's --secret does.  A phrase can be
+ * guessed offline; production uses session_load_keys().
  *
- * @param psk        from session_identity
- * @param static_ss  from session_identity
+ * @param passphrase  the shared phrase, UTF-8
+ * @param length      its length in bytes
+ * @param role        which end this is
+ * @param mode        pq and pq1024 mix the pair secret into the static secret;
+ *                    pq1024 derives everything under the version-10 names (kdf10_demo_*)
+ * @param id          receives the secrets
+ * @return true, or false (wiped) if ML-KEM key generation hit its sampling cap (about 2^-261)
+ */
+bool session_identity(const uint8_t *passphrase, size_t length, role_t role, link_mode_t mode, identity_t *id);
+
+/**
+ * Derives the keys of one run: root and K0.  The sender calls this once with
+ * its fresh run id; the receiver, for a run id it is trying to adopt.
+ *
+ * @param psk        identity_t.psk
+ * @param static_ss  identity_t.static_ss
  * @param run_id     the sender's 16 bytes
  * @param keys       receives the keys
  */
@@ -112,32 +111,38 @@ void run_keys_derive(const uint8_t psk[32], const uint8_t static_ss[32], const u
                      run_keys_t *keys);
 
 /**
- * One more 32-byte field of a key file, for fields only one link uses (the
- * accelerator guard's "storage-key").
+ * Reads one more 32-byte field of a key file, for fields only one link uses
+ * (the accelerator guard's "storage-key").
  *
  * @param key_file  the key file
  * @param name      the field's name
  * @param out       receives 32 bytes
- * @return true, or false (out wiped) if the file is unreadable, open to other users (as session_load_keys)
- *         or has no such line of 64 hex digits
+ * @return true, or false (out wiped) if the file is unreadable, open to other
+ *         users, or has no such line of 64 hex digits
  */
 bool session_read_key_field(const char *key_file, const char *name, uint8_t out[32]);
 
 /**
+ * Names a role.
+ *
  * @param role  a role
- * @return its name, "enclave", "external", "host" or "accelerator": also the label its identity is derived with
+ * @return "enclave", "external", "host" or "accelerator": also the label its identity is derived with
  */
 const char *role_name(role_t role);
 
 /**
+ * Gives the role at the other end of the same link.
+ *
  * @param role  a role
- * @return the role at the other end of the same link
+ * @return the peer's role
  */
 role_t role_peer(role_t role);
 
 /**
+ * Names a link mode.
+ *
  * @param mode  a mode
- * @return its name, "classical", "pq" or "pq1024"
+ * @return "classical", "pq" or "pq1024"
  */
 const char *mode_name(link_mode_t mode);
 

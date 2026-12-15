@@ -13,9 +13,8 @@
  *
  * Shared by the threat suite (test_threats.c), the per-packet benchmark
  * (bench_link.c), the demo recorder (demo_record.c) and the receive path's
- * unit test (test_receiver.c).  Include it once per
- * program, after the system headers.
- * Its functions are static inline, so a program need not use them all.
+ * unit test (test_receiver.c).  Include it once per program, after the system
+ * headers.  Its functions are static inline, so a program need not use them all.
  */
 #ifndef LINK_SIM_H
 #define LINK_SIM_H
@@ -43,6 +42,13 @@ typedef struct {
     size_t   len, cap;
 } buf_t;
 
+/**
+ * Appends bytes to a growable buffer.  Exits the program if memory runs out.
+ *
+ * @param x  the buffer (all zero when empty)
+ * @param p  the bytes
+ * @param n  how many
+ */
 static inline void buf_add(buf_t *x, const void *p, size_t n)
 {
     if (x->len + n > x->cap) {
@@ -61,6 +67,11 @@ static inline void buf_add(buf_t *x, const void *p, size_t n)
     x->len += n;
 }
 
+/**
+ * Frees a buffer's storage and leaves it empty.
+ *
+ * @param x  the buffer
+ */
 static inline void buf_free(buf_t *x)
 {
     free(x->b);
@@ -79,6 +90,15 @@ static buf_t   *sim_sink;
 static FILE    *sim_stdout, *sim_stderr;
 static uint64_t sim_aead_opens;
 
+/**
+ * Stands in for fwrite() inside receiver.c: appends the bytes to sim_sink, if set.
+ *
+ * @param p     the bytes
+ * @param size  bytes per item
+ * @param n     items
+ * @param f     ignored
+ * @return n, as if every item were written
+ */
 static inline size_t sim_fwrite(const void *p, size_t size, size_t n, FILE *f)
 {
     (void)f;
@@ -88,6 +108,15 @@ static inline size_t sim_fwrite(const void *p, size_t size, size_t n, FILE *f)
     return n;
 }
 
+/**
+ * Stands in for wire_open() inside receiver.c, counting every call in sim_aead_opens.
+ *
+ * @param key           the key to try
+ * @param packet        the packet
+ * @param packet_bytes  its size
+ * @param symbol        receives the plaintext
+ * @return true if the packet authenticated
+ */
 static inline bool sim_wire_open(const uint8_t key[32], const uint8_t *packet, size_t packet_bytes, uint8_t *symbol)
 {
     sim_aead_opens++;
@@ -118,29 +147,10 @@ static inline bool sim_wire_open(const uint8_t key[32], const uint8_t *packet, s
 #pragma pop_macro("stderr")
 
 /* ------------------------------------------------------------------------ */
-/* Packets made and opened by hand                                          */
-/* ------------------------------------------------------------------------ */
-
-/** @return whether a packet of channel `ch` opens under `key` (an uncounted AEAD open) */
-static inline bool opens(const uint8_t key[32], const uint8_t *packet, const channel_t *ch)
-{
-    uint8_t symbol[PAYLOAD_BYTES_MAX];
-    return wire_open(key, packet, ch->packet_bytes, symbol);
-}
-
-/** Seals one symbol of `type` carrying `body` into a packet of channel `ch`, as an attacker with `key` could. */
-static inline void seal_by_hand(uint8_t *out, const uint8_t key[32], const uint8_t run_id[RUN_ID_BYTES],
-                                uint64_t counter, uint8_t type, const void *body, size_t length, const channel_t *ch)
-{
-    uint8_t symbol[PAYLOAD_BYTES_MAX];
-    symbol_make(symbol, ch->payload_bytes, type, body, length);
-    wire_seal(key, run_id, counter, symbol, ch->payload_bytes, out);
-}
-
-/* ------------------------------------------------------------------------ */
 /* Parameters of the simulation                                             */
 /* ------------------------------------------------------------------------ */
 
+/* The passphrase every simulated end derives its keys from. */
 #define PASSPHRASE "threat-suite passphrase"
 
 enum {
@@ -159,6 +169,10 @@ typedef struct {
     uint64_t s;
 } rng_t;
 
+/**
+ * @param r  the generator
+ * @return the next 64-bit value
+ */
 static inline uint64_t rng_next(rng_t *r)
 {
     uint64_t x = r->s;
@@ -169,16 +183,32 @@ static inline uint64_t rng_next(rng_t *r)
     return x * UINT64_C(2685821657736338717);
 }
 
+/**
+ * @param r  the generator
+ * @return a value uniform in [0, 1)
+ */
 static inline double rng_unit(rng_t *r)
 {
     return (double)(rng_next(r) >> 11) / 9007199254740992.0;
 }
 
+/**
+ * @param r  the generator
+ * @param n  the bound; not 0
+ * @return a value in [0, n) (by modulo, so very slightly biased)
+ */
 static inline uint32_t rng_below(rng_t *r, uint32_t n)
 {
     return (uint32_t)(rng_next(r) % n);
 }
 
+/**
+ * Fills a buffer with random bytes.
+ *
+ * @param r    the generator
+ * @param out  receives the bytes
+ * @param n    how many
+ */
 static inline void rng_bytes(rng_t *r, uint8_t *out, size_t n)
 {
     for (size_t i = 0; i < n; i++) {
@@ -186,6 +216,13 @@ static inline void rng_bytes(rng_t *r, uint8_t *out, size_t n)
     }
 }
 
+/**
+ * Allocates a random message.  Exits the program if memory runs out.
+ *
+ * @param r  the generator
+ * @param n  its length
+ * @return the message; the caller frees it
+ */
 static inline uint8_t *random_message(rng_t *r, size_t n)
 {
     uint8_t *m = malloc(n);
@@ -201,13 +238,15 @@ static inline uint8_t *random_message(rng_t *r, size_t n)
 /* One end of the link, without sockets or threads                          */
 /* ------------------------------------------------------------------------ */
 
+/* A CT(g) object an end sent, remembered by node_step(). */
 typedef struct {
     bool     valid;
     uint64_t era;
     size_t   len;
-    uint8_t  obj[CT_OBJ_PQ_BYTES];     /* j(8) || CT */
+    uint8_t  obj[EX_CT_OBJ_PQ_BYTES];  /* j(8) || CT */
 } ct_record_t;
 
+/* One simulated end: its peer, what it delivered, and what is still to be sent. */
 typedef struct {
     peer_t          peer;
     buf_t           got;               /* what its receive path delivered                       */
@@ -219,10 +258,16 @@ typedef struct {
 } node_t;
 
 /**
- * Sets up one end as peer_start() does (identity, run keys, engine, first
- * era's snapshot, receive state, transmit state), but opens no socket and
- * starts no thread.  The first counter comes from `clock_ns`, as from the wall
- * clock, at an era boundary; the run id from `rng`.
+ * Creates one end as peer_start() would (keys from PASSPHRASE, engine, first
+ * era's snapshot, receive and transmit state), but opens no socket and starts
+ * no thread.  Exits the program on failure.  Its clock is NULL until set.
+ *
+ * @param role      enclave or external
+ * @param mode      classical or pq
+ * @param clock_ns  the simulated time; the first counter is it rounded up to
+ *                  an era boundary, as peer_start() does with the wall clock
+ * @param rng       supplies the run id
+ * @return the new end; free it with node_free()
  */
 static inline node_t *node_new(role_t role, link_mode_t mode, uint64_t clock_ns, rng_t *rng)
 {
@@ -334,6 +379,11 @@ static inline node_t *node_new(role_t role, link_mode_t mode, uint64_t clock_ns,
     return n;
 }
 
+/**
+ * Frees an end made by node_new().
+ *
+ * @param n  the end, or NULL
+ */
 static inline void node_free(node_t *n)
 {
     if (n != NULL) {
@@ -343,11 +393,23 @@ static inline void node_free(node_t *n)
     }
 }
 
+/**
+ * Queues bytes for an end to send; node_send() moves them into its stream as
+ * room allows.
+ *
+ * @param n       the end
+ * @param data    the bytes; copied
+ * @param length  how many
+ */
 static inline void node_feed(node_t *n, const uint8_t *data, size_t length)
 {
     buf_add(&n->pending, data, length);
 }
 
+/**
+ * @param n  the end
+ * @return whether every byte fed to it has left its stream for a block
+ */
 static inline bool node_drained(node_t *n)
 {
     return n->pending_pos == n->pending.len && stream_count(&n->peer.sender.stream) == 0;
@@ -355,8 +417,11 @@ static inline bool node_drained(node_t *n)
 
 /**
  * One tick of the transmit thread: the packet prepared for this counter goes
- * out (copied to `out`), then the next one is prepared.  The feeder keeps the
- * stream topped up from what was fed.
+ * out, the stream is topped up from what was fed, and the next packet is
+ * prepared.
+ *
+ * @param n    the end
+ * @param out  receives the packet (the channel's packet_bytes)
  */
 static inline void node_send(node_t *n, uint8_t *out)
 {
@@ -375,12 +440,23 @@ static inline void node_send(node_t *n, uint8_t *out)
 /* The simulated time, for the receive path's silence clock: the clock of the node being served. */
 static const uint64_t *sim_time;
 
+/**
+ * The receive path's clock in the simulation.
+ *
+ * @return the simulated time of the end being served, or 0 if it has no clock
+ */
 static inline int64_t sim_now_ns(void)
 {
     return sim_time != NULL ? (int64_t)*sim_time : 0;
 }
 
-/** One datagram into the receive path, as receiver_run() hands it over. */
+/**
+ * Hands one datagram to an end's receive path, as receiver_run() does.
+ *
+ * @param n       the end
+ * @param packet  the datagram
+ * @param size    its length in bytes
+ */
 static inline void node_receive(node_t *n, const uint8_t *packet, size_t size)
 {
     sim_sink = &n->got;
@@ -389,7 +465,12 @@ static inline void node_receive(node_t *n, const uint8_t *packet, size_t size)
     sim_sink = NULL;
 }
 
-/** A poll timeout of the receive loop: nothing arrived for RECEIVE_POLL_US. */
+/**
+ * A poll timeout of an end's receive loop (nothing arrived for
+ * RECEIVE_POLL_US): takes era keys from the engine and checks the silence alarm.
+ *
+ * @param n  the end
+ */
 static inline void node_idle(node_t *n)
 {
     sim_sink = &n->got;
@@ -398,7 +479,12 @@ static inline void node_idle(node_t *n)
     sim_sink = NULL;
 }
 
-/** One pass of the engine; remembers the CT(g) object it prepared, for the scenarios that attack it. */
+/**
+ * One pass of an end's engine; also remembers the CT object it prepared for
+ * the next era, for the scenarios that attack it (see ct_record()).
+ *
+ * @param n  the end
+ */
 static inline void node_step(node_t *n)
 {
     peer_step(&n->peer);
@@ -414,41 +500,70 @@ static inline void node_step(node_t *n)
     }
 }
 
+/**
+ * @param n    the end
+ * @param era  the era the CT is for
+ * @return the CT object the end sent for `era`, or NULL if not remembered
+ *         (only the last CT_RECORDS eras are kept)
+ */
 static inline const ct_record_t *ct_record(const node_t *n, uint64_t era)
 {
     const ct_record_t *r = &n->cts[era % CT_RECORDS];
     return r->valid && r->era == era ? r : NULL;
 }
 
-/** @return the era of the next packet this end sends */
+/**
+ * @param n  the end
+ * @return the era of the next packet it sends
+ */
 static inline uint64_t node_era(node_t *n)
 {
     const channel_t *ch = n->peer.send_channel;
     return atomic_load(&n->peer.sender.tx_counter) / ch->m / ch->era_blocks;
 }
 
+/**
+ * @param n  the end
+ * @return the era of its first packet
+ */
 static inline uint64_t node_first_era(const node_t *n)
 {
     return n->peer.first_counter / era_packets(n->peer.send_channel);
 }
 
+/**
+ * @param n  the end
+ * @return its receive statistics (live, not a copy)
+ */
 static inline receiver_stats_t *rx_stats(node_t *n)
 {
     return &n->peer.receiver.stats;
 }
 
-/** Packets the receive path turned away, for any reason. */
+/**
+ * Counts the packets the receive path refused: wrong size, bad header, failed
+ * authentication, no key yet, another run's packets (old or over the trial
+ * budget) and its own run's.
+ *
+ * @param s  the receive statistics
+ * @return the total
+ */
 static inline uint64_t refused(const receiver_stats_t *s)
 {
     return s->wrong_size + s->bad_version + s->bad_reserved + s->auth_failed + s->not_ready + s->untried
          + s->old_run + s->own_run;
 }
 
-/** @return whether the engine still holds the decapsulation key made in own era j */
+/**
+ * @param n  the end
+ * @param j  one of its own eras
+ * @return the decapsulation key its engine made in era j, or NULL if no
+ *         longer held
+ */
 static inline const dk_t *engine_dk(const node_t *n, uint64_t j)
 {
     const engine_t *e = &n->peer.engine;
-    for (unsigned i = 0; i < KEEP_DK + 1; i++) {
+    for (unsigned i = 0; i < SCH_KEEP_DK + 1; i++) {
         if (e->sch.dks[i].used && e->sch.dks[i].j == j) {
             return &e->sch.dks[i].dk;
         }
@@ -456,8 +571,16 @@ static inline const dk_t *engine_dk(const node_t *n, uint64_t j)
     return NULL;
 }
 
-/** The EK this end is publishing this era, reassembled from its carousel.  @return its length, 0 if none */
-static inline size_t current_ek(node_t *n, uint8_t ek[EK_PQ_BYTES], uint64_t *era)
+/**
+ * Reassembles the EK in the end's latest published snapshot from its
+ * carousel.  Not reentrant (a static buffer holds the snapshot).
+ *
+ * @param n    the end
+ * @param ek   receives the EK
+ * @param era  receives the snapshot's era, if one was read
+ * @return the EK's length, or 0 if no snapshot was read or the EK is incomplete
+ */
+static inline size_t current_ek(node_t *n, uint8_t ek[EX_EK_PQ_BYTES], uint64_t *era)
 {
     static era_snapshot_t snap;
     bool                  ok;
@@ -482,7 +605,17 @@ static inline size_t current_ek(node_t *n, uint8_t ek[EK_PQ_BYTES], uint64_t *er
     return len == exchange_ek_bytes(n->peer.config.mode) ? len : 0;
 }
 
-/** Hands a completed key object straight to an end's engine, as if its reassembler had completed it now. */
+/**
+ * Puts a key object in an end's mailbox to its engine, as if its reassembler
+ * had just completed it under the current peer run.  Dropped if the mailbox
+ * is full.
+ *
+ * @param n       the end
+ * @param kind    K_EK or K_CT
+ * @param num     the object's number
+ * @param bytes   the object
+ * @param length  its length, at most KEY_OBJ_MAX_BYTES
+ */
 static inline void inject_object(node_t *n, uint8_t kind, uint64_t num, const uint8_t *bytes, size_t length)
 {
     receiver_t  *rx = &n->peer.receiver;
@@ -506,6 +639,7 @@ static inline void inject_object(node_t *n, uint8_t kind, uint64_t num, const ui
 /* An adversary on one channel: it is handed every packet and delivers what it likes to `to`. */
 typedef void (*hook_t)(void *ctx, node_t *to, const uint8_t *packet, size_t size);
 
+/* A hook and its context.  NONE: no adversary, every packet is delivered as sent. */
 typedef struct {
     hook_t fn;
     void  *ctx;
@@ -513,6 +647,7 @@ typedef struct {
 
 static const adversary_t NONE = {NULL, NULL};
 
+/* The simulation: both ends and the simulated clock. */
 typedef struct {
     link_mode_t mode;
     node_t     *enclave, *external;
@@ -522,6 +657,14 @@ typedef struct {
     uint64_t    ticks;
 } sim_t;
 
+/**
+ * Creates both ends of a link at simulated time 1,000 s.  Exits the program
+ * on failure.
+ *
+ * @param mode  classical or pq
+ * @param seed  seeds sim->rng, which gives the run ids and the adversaries' draws
+ * @return the simulation; free it with sim_free()
+ */
 static inline sim_t *sim_new(link_mode_t mode, uint64_t seed)
 {
     sim_t *sim = calloc(1, sizeof *sim);
@@ -539,7 +682,13 @@ static inline sim_t *sim_new(link_mode_t mode, uint64_t seed)
     return sim;
 }
 
-/** Restarts one end (`*slot` is sim->enclave or sim->external) as a fresh run.  @return the new end */
+/**
+ * Restarts one end as a fresh run, freeing the old one.
+ *
+ * @param sim   the simulation
+ * @param slot  &sim->enclave or &sim->external; receives the new end
+ * @return the new end
+ */
 static inline node_t *sim_replace(sim_t *sim, node_t **slot)
 {
     node_t *old = *slot;
@@ -550,6 +699,11 @@ static inline node_t *sim_replace(sim_t *sim, node_t **slot)
     return n;
 }
 
+/**
+ * Frees the simulation and both ends.
+ *
+ * @param sim  the simulation
+ */
 static inline void sim_free(sim_t *sim)
 {
     node_free(sim->enclave);
@@ -557,6 +711,14 @@ static inline void sim_free(sim_t *sim)
     free(sim);
 }
 
+/**
+ * Hands a packet to the adversary, or straight to `to` if there is none.
+ *
+ * @param a     the adversary
+ * @param to    the receiving end
+ * @param p     the packet
+ * @param size  its length
+ */
 static inline void deliver(const adversary_t *a, node_t *to, const uint8_t *p, size_t size)
 {
     if (a->fn != NULL) {
@@ -566,7 +728,15 @@ static inline void deliver(const adversary_t *a, node_t *to, const uint8_t *p, s
     }
 }
 
-/** n forward packets (external -> enclave); the engines step every millisecond.  `last` receives the last one. */
+/**
+ * Sends forward packets (external to enclave).  Each advances the clock one
+ * forward interval; both engines step every ENGINE_EVERY packets (1 ms).
+ *
+ * @param sim   the simulation
+ * @param n     how many packets
+ * @param a     the adversary on the forward channel
+ * @param last  receives a copy of the last packet; NULL: not wanted
+ */
 static inline void sim_fwd(sim_t *sim, unsigned n, adversary_t a, uint8_t *last)
 {
     uint8_t p[PACKET_BYTES_MAX_CHANNEL];
@@ -585,6 +755,12 @@ static inline void sim_fwd(sim_t *sim, unsigned n, adversary_t a, uint8_t *last)
     }
 }
 
+/**
+ * Sends one backward packet (enclave to external).  The clock does not move.
+ *
+ * @param sim  the simulation
+ * @param a    the adversary on the backward channel
+ */
 static inline void sim_bwd(sim_t *sim, adversary_t a)
 {
     uint8_t p[PACKET_BYTES_MAX_CHANNEL];
@@ -592,6 +768,14 @@ static inline void sim_bwd(sim_t *sim, adversary_t a)
     deliver(&a, sim->external, p, sim->enclave->peer.send_channel->packet_bytes);
 }
 
+/**
+ * Runs ticks of the link: FWD_PER_TICK forward packets, then one backward.
+ *
+ * @param sim    the simulation
+ * @param ticks  how many ticks
+ * @param fwd    the adversary on the forward channel
+ * @param bwd    the adversary on the backward channel
+ */
 static inline void sim_run(sim_t *sim, unsigned ticks, adversary_t fwd, adversary_t bwd)
 {
     for (unsigned t = 0; t < ticks; t++) {
@@ -601,9 +785,22 @@ static inline void sim_run(sim_t *sim, unsigned ticks, adversary_t fwd, adversar
     }
 }
 
+/* A condition for sim_run_until(). */
 typedef bool (*pred_t)(sim_t *sim, void *ctx);
 
-/** sim_run() in steps until pred() holds; @return whether it did within max_ticks */
+/**
+ * Runs `step` ticks at a time until pred() holds, for at most max_ticks
+ * (rounded up to whole steps).
+ *
+ * @param sim        the simulation
+ * @param pred       the condition, checked before each step and at the end
+ * @param ctx        passed to pred()
+ * @param max_ticks  the limit
+ * @param step       ticks between checks
+ * @param fwd        the adversary on the forward channel
+ * @param bwd        the adversary on the backward channel
+ * @return whether pred() held
+ */
 static inline bool sim_run_until(sim_t *sim, pred_t pred, void *ctx, unsigned max_ticks, unsigned step, adversary_t fwd,
                           adversary_t bwd)
 {
@@ -616,24 +813,30 @@ static inline bool sim_run_until(sim_t *sim, pred_t pred, void *ctx, unsigned ma
     return pred(sim, ctx);
 }
 
+/** pred_t: the enclave has opened a forward data row or repair under an era key.  `ctx` unused. */
 static inline bool fwd_keyed(sim_t *sim, void *ctx)
 {
     (void)ctx;
     return sim->enclave->peer.receiver.have_keyed_era;
 }
 
+/** pred_t: both ends have opened a data row or repair under an era key. */
 static inline bool both_keyed(sim_t *sim, void *ctx)
 {
     return fwd_keyed(sim, ctx) && sim->external->peer.receiver.have_keyed_era;
 }
 
+/** pred_t: both ends are drained (node_drained()). */
 static inline bool both_drained(sim_t *sim, void *ctx)
 {
     (void)ctx;
     return node_drained(sim->enclave) && node_drained(sim->external);
 }
 
-/** Ticks in one forward era. */
+/**
+ * @param sim  the simulation
+ * @return the ticks in one forward era
+ */
 static inline unsigned era_ticks(const sim_t *sim)
 {
     const channel_t *ch = sim->external->peer.send_channel;
@@ -641,9 +844,13 @@ static inline unsigned era_ticks(const sim_t *sim)
 }
 
 /**
- * Runs until the forward channel carries data under an era key (PROTOCOL-edge.md
- * 4.1: nothing is sent under K0) and the external is at a block boundary, so
- * a scenario that feeds bytes starts from a whole, keyed block.
+ * Runs until the enclave opens forward packets under an era key (data is
+ * never sent under K0, PROTOCOL-edge.md 2.5), then to the external's next
+ * block boundary, so a scenario that feeds bytes starts from a whole, keyed
+ * block.  No adversary.
+ *
+ * @param sim  the simulation
+ * @return whether the forward channel was keyed within 8 forward eras
  */
 static inline bool sim_key_up(sim_t *sim)
 {
@@ -654,13 +861,59 @@ static inline bool sim_key_up(sim_t *sim)
     return ok;
 }
 
-/** Runs until every byte fed to either end has gone out, then SETTLE_TICKS more.  @return the ticks run */
+/**
+ * Runs until every byte fed to either end has left its stream (or 12 forward
+ * eras pass), then SETTLE_TICKS more.
+ *
+ * @param sim  the simulation
+ * @param fwd  the adversary on the forward channel
+ * @param bwd  the adversary on the backward channel
+ * @return the ticks run
+ */
 static inline uint64_t sim_drain(sim_t *sim, adversary_t fwd, adversary_t bwd)
 {
     uint64_t t0 = sim->ticks;
     sim_run_until(sim, both_drained, NULL, 12 * era_ticks(sim), 5, fwd, bwd);
     sim_run(sim, SETTLE_TICKS, fwd, bwd);
     return sim->ticks - t0;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Packets made and opened by hand                                          */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Tells whether a packet opens under a key.  Not counted in sim_aead_opens.
+ *
+ * @param key     the key to try
+ * @param packet  a packet of channel `ch`
+ * @param ch      the channel
+ * @return true if the packet authenticates under `key`
+ */
+static inline bool opens(const uint8_t key[32], const uint8_t *packet, const channel_t *ch)
+{
+    uint8_t symbol[PAYLOAD_BYTES_MAX];
+    return wire_open(key, packet, ch->packet_bytes, symbol);
+}
+
+/**
+ * Seals one symbol into a packet of channel `ch`, as anyone holding `key` could.
+ *
+ * @param out      receives ch->packet_bytes bytes
+ * @param key      the key to seal under
+ * @param run_id   the run id for the header
+ * @param counter  the packet counter
+ * @param type     T_APP, T_KEY or T_DUMMY (a decoy)
+ * @param body     the symbol's data
+ * @param length   bytes of data, at most ch->app_per_symbol
+ * @param ch       the channel
+ */
+static inline void seal_by_hand(uint8_t *out, const uint8_t key[32], const uint8_t run_id[RUN_ID_BYTES],
+                                uint64_t counter, uint8_t type, const void *body, size_t length, const channel_t *ch)
+{
+    uint8_t symbol[PAYLOAD_BYTES_MAX];
+    symbol_make(symbol, ch->payload_bytes, type, body, length);
+    wire_seal(key, run_id, counter, symbol, ch->payload_bytes, out);
 }
 
 #endif /* LINK_SIM_H */

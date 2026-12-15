@@ -18,18 +18,19 @@
  * ML-KEM key beside its X25519 one, and the sender encapsulates to both
  * (PROTOCOL-guard.md section 3).  Each guard's identity includes an ML-KEM
  * key pair as well (section 2.1).
- * These are FIPS 203's "internal" forms, deterministic from their seeds, so
- * that randomness is the caller's and the tests are reproducible.  Key generation takes the
- * two 32-byte seeds d and z, and encapsulation takes the 32-byte message m.
- * For real keys and real encapsulations they must be fresh random bytes.
+ *
+ * These are FIPS 203's "internal" forms, deterministic from their seeds so
+ * that the tests are reproducible: key generation takes the 32-byte seeds d
+ * and z, encapsulation the 32-byte message m.  For real use they must be
+ * fresh random bytes.
  *
  * Every size is fixed: 1568-byte ek, 3168-byte dk, 1568-byte ciphertext,
  * 32-byte secret.  Arithmetic is on 16-bit coefficients modulo 3329 with a
  * Barrett reduction; nothing branches on, or indexes memory by, a secret,
  * and decapsulation's implicit rejection selects its answer by mask.  The
  * one loop the standard leaves unbounded, the rejection sampling of the
- * public matrix, is capped (see src/mlkem1024.c); exceeding the cap, which
- * has probability about 2^-261, is reported as failure.
+ * public matrix, is capped; exceeding the cap (probability about 2^-261) is
+ * reported as failure.
  *
  * See src/mlkem1024.c.
  */
@@ -57,7 +58,8 @@ enum {
  * @param z   32 random bytes
  * @param ek  receives the encapsulation key
  * @param dk  receives the decapsulation key
- * @return true, or false if rejection sampling exceeded its cap (both outputs are then zero)
+ * @return true; false if rejection sampling exceeded its cap, with both
+ *         outputs zeroed
  */
 bool mlkem1024_keygen(const uint8_t d[MLKEM1024_SEED_BYTES], const uint8_t z[MLKEM1024_SEED_BYTES],
                      uint8_t ek[MLKEM1024_EK_BYTES], uint8_t dk[MLKEM1024_DK_BYTES]);
@@ -70,24 +72,23 @@ bool mlkem1024_keygen(const uint8_t d[MLKEM1024_SEED_BYTES], const uint8_t z[MLK
  * @param m   32 random bytes
  * @param ct  receives the ciphertext
  * @param ss  receives the shared secret
- * @return true, or false if ek has a coefficient out of range (§7.2) or sampling exceeded its cap;
- *         the outputs are then zero
+ * @return true; false if ek has a coefficient out of range (§7.2) or
+ *         sampling exceeded its cap, with both outputs zeroed
  */
 bool mlkem1024_encaps(const uint8_t ek[MLKEM1024_EK_BYTES], const uint8_t m[MLKEM1024_SEED_BYTES],
                      uint8_t ct[MLKEM1024_CT_BYTES], uint8_t ss[MLKEM1024_SS_BYTES]);
 
 /**
  * ML-KEM.Decaps_internal (Algorithm 18), after the decapsulation key check
- * of §7.3: the shared secret for a ciphertext.  A ciphertext that was not
- * produced for this key yields a secret that looks random to the sender
- * (implicit rejection) rather than an error, so the caller cannot tell a
- * forgery from a valid ciphertext here; the protocol's authentication does.
+ * of §7.3: the shared secret for a ciphertext.  A ciphertext not made for
+ * this key yields an unrelated random-looking secret (implicit rejection),
+ * not an error; the protocol's authentication catches the forgery later.
  *
  * @param dk  own decapsulation key
  * @param ct  the received ciphertext
  * @param ss  receives the shared secret
- * @return true, or false if dk is corrupt (its stored hash does not match its ek, §7.3) or
- *         sampling exceeded its cap; ss is then zero
+ * @return true; false if dk is corrupt (its stored H(ek) does not match,
+ *         §7.3) or sampling exceeded its cap, with ss zeroed
  */
 bool mlkem1024_decaps(const uint8_t dk[MLKEM1024_DK_BYTES], const uint8_t ct[MLKEM1024_CT_BYTES],
                      uint8_t ss[MLKEM1024_SS_BYTES]);

@@ -78,7 +78,7 @@ static void test_build_and_repairs(void)
     }
 }
 
-/** An empty stream gives k dummy symbols. */
+/** An empty stream gives k decoy symbols. */
 static void test_build_empty_is_dummies(void)
 {
     rs_t rs;

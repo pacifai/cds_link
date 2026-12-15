@@ -11,12 +11,12 @@
 #include <stdlib.h>
 
 /**
- * Parses a whole decimal number.
+ * Parses a decimal number that must make up the whole text.
  *
- * @param text   the text
+ * @param text   the text to parse
  * @param min    smallest allowed value
  * @param max    largest allowed value
- * @param value  receives the number
+ * @param value  receives the number (unspecified if false is returned)
  * @return true if `text` is entirely a number in [min, max]
  */
 static inline bool parse_number(const char *text, long min, long max, long *value)

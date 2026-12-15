@@ -15,7 +15,14 @@ static datapath_t *H, *A;                       /* the host guard's datapath and
 static uint8_t     cell[CELL_WIRE_BYTES];       /* the last cell sent */
 static uint8_t     key_h2a[32], key_a2h[32], salt_h2a[4], salt_a2h[4];
 
-/* Powers both on.  The host-to-accelerator key is the one the Python's cell vectors use. */
+/**
+ * Powers both datapaths on (allocating them on first use) and sets the keys key_both() will load.
+ *
+ * The host-to-accelerator key and salt are the ones the Python's cell vectors use.
+ *
+ * @param key_cells_max  cells a key may seal before it must be replaced
+ * @param era_cells      the era length in cells
+ */
 static void power_on(uint64_t key_cells_max, uint32_t era_cells)
 {
     dp_config_t cfg = { .role = HELLO_ROLE_HOST, .era_cells = era_cells, .key_cells_max = key_cells_max };
@@ -32,7 +39,11 @@ static void power_on(uint64_t key_cells_max, uint32_t era_cells)
     fill_pattern(salt_a2h, 4, 92);
 }
 
-/* One cell time.  Returns what the two sides sent this tick, as bits: 1 = host, 2 = accelerator. */
+/**
+ * Runs one cell time: each side sends a cell, if it has one, and the other receives it.
+ *
+ * @return which sides sent, as bits: 1 = host, 2 = accelerator
+ */
 static unsigned tick(void)
 {
     unsigned sent = 0;
@@ -47,7 +58,12 @@ static unsigned tick(void)
     return sent;
 }
 
-/* Gives both lanes of both sides their first key, as era keys or as K0, and brings the link up. */
+/**
+ * Gives both lanes of both sides their first key, loads the wire policy where the test loaded none,
+ * enables data and runs one tick.
+ *
+ * @param era_keys  true to load the keys as era keys, false as K0
+ */
 static void key_both(bool era_keys)
 {
     csr_slot_write(H, DIR_TX, key_h2a, salt_h2a, era_keys);

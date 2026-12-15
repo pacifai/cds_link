@@ -9,6 +9,7 @@
 #include <libgen.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "bytes.h"
@@ -17,9 +18,21 @@
 int persist_read_u64(const char *path, uint64_t *value)
 {
     *value = 0;
-    int fd = open(path, O_RDONLY);
+    /* Not through a symbolic link, and not a file another user may write: either would let someone
+     * else choose the value (lower the high-water mark, or push the counter to the end of its range). */
+    int fd = open(path, O_RDONLY | O_NOFOLLOW);
     if (fd < 0) {
         return errno;   /* ENOENT included: whether a missing file is an error is the caller's to say */
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        int err = errno;
+        close(fd);
+        return err;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+        close(fd);
+        return EPERM;
     }
     uint8_t raw[9];
     ssize_t n = read(fd, raw, sizeof raw);
@@ -86,7 +99,10 @@ int persist_write_u64(const char *path, uint64_t value)
     /* The file now holds the new value.  Flushing the directory only makes the rename survive a
      * power loss in the next moments; a filesystem that cannot flush a directory (some network and
      * overlay filesystems) must not make a successful write look like a failure, which would stop
-     * the transmit thread at the old reserve for good. */
-    (void)sync_directory(path);
+     * the transmit thread at the old reserve for good.  An I/O error is another matter: the rename
+     * may not be on the disk, and a power loss would bring back the old value. */
+    if (sync_directory(path) == EIO) {
+        return EIO;
+    }
     return 0;
 }

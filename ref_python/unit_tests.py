@@ -1071,7 +1071,7 @@ class TestEraSchedule(SeededTest):
     def test_key_rows_are_the_first_rows_of_every_block_under_k0(self):
         """Rows 0..key_rows-1 of every block open under K0 to T_KEY symbols carrying a key-frame
         header; no other row of the block opens under K0 to a T_KEY symbol once the era is keyed,
-        and in the first era (bootstrap) the data rows open under K0 as app/dummy symbols."""
+        and in the first era (bootstrap) the data rows open under K0 as app/decoy symbols."""
         for mode in L.MODES:
             if mode == "pq":
                 self.need_kem()
@@ -1096,7 +1096,7 @@ class TestEraSchedule(SeededTest):
                 enclave.close(); external.close()
 
     def test_idle_sender_emits_decoys_that_carry_no_data(self):
-        """With nothing fed, every data row is a dummy (type T_DUMMY) with an empty body, while
+        """With nothing fed, every data row is a decoy (type T_DUMMY) with an empty body, while
         the key rows are still present: an idle link looks exactly like a busy one."""
         external = fresh_external(self)
         cfg = external.scfg

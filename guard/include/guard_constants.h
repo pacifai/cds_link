@@ -40,10 +40,10 @@ enum {
     CELL_BODY_WORDS       = CELL_BODY_BYTES / 4,                                      /* 1019 */
     CELL_WIRE_BYTES       = CELL_TLP_HEADER_BYTES + CELL_SEALED_BYTES,                /* 4108 */
 
-    /* Cell types: the edge link's symbol types under new names (T_APP, T_KEY, T_DUMMY). */
+    /* Cell types: the edge link's symbol types (T_APP, T_KEY, T_DUMMY) under new names. */
     CELL_DATA = 0,                    /* the body carries inner TLP bytes       */
     CELL_CTRL = 1,                    /* the body carries one control message   */
-    CELL_FILL = 2,                    /* the body is padding                    */
+    CELL_FILL = 2,                    /* a decoy: the body is padding           */
 
     /* First-TLP offset when no TLP starts in the cell (the whole body continues one). */
     CELL_NO_TLP = 1023,
@@ -147,7 +147,7 @@ enum {
      *                       many times shorter, so that a run reaches its first era key in
      *                       two short eras, not two seconds, and K0 seals few cells.
      *   Range:   the short era must be longer than the firmware's time for one era's
-     *            exchange, or a key pair is wiped before its reply arrives (KEEP_DK,
+     *            exchange, or a key pair is wiped before its reply arrives (SCH_KEEP_DK,
      *            core/include/schedule.h), and should be four times longer: the firmware
      *            requirement of PROTOCOL-guard.md section 4.3 (tests/test_pair.c,
      *            test_firmware_delay).
@@ -257,18 +257,18 @@ enum {
 /* 2^34.5, rounded down: the most blocks one AES-GCM key may encrypt (RFC 8446 5.5). */
 #define AES_GCM_KEY_BLOCKS_MAX UINT64_C(24296003999)
 
-/*
- * KEY_CELLS_MAX   The most cells one era key may seal: AES_GCM_KEY_BLOCKS_MAX over a cell's blocks,
- *                 counted as SEAL_RECORD_AES_BLOCKS is: the counter blocks of the encrypted header and
- *                 body (255), and one for the tag (256).  A key seals cells for at most 1 + grace eras
- *                 (fw_datapath_config), so fw_init refuses a configuration past this.
- */
+/* A cell's AES blocks, counted as SEAL_RECORD_AES_BLOCKS is: 255 counter blocks, one for the tag. */
 enum { CELL_AES_BLOCKS = (CELL_HEADER_BYTES + CELL_BODY_BYTES + 15) / 16 + 1 };
 
-/* Gen6 and Gen7 eras are taken as at most twice and four times Gen5's (tools/rcalc.py). */
+/*
+ * KEY_CELLS_MAX   The most cells one era key may seal or open: AES_GCM_KEY_BLOCKS_MAX over
+ *                 CELL_AES_BLOCKS.  A key is used for at most 1 + grace eras (fw_datapath_config),
+ *                 so fw_init refuses a configuration past this.
+ */
 #define KEY_CELLS_MAX (AES_GCM_KEY_BLOCKS_MAX / CELL_AES_BLOCKS)
 
 _Static_assert(CELL_AES_BLOCKS == 256, "a cell is 255 counter blocks and one for the tag");
+/* Gen6 and Gen7 eras are taken as at most twice and four times Gen5's (tools/rcalc.py). */
 _Static_assert((1 + GRACE_ERAS_GEN5) * (uint64_t)ERA_CELLS_GEN5_X16 <= KEY_CELLS_MAX
                && (1 + GRACE_ERAS_GEN6) * 2 * (uint64_t)ERA_CELLS_GEN5_X16 <= KEY_CELLS_MAX
                && (1 + GRACE_ERAS_GEN7) * 4 * (uint64_t)ERA_CELLS_GEN5_X16 <= KEY_CELLS_MAX,
@@ -292,7 +292,7 @@ enum {
     ALARM_CTRL_OVERFLOW = 1 << 3,     /* control messages arrived faster than firmware took them              */
     ALARM_CAP           = 1 << 4,     /* readable output is waiting for the cap                                */
     ALARM_FILTER        = 1 << 5,     /* a TLP outside the allow-list was refused                              */
-    ALARM_UNSEAL        = 1 << 6,     /* a sealed record offered for restore did not open                      */
+    ALARM_UNSEAL        = 1 << 6,     /* a sealed record offered for restore did not open or fit the window    */
 
     ALARM_FATAL = ALARM_TAG | ALARM_PROTOCOL | ALARM_KEY_EXHAUSTED | ALARM_CTRL_OVERFLOW   /* these end the run */
 };

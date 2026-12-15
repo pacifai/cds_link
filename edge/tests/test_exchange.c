@@ -54,20 +54,20 @@ static void test_sizes(void)
 {
     CHECK_EQ(exchange_ek_bytes(MODE_CLASSICAL), 32);
     CHECK_EQ(exchange_ct_bytes(MODE_CLASSICAL), 32);
-    CHECK_EQ(exchange_ek_bytes(MODE_PQ), EK_PQ_BYTES);
-    CHECK_EQ(exchange_ct_bytes(MODE_PQ), CT_PQ_BYTES);
-    CHECK_EQ(EK_PQ_BYTES, 32 + MLKEM768_EK_BYTES + MLKEM768_CT_BYTES);
-    CHECK_EQ(CT_PQ_BYTES, 32 + 2 * MLKEM768_CT_BYTES);
-    CHECK_EQ(sizeof PYV_X_PQ_EK, EK_PQ_BYTES);
-    CHECK_EQ(sizeof PYV_X_PQ_CT, CT_PQ_BYTES);
-    CHECK_EQ(CT_OBJ_PQ_BYTES, 8 + CT_PQ_BYTES);
-    CHECK((int)KEY_OBJ_MAX_BYTES >= (int)EK_PQ_BYTES && (int)KEY_OBJ_MAX_BYTES >= (int)CT_OBJ_PQ_BYTES);
+    CHECK_EQ(exchange_ek_bytes(MODE_PQ), EX_EK_PQ_BYTES);
+    CHECK_EQ(exchange_ct_bytes(MODE_PQ), EX_CT_PQ_BYTES);
+    CHECK_EQ(EX_EK_PQ_BYTES, 32 + MLKEM768_EK_BYTES + MLKEM768_CT_BYTES);
+    CHECK_EQ(EX_CT_PQ_BYTES, 32 + 2 * MLKEM768_CT_BYTES);
+    CHECK_EQ(sizeof PYV_X_PQ_EK, EX_EK_PQ_BYTES);
+    CHECK_EQ(sizeof PYV_X_PQ_CT, EX_CT_PQ_BYTES);
+    CHECK_EQ(EX_CT_OBJ_PQ_BYTES, 8 + EX_CT_PQ_BYTES);
+    CHECK((int)KEY_OBJ_MAX_BYTES >= (int)EX_EK_PQ_BYTES && (int)KEY_OBJ_MAX_BYTES >= (int)EX_CT_OBJ_PQ_BYTES);
 }
 
 /** Classical: keygen, encaps and decaps reproduce the Python's EK, dk, CT and era secret. */
 static void test_classical_matches_python(void)
 {
-    uint8_t seeds[SEEDS_MAX][32], ek[EK_PQ_BYTES], ct[CT_PQ_BYTES], ss[32], ss2[32];
+    uint8_t seeds[EX_SEEDS_MAX][32], ek[EX_EK_PQ_BYTES], ct[EX_CT_PQ_BYTES], ss[32], ss2[32];
     dk_t    dk;
     make_ends();
     seed(seeds[0], PYV_X_SEED_CL_KEYGEN_XS);
@@ -87,7 +87,7 @@ static void test_classical_matches_python(void)
 /** Quantum-safe: the same, with the three ML-KEM terms. */
 static void test_pq_matches_python(void)
 {
-    uint8_t seeds[SEEDS_MAX][32], ek[EK_PQ_BYTES], ct[CT_PQ_BYTES], ss[32], ss2[32];
+    uint8_t seeds[EX_SEEDS_MAX][32], ek[EX_EK_PQ_BYTES], ct[EX_CT_PQ_BYTES], ss[32], ss2[32];
     dk_t    dk;
     make_ends();
     seed(seeds[0], PYV_X_SEED_PQ_KEYGEN_XS);
@@ -95,7 +95,7 @@ static void test_pq_matches_python(void)
     seed(seeds[2], PYV_X_SEED_PQ_KEYGEN_Z);
     seed(seeds[3], PYV_X_SEED_PQ_KEYGEN_M_SE);
     CHECK(exchange_keygen(MODE_PQ, seeds, &R, ek, &dk));
-    CHECK_BYTES(ek, PYV_X_PQ_EK, EK_PQ_BYTES);
+    CHECK_BYTES(ek, PYV_X_PQ_EK, EX_EK_PQ_BYTES);
     CHECK_BYTES(dk.xs, PYV_X_PQ_DK_X, 32);
     CHECK_BYTES(dk.kem, PYV_X_PQ_DK_KEM, MLKEM768_DK_BYTES);
     CHECK_BYTES(dk.kem_se, PYV_X_PQ_DK_KEM_SE, 32);
@@ -104,7 +104,7 @@ static void test_pq_matches_python(void)
     seed(seeds[1], PYV_X_SEED_PQ_ENCAPS_M_EE);
     seed(seeds[2], PYV_X_SEED_PQ_ENCAPS_M_ES);
     CHECK(exchange_encaps(MODE_PQ, ek, &S, seeds, ct, ss));
-    CHECK_BYTES(ct, PYV_X_PQ_CT, CT_PQ_BYTES);
+    CHECK_BYTES(ct, PYV_X_PQ_CT, EX_CT_PQ_BYTES);
     CHECK_BYTES(ss, PYV_X_PQ_SS, 32);
 
     CHECK(exchange_decaps(MODE_PQ, &dk, ct, &R, ss2));
@@ -145,9 +145,9 @@ static void test_identity_binding(void)
     make_ends();
     make_mallory(m_sk, m_pk, m_kem_ek, m_kem_dk);
     for (size_t mi = 0; mi < 2; mi++) {
-        uint8_t seeds[SEEDS_MAX][32], ek[EK_PQ_BYTES], ct[CT_PQ_BYTES], ss_forger[32], ss_rx[32];
+        uint8_t seeds[EX_SEEDS_MAX][32], ek[EX_EK_PQ_BYTES], ct[EX_CT_PQ_BYTES], ss_forger[32], ss_rx[32];
         dk_t    dk;
-        for (int i = 0; i < SEEDS_MAX; i++) seed(seeds[i], 700 + (uint32_t)i);
+        for (int i = 0; i < EX_SEEDS_MAX; i++) seed(seeds[i], 700 + (uint32_t)i);
         CHECK(exchange_keygen(modes[mi], seeds, &R, ek, &dk));
 
         /* A forged CT "from S", made with Mallory's identity: R derives a different secret. */
@@ -187,9 +187,9 @@ static void test_quantum_attacker_needs_an_identity_key(void)
     const link_mode_t modes[] = { MODE_CLASSICAL, MODE_PQ };
     for (size_t mi = 0; mi < 2; mi++) {
         bool    pq = modes[mi] == MODE_PQ;
-        uint8_t seeds[SEEDS_MAX][32], ek[EK_PQ_BYTES], ct[CT_PQ_BYTES], ss_a[32], ss_b[32];
+        uint8_t seeds[EX_SEEDS_MAX][32], ek[EX_EK_PQ_BYTES], ct[EX_CT_PQ_BYTES], ss_a[32], ss_b[32];
         dk_t    dk;
-        for (int i = 0; i < SEEDS_MAX; i++) seed(seeds[i], 900 + (uint32_t)i);
+        for (int i = 0; i < EX_SEEDS_MAX; i++) seed(seeds[i], 900 + (uint32_t)i);
 
         /* Posing as S to R: S's X25519 secret, but Mallory's ML-KEM key in place of S's. */
         exchange_identity_t as_sender = S;
@@ -224,18 +224,18 @@ static void test_freshness(void)
     const link_mode_t modes[] = { MODE_CLASSICAL, MODE_PQ };
     make_ends();
     for (size_t mi = 0; mi < 2; mi++) {
-        uint8_t seeds[SEEDS_MAX][32], ek1[EK_PQ_BYTES], ek2[EK_PQ_BYTES], ct1[CT_PQ_BYTES], ct2[CT_PQ_BYTES];
+        uint8_t seeds[EX_SEEDS_MAX][32], ek1[EX_EK_PQ_BYTES], ek2[EX_EK_PQ_BYTES], ct1[EX_CT_PQ_BYTES], ct2[EX_CT_PQ_BYTES];
         uint8_t ss1[32], ss2[32], ss3[32];
         dk_t    dk1, dk2;
-        for (int i = 0; i < SEEDS_MAX; i++) seed(seeds[i], 100 + (uint32_t)i);
+        for (int i = 0; i < EX_SEEDS_MAX; i++) seed(seeds[i], 100 + (uint32_t)i);
         CHECK(exchange_keygen(modes[mi], seeds, &R, ek1, &dk1));
-        for (int i = 0; i < SEEDS_MAX; i++) seed(seeds[i], 200 + (uint32_t)i);
+        for (int i = 0; i < EX_SEEDS_MAX; i++) seed(seeds[i], 200 + (uint32_t)i);
         CHECK(exchange_keygen(modes[mi], seeds, &R, ek2, &dk2));
         CHECK(memcmp(ek1, ek2, exchange_ek_bytes(modes[mi])) != 0);
 
-        for (int i = 0; i < SEEDS_MAX; i++) seed(seeds[i], 300 + (uint32_t)i);
+        for (int i = 0; i < EX_SEEDS_MAX; i++) seed(seeds[i], 300 + (uint32_t)i);
         CHECK(exchange_encaps(modes[mi], ek1, &S, seeds, ct1, ss1));
-        for (int i = 0; i < SEEDS_MAX; i++) seed(seeds[i], 400 + (uint32_t)i);
+        for (int i = 0; i < EX_SEEDS_MAX; i++) seed(seeds[i], 400 + (uint32_t)i);
         CHECK(exchange_encaps(modes[mi], ek1, &S, seeds, ct2, ss2));
         CHECK(memcmp(ct1, ct2, exchange_ct_bytes(modes[mi])) != 0);
         CHECK(memcmp(ss1, ss2, 32) != 0);
@@ -253,13 +253,13 @@ static void test_low_order_points_refused(void)
     const link_mode_t modes[] = { MODE_CLASSICAL, MODE_PQ };
     make_ends();
     for (size_t mi = 0; mi < 2; mi++) {
-        uint8_t seeds[SEEDS_MAX][32], ek[EK_PQ_BYTES], ct[CT_PQ_BYTES], ss[32];
+        uint8_t seeds[EX_SEEDS_MAX][32], ek[EX_EK_PQ_BYTES], ct[EX_CT_PQ_BYTES], ss[32];
         dk_t    dk;
-        for (int i = 0; i < SEEDS_MAX; i++) seed(seeds[i], 500 + (uint32_t)i);
+        for (int i = 0; i < EX_SEEDS_MAX; i++) seed(seeds[i], 500 + (uint32_t)i);
         CHECK(exchange_keygen(modes[mi], seeds, &R, ek, &dk));
         CHECK(exchange_encaps(modes[mi], ek, &S, seeds, ct, ss));
 
-        uint8_t bad_ek[EK_PQ_BYTES], bad_ct[CT_PQ_BYTES];
+        uint8_t bad_ek[EX_EK_PQ_BYTES], bad_ct[EX_CT_PQ_BYTES];
         memcpy(bad_ek, ek, sizeof bad_ek);
         memset(bad_ek, 0, 32);                                  /* the X25519 half: the zero point */
         CHECK(!exchange_encaps(modes[mi], bad_ek, &S, seeds, ct, ss));
@@ -288,14 +288,14 @@ static void test_corrupted_ct_gives_another_secret(void)
     const link_mode_t modes[] = { MODE_CLASSICAL, MODE_PQ };
     make_ends();
     for (size_t mi = 0; mi < 2; mi++) {
-        uint8_t seeds[SEEDS_MAX][32], ek[EK_PQ_BYTES], ct[CT_PQ_BYTES], ss[32], ss2[32];
+        uint8_t seeds[EX_SEEDS_MAX][32], ek[EX_EK_PQ_BYTES], ct[EX_CT_PQ_BYTES], ss[32], ss2[32];
         dk_t    dk;
-        for (int i = 0; i < SEEDS_MAX; i++) seed(seeds[i], 600 + (uint32_t)i);
+        for (int i = 0; i < EX_SEEDS_MAX; i++) seed(seeds[i], 600 + (uint32_t)i);
         CHECK(exchange_keygen(modes[mi], seeds, &R, ek, &dk));
         CHECK(exchange_encaps(modes[mi], ek, &S, seeds, ct, ss));
         size_t n = exchange_ct_bytes(modes[mi]);
         for (size_t pos = 0; pos < n; pos += n / 7) {
-            uint8_t bad[CT_PQ_BYTES];
+            uint8_t bad[EX_CT_PQ_BYTES];
             memcpy(bad, ct, n);
             bad[pos] ^= 0x10;
             bool ok = exchange_decaps(modes[mi], &dk, bad, &R, ss2);
@@ -304,9 +304,9 @@ static void test_corrupted_ct_gives_another_secret(void)
         if (modes[mi] == MODE_PQ) {
             /* A corrupted encapsulation inside the EK (to the sender's static key) gives the sender
              * another kem_se, so the two ends' secrets differ: a denial of service, nothing else. */
-            uint8_t bad_ek[EK_PQ_BYTES];
+            uint8_t bad_ek[EX_EK_PQ_BYTES];
             memcpy(bad_ek, ek, sizeof bad_ek);
-            bad_ek[EK_PQ_BYTES - 5] ^= 0x10;
+            bad_ek[EX_EK_PQ_BYTES - 5] ^= 0x10;
             CHECK(exchange_encaps(modes[mi], bad_ek, &S, seeds, ct, ss));
             CHECK(exchange_decaps(modes[mi], &dk, ct, &R, ss2));
             CHECK(memcmp(ss, ss2, 32) != 0);

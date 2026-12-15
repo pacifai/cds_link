@@ -21,6 +21,9 @@ test_runner
 /edge/tests/test_*
 !/edge/tests/test_*.c
 
+# The logs and summary report of `make tests`
+/test-logs/
+
 # Python caches
 __pycache__/
 *.py[cod]

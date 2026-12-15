@@ -56,22 +56,13 @@ typedef struct {
 } aes256gcm_key_t;
 
 /**
- * Expands a key (FIPS 197 section 5.2) and derives the hash subkey.
+ * Expands a key (FIPS 197 section 5.2) and derives the hash subkey.  Call
+ * once per key; wipe `k` with secure_zero when the key is retired.
  *
  * @param k    receives the expanded key
  * @param key  the 32-byte key
  */
 void aes256gcm_init(aes256gcm_key_t *k, const uint8_t key[AES256GCM_KEY_BYTES]);
-
-/**
- * AES-256 on one block (FIPS 197 section 5.1): exposed for the tests.
- *
- * @param k    an expanded key
- * @param in   16 bytes
- * @param out  receives 16 bytes; may be `in`
- */
-void aes256_encrypt_block(const aes256gcm_key_t *k, const uint8_t in[AES256_BLOCK_BYTES],
-                          uint8_t out[AES256_BLOCK_BYTES]);
 
 /**
  * Authenticated encryption (SP 800-38D Algorithm 4).  A message or
@@ -111,5 +102,16 @@ bool aes256gcm_open(const aes256gcm_key_t *k, const uint8_t nonce[AES256GCM_NONC
                     const uint8_t *aad, size_t aad_len,
                     const uint8_t *ciphertext, size_t length,
                     const uint8_t tag[AES256GCM_TAG_BYTES], uint8_t *plaintext);
+
+/**
+ * AES-256 on one block (FIPS 197 section 5.1).  Used by the tests and by
+ * the guard's key governor (guard/model/governor.c).
+ *
+ * @param k    an expanded key
+ * @param in   16 bytes
+ * @param out  receives 16 bytes; may be `in`
+ */
+void aes256_encrypt_block(const aes256gcm_key_t *k, const uint8_t in[AES256_BLOCK_BYTES],
+                          uint8_t out[AES256_BLOCK_BYTES]);
 
 #endif /* AES256GCM_H */

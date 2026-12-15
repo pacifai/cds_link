@@ -289,8 +289,8 @@ static exchange_cost_t measure_exchange(link_mode_t mode, rng_t *rng)
         exit(2);
     }
     double  kg[KEX_REPS], en[KEX_REPS], de[KEX_REPS];
-    uint8_t keygen_seeds[SEEDS_KEYGEN_PQ][32], encaps_seeds[SEEDS_ENCAPS_PQ][32];
-    static uint8_t ek[EK_PQ_BYTES], ct[CT_PQ_BYTES];
+    uint8_t keygen_seeds[EX_SEEDS_KEYGEN_PQ][32], encaps_seeds[EX_SEEDS_ENCAPS_PQ][32];
+    static uint8_t ek[EX_EK_PQ_BYTES], ct[EX_CT_PQ_BYTES];
     static dk_t    dk;
     uint8_t        ss_sender[32], ss_receiver[32];
     for (unsigned i = 0; i < KEX_REPS; i++) {

@@ -26,20 +26,9 @@ enum {
 };
 
 /**
- * Produces one block of keystream (RFC 8439 §2.3).
- *
- * @param key      the key
- * @param counter  block number; the AEAD uses 0 for the Poly1305 key and
- *                 1, 2, ... for the message
- * @param nonce    the nonce
- * @param block    receives CHACHA20_BLOCK_BYTES bytes of keystream
- */
-void chacha20_block(const uint8_t key[CHACHA20_KEY_BYTES], uint32_t counter,
-                    const uint8_t nonce[CHACHA20_NONCE_BYTES], uint8_t block[CHACHA20_BLOCK_BYTES]);
-
-/**
- * Encrypts or decrypts (the operation is its own inverse) by XOR with the
- * keystream starting at block `counter` (RFC 8439 §2.4).
+ * Encrypts or decrypts (the same operation) by XOR with the keystream
+ * starting at block `counter` (RFC 8439 §2.4).  The keystream is wiped
+ * before returning.
  *
  * @param key      the key
  * @param counter  first block number
@@ -51,5 +40,18 @@ void chacha20_block(const uint8_t key[CHACHA20_KEY_BYTES], uint32_t counter,
 void chacha20_xor(const uint8_t key[CHACHA20_KEY_BYTES], uint32_t counter,
                   const uint8_t nonce[CHACHA20_NONCE_BYTES],
                   const uint8_t *in, uint8_t *out, size_t length);
+
+/**
+ * Produces one 64-byte block of keystream (RFC 8439 §2.3).  The AEAD
+ * calls this directly for the Poly1305 key.
+ *
+ * @param key      the key
+ * @param counter  block number; the AEAD uses 0 for the Poly1305 key and
+ *                 1, 2, ... for the message
+ * @param nonce    the nonce
+ * @param block    receives CHACHA20_BLOCK_BYTES bytes of keystream
+ */
+void chacha20_block(const uint8_t key[CHACHA20_KEY_BYTES], uint32_t counter,
+                    const uint8_t nonce[CHACHA20_NONCE_BYTES], uint8_t block[CHACHA20_BLOCK_BYTES]);
 
 #endif /* CHACHA20_H */

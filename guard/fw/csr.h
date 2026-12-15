@@ -65,36 +65,62 @@ typedef struct {
     uint64_t refusals_dropped;      /* refusals not sent: the queue toward the tunnel was full (gov_active)     */
 } csr_counters_t;
 
-/** Reads STATUS, CELL_TIMES and RX_OPENED. */
+/**
+ * Reads STATUS, CELL_TIMES and RX_OPENED.
+ *
+ * @param dp      the datapath
+ * @param status  receives them
+ */
 void csr_status(const datapath_t *dp, csr_status_t *status);
 
-/** Reads the counters. */
+/**
+ * Reads the counters.
+ *
+ * @param dp        the datapath
+ * @param counters  receives them
+ */
 void csr_counters(const datapath_t *dp, csr_counters_t *counters);
 
-/** Reads ALARMS (ALARM_* bits) and clears the bits read. */
+/**
+ * Reads ALARMS and clears the bits read.
+ *
+ * @param dp  the datapath
+ * @return the ALARM_* bits raised since the last read
+ */
 uint32_t csr_alarms(datapath_t *dp);
 
 /**
- * RESTART: ends the run.  Every key slot, the seal keys, every queued TLP and control message and
- * the flow-control state are wiped; the transmit lane goes back to sending the HELLO.  The
- * governor's bucket and clock are kept: the cap holds across runs.
+ * RESTART: ends the run.  Every key slot, the seal and unseal keys, the received HELLO, every queued
+ * TLP and control message and the flow-control state are wiped; the policy is unloaded and data
+ * disabled; the transmit lane goes back to sending the HELLO.  The governor's bucket and clock are
+ * kept: the cap holds across runs.
+ *
+ * @param dp  the datapath
  */
 void csr_restart(datapath_t *dp);
 
-/** HELLO_TX: what the transmit lane sends while it has no key. */
+/**
+ * HELLO_TX: sets what the transmit lane sends while it has no key.
+ *
+ * @param dp     the datapath
+ * @param hello  the HELLO; copied
+ */
 void csr_hello_set(datapath_t *dp, const hello_t *hello);
 
 /**
- * HELLO_RX: the newest HELLO received since the last read.
+ * HELLO_RX: takes the newest HELLO received since the last read.
  *
+ * @param dp     the datapath
+ * @param hello  receives it
  * @return true if there was one
  */
 bool csr_hello_recv(datapath_t *dp, hello_t *hello);
 
 /**
- * SLOT_TX, SLOT_RX: fills a lane's next key slot.  The receive lane starts using it when the
- * peer's cells flip their epoch bit; the transmit lane when armed.
+ * SLOT_TX, SLOT_RX: fills a lane's next key slot, replacing what it held.  The receive lane starts
+ * using it when the peer's cells flip their epoch bit; the transmit lane when armed.
  *
+ * @param dp       the datapath
  * @param dir      the lane
  * @param key      the 32-byte cell key
  * @param salt     its 4-byte nonce salt
@@ -106,12 +132,16 @@ void csr_slot_write(datapath_t *dp, dir_t dir, const uint8_t key[32], const uint
  * SLOT_ARM: from the next cell on, the transmit lane uses its next key.  The epoch bit flips, the
  * key's cell count restarts (the run's cell counter does not), the old key is wiped and the next
  * slot is free again.  Without a next key it does nothing.
+ *
+ * @param dp  the datapath
  */
 void csr_slot_arm(datapath_t *dp);
 
 /**
  * CTRL_TX: queues one control message for the peer's firmware.
  *
+ * @param dp   the datapath
+ * @param msg  the message; copied
  * @return false if the queue is full (CTRL_QUEUE_SLOTS) or the message is too long
  */
 bool csr_ctrl_send(datapath_t *dp, const ctrl_msg_t *msg);
@@ -119,6 +149,8 @@ bool csr_ctrl_send(datapath_t *dp, const ctrl_msg_t *msg);
 /**
  * CTRL_RX: takes the oldest control message received.
  *
+ * @param dp   the datapath
+ * @param msg  receives it
  * @return true if there was one
  */
 bool csr_ctrl_recv(datapath_t *dp, ctrl_msg_t *msg);
@@ -127,35 +159,53 @@ bool csr_ctrl_recv(datapath_t *dp, ctrl_msg_t *msg);
  * POLICY: loads the policy for this run.  One per run: how inbound TLPs are judged and credited
  * depends on it, so it cannot change while TLPs are on their way.  RESTART unloads it.
  *
+ * @param dp      the datapath
+ * @param policy  the policy; copied
  * @return false, loading nothing, if policy_check() refuses it or this run has one already
  */
 bool csr_policy_load(datapath_t *dp, const policy_t *policy);
 
-/** DATA_ENABLE: lets TLPs flow once both lanes are on era keys.  Without a policy loaded for this run it has no effect. */
+/**
+ * DATA_ENABLE: lets TLPs flow, or stops them.  They flow only while a policy is loaded and both lanes
+ * are on era keys as well; RESTART disables data.
+ *
+ * @param dp  the datapath
+ * @param on  true to enable
+ */
 void csr_data_enable(datapath_t *dp, bool on);
 
 /**
- * SEAL_KEY: this run's seal root (accelerator guard): the datapath derives from it the key of each
- * epoch of 2^SEAL_EPOCH_SHIFT records, and seals each record under its epoch's key.  One per run:
- * the record sequence number starts at 0 with the root, so a second write would repeat nonces
- * under it.  RESTART wipes it.
+ * SEAL_KEY: sets this run's seal root (accelerator guard).  The datapath derives from it the key of
+ * each epoch of 2^SEAL_EPOCH_SHIFT records and seals each record under its epoch's key.  One per run:
+ * the record sequence number starts at 0 with the root, so a second write would repeat nonces under
+ * it.  RESTART wipes it.
  *
+ * @param dp      the datapath
+ * @param run_id  the run, written into each record so a restore can find its root
+ * @param key     the 32-byte seal root
+ * @param salt    its 4-byte nonce salt
  * @return false, changing nothing, if this run has a seal root already
  */
 bool csr_seal_key_write(datapath_t *dp, const uint8_t run_id[32], const uint8_t key[32], const uint8_t salt[4]);
 
 /**
- * UNSEAL_WANTED: a sealed record of another run is waiting to be restored.
+ * UNSEAL_WANTED: tells whether a sealed record of another run is waiting to be restored.  It stays
+ * set until UNSEAL_KEY answers it.
  *
- * @param run_id  receives the run whose seal key is needed
+ * @param dp      the datapath
+ * @param run_id  receives the run whose seal root is needed
  * @return true if one is waiting
  */
 bool csr_unseal_wanted(datapath_t *dp, uint8_t run_id[32]);
 
 /**
- * UNSEAL_KEY: answers UNSEAL_WANTED.
+ * UNSEAL_KEY: answers UNSEAL_WANTED, replacing any earlier unseal root.
  *
- * @param key  the run's seal root, or NULL if this guard cannot derive it: the record is then refused
+ * @param dp      the datapath
+ * @param run_id  the run the root belongs to
+ * @param key     the run's 32-byte seal root, or NULL if this guard cannot derive it: that run's
+ *                records are then refused
+ * @param salt    its 4-byte nonce salt; ignored when `key` is NULL
  */
 void csr_unseal_key_write(datapath_t *dp, const uint8_t run_id[32], const uint8_t *key, const uint8_t *salt);
 

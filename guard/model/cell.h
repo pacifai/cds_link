@@ -58,16 +58,7 @@ typedef enum {
 } cell_status_t;
 
 /**
- * Reads the flags of a cell from its TLP header.
- *
- * @param in     the cell
- * @param flags  receives CELL_FLAG_* bits
- * @return true if the 12 bytes are a cell's TLP header
- */
-bool cell_flags(const uint8_t in[CELL_WIRE_BYTES], unsigned *flags);
-
-/**
- * Seals one cell.
+ * Seals one cell under a key slot.
  *
  * @param slot     the key; its flags go into the TLP header
  * @param counter  the cell's position in the run and direction: 0 for the first sealed cell; it does not
@@ -78,7 +69,7 @@ bool cell_flags(const uint8_t in[CELL_WIRE_BYTES], unsigned *flags);
 void cell_seal(const key_slot_t *slot, uint64_t counter, const cell_plain_t *in, uint8_t out[CELL_WIRE_BYTES]);
 
 /**
- * Opens one cell.  Nothing is written to `out` unless the tag verifies.
+ * Opens one sealed cell.  `out` is written only when the result is CELL_OK.
  *
  * @param slot     the key
  * @param counter  the number the cell must have under this key
@@ -87,6 +78,15 @@ void cell_seal(const key_slot_t *slot, uint64_t counter, const cell_plain_t *in,
  * @return CELL_OK, or why not
  */
 cell_status_t cell_open(const key_slot_t *slot, uint64_t counter, const uint8_t in[CELL_WIRE_BYTES], cell_plain_t *out);
+
+/**
+ * Reads a cell's flags from its TLP header, the only thing taken from a cell before it is authenticated.
+ *
+ * @param in     the cell
+ * @param flags  receives CELL_FLAG_* bits
+ * @return true if the 12 bytes are a cell's TLP header
+ */
+bool cell_flags(const uint8_t in[CELL_WIRE_BYTES], unsigned *flags);
 
 /* ------------------------------------------------------------------------ */
 /* HELLO: the unsealed cell that opens a run (section 4.1)                  */
@@ -100,7 +100,7 @@ typedef struct {
 } hello_t;
 
 /**
- * Builds a HELLO cell.
+ * Builds a HELLO cell, its direction flag set by the role.
  *
  * @param hello  what to say
  * @param out    receives CELL_WIRE_BYTES
@@ -111,8 +111,8 @@ void cell_hello(const hello_t *hello, uint8_t out[CELL_WIRE_BYTES]);
  * Parses a HELLO cell (cell_flags gave CELL_FLAG_HELLO).
  *
  * @param in     the cell
- * @param hello  receives its contents
- * @return true if it is a version-10 HELLO whose direction flag fits its role
+ * @param hello  receives its contents; zeros if it is refused
+ * @return true if it is a well-formed HELLO of this version (GUARD_VERSION) whose direction flag fits its role
  */
 bool cell_hello_parse(const uint8_t in[CELL_WIRE_BYTES], hello_t *hello);
 
@@ -127,7 +127,7 @@ typedef struct {
 } ctrl_msg_t;
 
 /**
- * Puts a control message into a cell.
+ * Puts a control message into a CTRL cell.
  *
  * @param msg     the message; msg->length at most CTRL_PAYLOAD_MAX
  * @param credit  the cell's credit return
@@ -140,7 +140,7 @@ void ctrl_to_cell(const ctrl_msg_t *msg, uint8_t credit, cell_plain_t *out);
  *
  * @param in   the cell
  * @param msg  receives the message
- * @return true if the cell holds one whole message
+ * @return true if it is a CTRL cell holding exactly one well-formed message
  */
 bool ctrl_from_cell(const cell_plain_t *in, ctrl_msg_t *msg);
 

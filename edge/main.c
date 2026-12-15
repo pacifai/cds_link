@@ -19,24 +19,40 @@
  *                   [--mode pq] [--cpu N] [--counter-file F] [--high-water-file F]
  *                   [--peer-pps N] [--exit-after-eof] < input > output
  *
- * Options:
- *   --mode         pq, the quantum-safe exchange, is the default.  The classical
- *                  mode is deprecated: --mode classical is refused unless built
- *                  with CLASSICAL_MODE (constants.h section 8), as the tests'
- *                  classical runs are (`make CLASSICAL=1 link` in tests/).
- *   --peer-pps     the other end's --pps.  It sets the era length of the channel
- *                  this end receives (eras keep the preset's length in seconds,
- *                  PROTOCOL-edge.md 3.1) and times the silence alarm.  Defaults
- *                  to that channel's preset rate.
+ * Options ("pps" is packets per second):
+ *   [REQUIRED]  the program will not start without it.
+ *   [DEPLOY]    optional to the program, but always give it in deployment.
+ *   [OPTIONAL]  has a sensible default.
+ *   [TESTING]   never use in deployment.
+ *
+ *   --role             [REQUIRED] enclave or external.  The enclave sends the
+ *                      backward channel (256-byte packets) and receives the
+ *                      forward one (1024-byte); the external the reverse.
  *   --key-file, --psk-share-file
- *                  made by `python3 ../ref_python/secure_link.py --keygen DIR`.
- *   --secret       derives every key from one phrase, as the Python reference
- *                  does: testing only (the phrase can be guessed offline, and
- *                  shows in `ps` until it is blanked).
- *   --counter-file without it the counter starts from the clock, so replay
- *                  protection does not survive a restart (5.1): testing only.
- *   --insecure-k0-data  lets a peer with no partner send data under K0, for
- *                  timing tests only.
+ *                      [REQUIRED, or --secret] this end's identity key and PSK
+ *                      share, from `../ref_python/secure_link.py --keygen DIR`.
+ *   --listen           [REQUIRED] local UDP port to receive on.
+ *   --dest             [REQUIRED] IP:PORT of the other end.
+ *   --pps              [REQUIRED] this end's send rate, fixed (decoys fill the
+ *                      gaps).  Presets: 2000 forward, 500 backward.
+ *   --peer-pps         [OPTIONAL] the other end's --pps; must match it, or the
+ *                      ends change keys at different packets.  Default: the
+ *                      received channel's preset.
+ *   --counter-file     [DEPLOY] persists this end's packet counter (5.1).
+ *                      Without it, replay protection is lost on a restart.
+ *   --high-water-file  [DEPLOY] persists the highest counter accepted from the
+ *                      peer.  Without it, after a restart a replayed packet of
+ *                      the peer's earlier run locks the real peer out.
+ *   --mode             [OPTIONAL] pq (quantum-safe), the default.  classical is
+ *                      deprecated, refused unless built with CLASSICAL_MODE.
+ *   --cpu              [OPTIONAL, Linux only] core to pin the transmit thread
+ *                      to.  Default: the highest-numbered usable core.
+ *   --exit-after-eof   [OPTIONAL] exit once standard input is sent, instead of
+ *                      sending decoys until a signal.
+ *   --secret           [TESTING] derives every key from one phrase, which can
+ *                      be guessed offline and shows briefly in `ps`.
+ *   --insecure-k0-data [TESTING] sends data under K0 before any era key exists,
+ *                      readable by anyone with the static keys.
  *
  * On Linux the transmit thread's real-time priority and locked memory
  * usually need root, CAP_SYS_NICE and CAP_IPC_LOCK, or matching ulimits.  On
@@ -57,14 +73,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
+#include <sys/resource.h>
 #include <unistd.h>
 
-#include "bytes.h"
-#include "constants.h"
-#include "peer.h"
-#include "platform.h"
-#include "session.h"
-#include "util.h"
+#include "bytes.h"     /* byte-order, rotation and constant-time helpers */
+#include "constants.h" /* every tunable number and channel preset of the link */
+#include "peer.h"      /* one end of the link: transmit/receive threads and engine */
+#include "platform.h"  /* OS-specific sender support (Linux / macOS) */
+#include "session.h"   /* long-term identities and per-run key derivation */
+#include "util.h"      /* command-line number parsing */
 
 /* The peer holds the stream, blocks and key tables (about a megabyte), so it is not on the stack. */
 static peer_t peer;
@@ -308,7 +328,7 @@ static void report_stats(void)
     const sender_stats_t   *tx = &peer.sender.stats;
     const receiver_stats_t *rx = &peer.receiver.stats;
     const peer_stats_t     *en = &peer.stats;
-    fprintf(stderr, "sent %llu packets of %u bytes: %llu data, %llu dummy, %llu key, %llu repair; %llu app bytes; "
+    fprintf(stderr, "sent %llu packets of %u bytes: %llu data, %llu decoy, %llu key, %llu repair; %llu app bytes; "
                     "%llu eras (%llu with a late snapshot)\n",
             (unsigned long long)tx->packets, peer.send_channel->packet_bytes, (unsigned long long)tx->data_symbols,
             (unsigned long long)tx->dummy_symbols, (unsigned long long)tx->key_symbols,
@@ -318,7 +338,7 @@ static void report_stats(void)
             (unsigned long long)tx->missed_ticks, (unsigned long long)tx->late_packets,
             (double)tx->worst_lateness_ns / 1e6, (unsigned long long)tx->send_errors,
             (unsigned long long)tx->unreserved_ticks);
-    fprintf(stderr, "received %llu packets: %llu data, %llu dummy, %llu key symbols; %llu app bytes; "
+    fprintf(stderr, "received %llu packets: %llu data, %llu decoy, %llu key symbols; %llu app bytes; "
                     "%llu under K0, %llu under era keys\n",
             (unsigned long long)rx->packets, (unsigned long long)rx->data_symbols,
             (unsigned long long)rx->dummy_symbols, (unsigned long long)rx->key_symbols,
@@ -375,17 +395,34 @@ int main(int argc, char **argv)
      * (the final high-water mark, the keys wiped): the write fails with EPIPE instead, and the receiver
      * ends the run. */
     signal(SIGPIPE, SIG_IGN);
+    /* The process holds the PSK and the identity keys: no core file, and (Linux) no ptrace or
+     * /proc/PID/mem by other processes of this user. */
+    setrlimit(RLIMIT_CORE, &(struct rlimit){0, 0});
+#if defined(__linux__)
+    prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+#endif
+    /* Ctrl-C, "kill", a closed terminal or SSH session (SIGHUP) and Ctrl-\ end the run through peer_stop,
+     * which writes the last high-water mark and wipes the keys.  They are blocked while peer_start runs:
+     * its threads inherit the mask, so the signals reach only this thread, and one sent during start-up
+     * waits until the handler is in place, instead of killing the process or being cleared by
+     * peer_start.  No SA_RESTART, so a waiting read returns at once. */
+    static const int stop_signals[] = {SIGINT, SIGTERM, SIGHUP, SIGQUIT};
+    sigset_t         stops;
+    sigemptyset(&stops);
+    for (size_t i = 0; i < sizeof stop_signals / sizeof stop_signals[0]; i++) {
+        sigaddset(&stops, stop_signals[i]);
+    }
+    pthread_sigmask(SIG_BLOCK, &stops, NULL);
     int started = peer_start(&peer, &config);
     secure_zero(passphrase, sizeof passphrase);      /* the keys are derived: the phrase is no longer needed */
     if (started != 0) {
         return 1;
     }
-
-    /* Ctrl-C and "kill" end the run.  No SA_RESTART, so a waiting read returns at once. */
     struct sigaction on_stop = {0};
     on_stop.sa_handler = request_stop;
-    sigaction(SIGINT, &on_stop, NULL);
-    sigaction(SIGTERM, &on_stop, NULL);
+    for (size_t i = 0; i < sizeof stop_signals / sizeof stop_signals[0]; i++) {
+        sigaction(stop_signals[i], &on_stop, NULL);
+    }
 
     pthread_t feeder;
     if (pthread_create(&feeder, NULL, feeder_thread, NULL) != 0) {
@@ -393,6 +430,7 @@ int main(int argc, char **argv)
         peer_stop(&peer);
         return 1;
     }
+    pthread_sigmask(SIG_UNBLOCK, &stops, NULL);      /* the input thread too has the signals blocked */
 
     /* The engine, until a stop is requested; with --exit-after-eof, until the input has all been sent. */
     while (!atomic_load(&peer.stop_requested)) {

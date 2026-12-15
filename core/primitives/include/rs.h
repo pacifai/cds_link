@@ -95,11 +95,9 @@ void rs_encode(const rs_t *rs, const uint8_t *const source[], uint8_t *const rep
 
 /**
  * Adds one source's contribution to every repair symbol: repair[i] ^=
- * C[i][j] * source for each i.  Starting from all-zero repairs, calling this
- * once for each j in any order gives exactly rs_encode(); a sender can thus
- * spread the encoding over the k ticks at which it sends the sources
- * instead of doing it all at the first, and the work per tick is the same
- * whichever source is being sent.
+ * C[i][j] * source for each i.  Starting from all-zero repairs, one call per
+ * j, in any order, gives exactly rs_encode(); the edge sender uses this to
+ * spread the encoding evenly over the k ticks at which it sends the sources.
  *
  * @param rs      the code
  * @param j       which source, 0 to k - 1
@@ -112,10 +110,10 @@ void rs_encode_add(const rs_t *rs, unsigned j, const uint8_t *source, uint8_t *c
 /**
  * Rebuilds the k sources from any k of the m coded symbols.  Mirrors
  * RSCode.decode: if every source arrived they are copied through; otherwise
- * the k received symbols with the lowest indices are used, the matching rows
- * of [ I ; C ] are inverted by Gauss-Jordan elimination, and the inverse is
- * applied.  (Any k symbols give the same answer; choosing the lowest keeps
- * the two implementations step-for-step comparable.)
+ * the k present symbols with the lowest indices are used (any k give the
+ * same answer; the lowest keeps the C and Python versions step-for-step
+ * comparable), the matching rows of [ I ; C ] are inverted by Gauss-Jordan
+ * elimination, and the inverse is applied.  Constant-time in the symbol bytes.
  *
  * @param rs      the code
  * @param symbol  m pointers: symbol[i] points to coded symbol i, or is NULL

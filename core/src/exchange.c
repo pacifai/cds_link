@@ -68,12 +68,12 @@ static size_t ct_kem_es(link_mode_t mode) { return 32 + kem_ct_bytes(mode); }
 
 size_t exchange_ek_bytes(link_mode_t mode)
 {
-    return is_pq(mode) ? 32 + kem_ek_bytes(mode) + kem_ct_bytes(mode) : (size_t)EK_CLASSICAL_BYTES;
+    return is_pq(mode) ? 32 + kem_ek_bytes(mode) + kem_ct_bytes(mode) : (size_t)EX_EK_CLASSICAL_BYTES;
 }
 
 size_t exchange_ct_bytes(link_mode_t mode)
 {
-    return is_pq(mode) ? 32 + 2 * kem_ct_bytes(mode) : (size_t)CT_CLASSICAL_BYTES;
+    return is_pq(mode) ? 32 + 2 * kem_ct_bytes(mode) : (size_t)EX_CT_CLASSICAL_BYTES;
 }
 
 /** X25519, rejecting a low-order point (an all-zero result), in constant time. */

@@ -1478,7 +1478,7 @@ typedef struct {
     bool     ready;
     uint8_t  guess_ss[32];             /* the thief's stand-in for the static secret it lacks         */
     uint8_t  fake_run[RUN_ID_BYTES];   /* the run id of its spoofed new run                            */
-    uint8_t  key[32];                  /* the packet key it derives for the sender's run               */
+    uint8_t  key[32];                  /* the K0 it derives for the sender's run                       */
     uint8_t  fake_key[32];             /* the K0 of its spoofed run                                     */
     uint8_t  run_id[RUN_ID_BYTES];
     unsigned new_run, same_run;
@@ -1488,7 +1488,7 @@ typedef struct {
 /*
  * The thief of test_threats.c, s_stolen_psk: it holds the whole pre-shared key, both shares, and neither
  * end's key file.  root = HKDF(run_id, psk || static_secret) needs the static secret, which it does not
- * have; it uses a guess (seeded random bytes), derives the packet key K0 would be under that guess, and
+ * have; it uses a guess (seeded random bytes), derives what K0 would be under that guess, and
  * tries it on every packet.  It also forges packets under keys it can derive: a spoofed new run, and
  * packets of the sender's own run.  None of these touches a key row or a key exchange message.
  */
@@ -1670,7 +1670,7 @@ static const scenario_t SCENARIOS[] = {
     {"stolen-key", "keys", "A stolen pre-shared key", "The attacker has stolen the pre-shared key but has no key file. It can neither read nor forge.",
      "held",
      "The attacker holds the whole pre-shared key but neither end's key file. It tries the key it can derive on every packet, and slips in packets forged under keys it can derive.",
-     "Packet keys need more than the pre-shared key. They also need the static secret, which in quantum-safe mode includes a secret held only in the two key files.",
+     "K0 and the era keys need more than the pre-shared key. They also need the static secret, which in quantum-safe mode includes a secret held only in the two key files.",
      "Without a key file every key the attacker derives is wrong: nothing opens, and every forgery fails its tag. The pre-shared key is also kept as two shares in two places, so one leak gives even less.",
      "SPEC/PROTOCOL-edge.md, section 5.6",
      "The attacker starts forging packets beside the traffic.", "forgeries begin",

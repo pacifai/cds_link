@@ -156,9 +156,69 @@ static void test_adoption_delivers_complete_block(void)
     free_held(&h);
 }
 
+/* Drops all of block `block` but its first packet, and the last r packets of block `block` + 1. */
+static void hook_starve_and_trim(void *ctx, node_t *to, const uint8_t *p, size_t size)
+{
+    hold_ctx_t   *c = ctx;
+    wire_header_t h;
+    if (wire_unpack_header(p, size, c->channel->packet_bytes, &h) == WIRE_OK) {
+        uint64_t block = h.counter / c->channel->m, index = h.counter % c->channel->m;
+        if ((block == c->block && index != 0) || (block == c->block + 1 && index >= c->channel->k)) {
+            return;
+        }
+    }
+    node_receive(to, p, size);
+}
+
+/**
+ * Adopting a new run never lowers the high-water mark.  Block B + 1 arrives
+ * with k of its m packets, enough to rebuild it, so it waits behind B with
+ * its last r counters unseen.  A new run whose first counter lies among
+ * those r is adopted; the flush delivers B + 1, which spends every counter
+ * of it, and the mark must stay at the end of B + 1, not fall back to the
+ * new run's counter.
+ */
+static void test_adoption_keeps_high_water(void)
+{
+    rng_t mr = {11};
+    if (sim_stdout == NULL) {
+        sim_stdout = sim_stderr = fopen("/dev/null", "w");
+        CHECK(sim_stdout != NULL);
+    }
+    sim_t *sim = sim_new(MODE_PQ, 43);
+    CHECK(sim_key_up(sim));
+    node_t          *ext = sim->external, *enc = sim->enclave;
+    const channel_t *ch  = ext->peer.send_channel;          /* same parameters as the new run's below */
+    uint8_t         *msg = random_message(&mr, MESSAGE_BYTES);
+    node_feed(ext, msg, MESSAGE_BYTES);
+    while ((atomic_load(&ext->peer.sender.tx_counter) / ch->m + 1) % ch->era_blocks == 0) {
+        sim_fwd(sim, ch->m, NONE, NULL);
+    }
+    uint64_t   block = atomic_load(&ext->peer.sender.tx_counter) / ch->m;
+    receiver_t *rx   = &enc->peer.receiver;
+    hold_ctx_t  c    = {block, ch};
+    sim_fwd(sim, 2 * ch->m, (adversary_t){hook_starve_and_trim, &c}, NULL);
+    CHECK_EQ((long long)rx->window.next_block, (long long)block);
+    CHECK_EQ((long long)atomic_load(&rx->high), (long long)((block + 1) * ch->m + ch->k - 1));
+
+    uint64_t runs0 = rx->stats.runs, end = (block + 2) * ch->m - 1;
+    node_t  *fresh = sim_replace(sim, &sim->external);   /* frees the old external, and its channel */
+    uint8_t  p[PACKET_BYTES_MAX_CHANNEL];
+    ch             = fresh->peer.send_channel;
+    seal_by_hand(p, fresh->peer.keys.K0, fresh->peer.keys.run_id, (block + 1) * ch->m + ch->k, T_DUMMY, NULL, 0, ch);
+    for (unsigned i = 0; i < 4 * ch->m && rx->stats.runs == runs0; i++) {
+        node_receive(enc, p, ch->packet_bytes);
+    }
+    CHECK_EQ(rx->stats.runs, runs0 + 1);
+    CHECK(atomic_load(&rx->high) >= end);
+    free(msg);
+    sim_free(sim);
+}
+
 static const test_case_t tests[] = {
     TEST(test_rejoin_delivers_complete_block),
     TEST(test_adoption_delivers_complete_block),
+    TEST(test_adoption_keeps_high_water),
 };
 
 TEST_MAIN(tests)

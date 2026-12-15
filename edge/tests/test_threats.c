@@ -849,7 +849,7 @@ static void s_forward_secrecy(link_mode_t mode)
     if (ext->peer.engine.sch.have_next) {
         memcpy(keys[n_keys++], ext->peer.engine.next_key, 32);
     }
-    for (unsigned i = 0; i < KEEP_DK + 1; i++) {
+    for (unsigned i = 0; i < SCH_KEEP_DK + 1; i++) {
         uint8_t ss[32];
         if (enc->peer.engine.sch.dks[i].used &&
             exchange_decaps(mode, &enc->peer.engine.sch.dks[i].dk, ct_g0.obj + 8, &enc->peer.id.ex, ss)) {
@@ -897,7 +897,7 @@ static void s_break_in(link_mode_t mode)
     memcpy(snap_dks, enc->peer.engine.sch.dks, sizeof snap_dks);
     heal_ctx_t hc = {0};
     unsigned   n_dks = 0;
-    for (unsigned i = 0; i < KEEP_DK + 1; i++) {
+    for (unsigned i = 0; i < SCH_KEEP_DK + 1; i++) {
         if (snap_dks[i].used) {
             n_dks++;
             hc.jT = snap_dks[i].j > hc.jT ? snap_dks[i].j : hc.jT;
@@ -914,7 +914,7 @@ static void s_break_in(link_mode_t mode)
         ct_record_t ct_copy = *ct;
         ok = fwd_data_row_of(sim, g, p);
         bool opened = false;
-        for (unsigned i = 0; i < KEEP_DK + 1; i++) {     /* the copy's decapsulation keys against the current CT */
+        for (unsigned i = 0; i < SCH_KEEP_DK + 1; i++) { /* the copy's decapsulation keys against the current CT */
             uint8_t ss[32], key[32];
             if (snap_dks[i].used && exchange_decaps(mode, &snap_dks[i].dk, ct_copy.obj + 8, &enc->peer.id.ex, ss)) {
                 kdf_packet_key(enc->peer.receiver.keys.root, ss, key);
@@ -1107,9 +1107,9 @@ static void made_up_identity(rng_t *rng, made_up_t *id)
     mlkem768_keygen(d, z, id->kem_ek, id->kem_dk);
 }
 
-static void seeds_from(rng_t *rng, uint8_t seeds[SEEDS_MAX][32])
+static void seeds_from(rng_t *rng, uint8_t seeds[EX_SEEDS_MAX][32])
 {
-    rng_bytes(rng, &seeds[0][0], SEEDS_MAX * 32);
+    rng_bytes(rng, &seeds[0][0], EX_SEEDS_MAX * 32);
 }
 
 /* 17. A stolen identity key and the pre-shared key (documented: a denial of service, no data). */
@@ -1138,7 +1138,7 @@ static void s_stolen_identity(link_mode_t mode)
      * must key an era: a CT to the enclave's EK whose secret the enclave also derives.  That secret binds
      * the sender's identity (the external's secret key), which the thief of the ENCLAVE's key does not
      * hold: the enclave derives another key and the thief's data never opens. */
-    uint8_t  ek[EK_PQ_BYTES];
+    uint8_t  ek[EX_EK_PQ_BYTES];
     uint64_t j;
     bool     have_ek = current_ek(enc, ek, &j) > 0;
     made_up_t mal;
@@ -1149,13 +1149,13 @@ static void s_stolen_identity(link_mode_t mode)
     x25519_base(thief.peer_pk, enc->peer.id.ex.own_sk);                 /* the enclave's public identity */
     memcpy(thief.own_kem_dk, mal.kem_dk, sizeof mal.kem_dk);                   /* an ML-KEM-768 key: the rest stays zero */
     memcpy(thief.peer_kem_ek, ext->peer.id.ex.peer_kem_ek, sizeof thief.peer_kem_ek);   /* the enclave's static ek */
-    uint8_t seeds[SEEDS_MAX][32], ct[CT_PQ_BYTES], ss_thief[32];
+    uint8_t seeds[EX_SEEDS_MAX][32], ct[EX_CT_PQ_BYTES], ss_thief[32];
     seeds_from(&sim->rng, seeds);
     bool made = have_ek && exchange_encaps(mode, ek, &thief, (const uint8_t (*)[32])seeds, ct, ss_thief);
 
     /* Its key frames, sealed under the fake run's K0 in the key rows of the next blocks. */
     uint64_t g_fake = c0 / m / ch->era_blocks + 1;
-    uint8_t  obj[CT_OBJ_PQ_BYTES];
+    uint8_t  obj[EX_CT_OBJ_PQ_BYTES];
     store_u64_be(obj, j);
     memcpy(obj + 8, ct, exchange_ct_bytes(mode));
     static uint8_t bodies[CAROUSEL_FRAGS_MAX][FRAG_BODY_BYTES_MAX];
@@ -1449,7 +1449,7 @@ static void s_quantum_active(link_mode_t mode)
     const uint8_t *real_root = enc->peer.receiver.keys.root;
 
     /* (a) Posing as the external to the enclave: a CT to the enclave's current EK for a later era. */
-    uint8_t  ek[EK_PQ_BYTES], seeds[SEEDS_MAX][32], ct_a[CT_PQ_BYTES], ss_a[32], obj[CT_OBJ_PQ_BYTES], key[32];
+    uint8_t  ek[EX_EK_PQ_BYTES], seeds[EX_SEEDS_MAX][32], ct_a[EX_CT_PQ_BYTES], ss_a[32], obj[EX_CT_OBJ_PQ_BYTES], key[32];
     uint64_t j_enc;
     bool     impersonated = false;
     if (current_ek(enc, ek, &j_enc) > 0) {
@@ -1475,7 +1475,7 @@ static void s_quantum_active(link_mode_t mode)
      *     external (classically the attacker holds K0 and could carry it in a key row); the external
      *     encapsulates to it at its next era start. */
     made_ctx_t mc = {enc->peer.engine.sch.era + 10000, 0};
-    uint8_t    ek_b[EK_PQ_BYTES];
+    uint8_t    ek_b[EX_EK_PQ_BYTES];
     dk_t       dk_b;
     exchange_identity_t kg;
     memset(&kg, 0, sizeof kg);

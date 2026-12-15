@@ -826,7 +826,7 @@ static unsigned hook_breakin(pair_t *p, int from, const uint8_t cell[CELL_WIRE_B
     if (from == HOST && peek(HOST, cell, &plain) && plain.type == CELL_CTRL && ctrl_from_cell(&plain, &msg)
         && msg.type == CTRL_CT) {
         /* Payload: the era it is for (8), the number j of the EK it answers (8), the CT. */
-        for (unsigned i = 0; i < KEEP_DK + 1; i++) {
+        for (unsigned i = 0; i < SCH_KEEP_DK + 1; i++) {
             uint8_t ss[32];
             if (breakin.copy.fw.schedule.dks[i].used && breakin.copy.fw.schedule.dks[i].j == load_u64_be(msg.payload + 8)
                 && breakin.count[0] < COPY_KEYS_MAX
@@ -1071,7 +1071,7 @@ static verdict_t quantum_adversary_active(void)
 static verdict_t quantum_adversary_passive(void)
 {
     static identity_t host_id, acc_id;
-    static uint8_t    cell_under_era_key[CELL_WIRE_BYTES], ct_object[CT_OBJ_MAX_BYTES];
+    static uint8_t    cell_under_era_key[CELL_WIRE_BYTES], ct_object[EX_CT_OBJ_MAX_BYTES];
     static dk_t       dk;
     cell_plain_t      plain;
     ctrl_msg_t        msg;
@@ -1093,7 +1093,7 @@ static verdict_t quantum_adversary_passive(void)
                     memcpy(ct_object, msg.payload + 8, msg.length - 8);
                     have_ct = true;
                     /* (the X25519 half of the key pair it answers: what the quantum computer would compute) */
-                    for (unsigned i = 0; i < KEEP_DK + 1; i++) {
+                    for (unsigned i = 0; i < SCH_KEEP_DK + 1; i++) {
                         if (P.g[ACC]->fw.schedule.dks[i].used && P.g[ACC]->fw.schedule.dks[i].j == load_u64_be(ct_object)) {
                             dk      = P.g[ACC]->fw.schedule.dks[i].dk;
                             have_dk = true;

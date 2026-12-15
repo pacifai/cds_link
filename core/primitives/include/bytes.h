@@ -1,5 +1,5 @@
 /*
- * bytes.h -- byte-order, rotation and constant-time helpers shared by every
+ * bytes.h -- constant-time, byte-order and rotation helpers shared by every
  * module in this library.
  *
  * The functions are `static inline`, so the header needs no .c file.  Each
@@ -14,10 +14,71 @@
 #include <stdint.h>
 
 /* ------------------------------------------------------------------------ */
+/* Constant time                                                            */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Compares two buffers in time that depends only on `length`, never on where
+ * they first differ.  Use this, not memcmp(), for authentication tags:
+ * memcmp()'s timing tells an attacker how many leading bytes of a forged tag
+ * were right.
+ *
+ * @param a       first buffer
+ * @param b       second buffer
+ * @param length  bytes to compare
+ * @return true if every byte is equal
+ */
+static inline bool ct_equal(const uint8_t *a, const uint8_t *b, size_t length)
+{
+    uint8_t difference = 0;
+    for (size_t i = 0; i < length; i++) {
+        difference |= (uint8_t)(a[i] ^ b[i]);   /* OR, not early return: no data-dependent branch */
+    }
+    return difference == 0;
+}
+
+/**
+ * Like ct_equal, but returns a mask for selecting by AND/OR.  The mask is
+ * computed arithmetically, never from a bool, so the compiler has no
+ * comparison result to turn into a branch.
+ *
+ * @param a       first buffer
+ * @param b       second buffer
+ * @param length  bytes to compare
+ * @return 0xFF if equal, else 0x00
+ */
+static inline uint8_t ct_equal_mask(const uint8_t *a, const uint8_t *b, size_t length)
+{
+    uint32_t difference = 0;
+    for (size_t i = 0; i < length; i++) {
+        difference |= (uint32_t)(a[i] ^ b[i]);
+    }
+    /* difference is 0 ... 255: difference - 1 borrows into bit 8 only when it is 0. */
+    return (uint8_t)(0u - (((difference - 1u) >> 8) & 1u));
+}
+
+/**
+ * Zeroes memory that held a secret.  It writes through a volatile pointer,
+ * so the compiler cannot delete the stores as it may a final memset().
+ *
+ * @param p       the memory
+ * @param length  bytes to zero
+ */
+static inline void secure_zero(void *p, size_t length)
+{
+    volatile uint8_t *v = (volatile uint8_t *)p;
+    for (size_t i = 0; i < length; i++) {
+        v[i] = 0;
+    }
+}
+
+/* ------------------------------------------------------------------------ */
 /* Little-endian (ChaCha20, Poly1305, Keccak, X25519)                        */
 /* ------------------------------------------------------------------------ */
 
 /**
+ * Reads a 32-bit value stored least significant byte first.
+ *
  * @param source  4 bytes, least significant first
  * @return the 32-bit value they hold
  */
@@ -44,6 +105,8 @@ static inline void store_u32_le(uint8_t *dest, uint32_t value)
 }
 
 /**
+ * Reads a 64-bit value stored least significant byte first.
+ *
  * @param source  8 bytes, least significant first
  * @return the 64-bit value they hold
  */
@@ -74,6 +137,8 @@ static inline void store_u64_le(uint8_t *dest, uint64_t value)
 /* ------------------------------------------------------------------------ */
 
 /**
+ * Reads a 16-bit value stored most significant byte first.
+ *
  * @param source  2 bytes, most significant first
  * @return the 16-bit value they hold
  */
@@ -95,6 +160,8 @@ static inline void store_u16_be(uint8_t *dest, uint16_t value)
 }
 
 /**
+ * Reads a 32-bit value stored most significant byte first.
+ *
  * @param source  4 bytes, most significant first
  * @return the 32-bit value they hold
  */
@@ -121,6 +188,8 @@ static inline void store_u32_be(uint8_t *dest, uint32_t value)
 }
 
 /**
+ * Reads a 64-bit value stored most significant byte first.
+ *
  * @param source  8 bytes, most significant first
  * @return the 64-bit value they hold
  */
@@ -157,6 +226,8 @@ static inline void store_u64_be(uint8_t *dest, uint64_t value)
  */
 
 /**
+ * Rotates a 32-bit word left.
+ *
  * @param value  the word
  * @param bits   0 to 31
  * @return `value` rotated left by `bits`
@@ -167,6 +238,8 @@ static inline uint32_t rotl32(uint32_t value, unsigned bits)
 }
 
 /**
+ * Rotates a 64-bit word left.
+ *
  * @param value  the word
  * @param bits   0 to 63
  * @return `value` rotated left by `bits`
@@ -174,67 +247,6 @@ static inline uint32_t rotl32(uint32_t value, unsigned bits)
 static inline uint64_t rotl64(uint64_t value, unsigned bits)
 {
     return (value << bits) | (value >> ((64 - bits) & 63));
-}
-
-/* ------------------------------------------------------------------------ */
-/* Constant time                                                            */
-/* ------------------------------------------------------------------------ */
-
-/**
- * Compares two buffers in time that depends only on `length`, never on where
- * they first differ.  Use this, and not memcmp(), for authentication tags:
- * memcmp() stops at the first mismatch, and the time it takes tells an
- * attacker how many leading bytes of a forged tag were right.
- *
- * @param a       first buffer
- * @param b       second buffer
- * @param length  bytes to compare
- * @return true if every byte is equal
- */
-static inline bool ct_equal(const uint8_t *a, const uint8_t *b, size_t length)
-{
-    uint8_t difference = 0;
-    for (size_t i = 0; i < length; i++) {
-        difference |= (uint8_t)(a[i] ^ b[i]);   /* OR, not early return: no data-dependent branch */
-    }
-    return difference == 0;
-}
-
-/**
- * Like ct_equal, but returns a mask for selecting by AND/OR: 0xFF if every
- * byte is equal, 0x00 otherwise.  The mask is computed arithmetically from
- * the accumulated difference, never from a bool, so the compiler has no
- * comparison result to turn into a branch.
- *
- * @param a       first buffer
- * @param b       second buffer
- * @param length  bytes to compare
- * @return 0xFF if equal, else 0x00
- */
-static inline uint8_t ct_equal_mask(const uint8_t *a, const uint8_t *b, size_t length)
-{
-    uint32_t difference = 0;
-    for (size_t i = 0; i < length; i++) {
-        difference |= (uint32_t)(a[i] ^ b[i]);
-    }
-    /* difference is 0 ... 255: difference - 1 borrows into bit 8 only when it is 0. */
-    return (uint8_t)(0u - (((difference - 1u) >> 8) & 1u));
-}
-
-/**
- * Zeroes memory that held a secret.  A plain memset() before a buffer goes
- * out of scope is a "dead store" that the compiler may delete; writing
- * through a volatile pointer is a store it must keep.
- *
- * @param p       the memory
- * @param length  bytes to zero
- */
-static inline void secure_zero(void *p, size_t length)
-{
-    volatile uint8_t *v = (volatile uint8_t *)p;
-    for (size_t i = 0; i < length; i++) {
-        v[i] = 0;
-    }
 }
 
 #endif /* BYTES_H */

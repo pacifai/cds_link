@@ -489,7 +489,7 @@ static void parse_stats(FILE *f, peer_stats_t *s)
             snprintf(s->error, sizeof s->error, "%s", err);
             s->error[strcspn(s->error, "\n")] = '\0';
         }
-        if (sscanf(line, "sent %llu packets of %u bytes: %llu data, %llu dummy, %llu key, %llu repair; %llu app bytes; "
+        if (sscanf(line, "sent %llu packets of %u bytes: %llu data, %llu decoy, %llu key, %llu repair; %llu app bytes; "
                          "%llu eras (%llu with a late snapshot)",
                    &s->sent, &bytes, &s->data_symbols, &b, &c, &d, &s->app_bytes, &s->eras, &s->late_snapshots) == 9) {
             s->have = 1;
@@ -714,7 +714,7 @@ static int run_one(const char *mode, long fwd_pps, char *latency_rows, size_t la
                "            between the enclave's new EKs, so an era prepared then was under K0 and its data held back.\n"
                "            Eras keep the same length in seconds at every rate (PROTOCOL-edge.md 3.1) unless the two ends\n"
                "            derive them from different rates: check --pps against the other end's --peer-pps)\n",
-               es.stale_eks, KEEP_DK - 1);
+               es.stale_eks, SCH_KEEP_DK - 1);
     }
     if (es.cts_unknown > 0 && !b.keyed) {
         printf("           (the external dropped %llu backward CTs for a decapsulation key it no longer held: its eras\n"

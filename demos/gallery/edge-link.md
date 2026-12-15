@@ -451,7 +451,7 @@ The attacker tried its derived key on 1,056 packets and opened none. The receive
 
 **What the attacker does.** The attacker holds the whole pre-shared key but neither end's key file. It tries the key it can derive on every packet, and slips in packets forged under keys it can derive.
 
-**How the link responds.** Packet keys need more than the pre-shared key. They also need the static secret, which in quantum-safe mode includes a secret held only in the two key files.
+**How the link responds.** K0 and the era keys need more than the pre-shared key. They also need the static secret, which in quantum-safe mode includes a secret held only in the two key files.
 
 **Why that is enough.** Without a key file every key the attacker derives is wrong: nothing opens, and every forgery fails its tag. The pre-shared key is also kept as two shares in two places, so one leak gives even less.
 

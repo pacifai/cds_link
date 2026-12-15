@@ -168,7 +168,10 @@ static void adopt_run(receiver_t *receiver, const run_keys_t *keys, uint64_t blo
     receiver->stall_seen     = receiver->seen;        /* a run was adopted: the stall clock restarts */
     kf_reasm_clear(&receiver->reasm);
     rx_window_reset(&receiver->window, block_id);
-    atomic_store(&receiver->high, counter);
+    /* Only ever raised: the flush above may have delivered a block that spends counters past this one. */
+    if (!atomic_load(&receiver->have_high) || counter > atomic_load(&receiver->high)) {
+        atomic_store(&receiver->high, counter);
+    }
     atomic_store(&receiver->have_high, true);
     atomic_fetch_add(&receiver->adoptions, 1);
     receiver->stats.runs++;
@@ -653,6 +656,7 @@ int receiver_start(receiver_t *receiver, const receiver_config_t *config)
     receiver->channel = config->channel;
     if (!rs_init(&receiver->rs, receiver->channel->k, receiver->channel->m)) {
         fprintf(stderr, "internal error: bad erasure-code parameters\n");
+        wipe_config_secrets(receiver);   /* the copied config holds the PSK, static secret and trial key */
         return -1;
     }
     atomic_init(&receiver->high, config->high);

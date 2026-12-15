@@ -33,7 +33,7 @@ static void test_fragment_counts(void)
         { 2304, 962, 3, 380 },  { 2304, 194, 12, 170 },      /* pq EK */
         { 2216, 962, 3, 292 },  { 2216, 194, 12, 82 },       /* pq CT object */
     };
-    _Static_assert(EK_PQ_BYTES == 2304 && CT_OBJ_PQ_BYTES == 2216, "the table's pq object sizes");
+    _Static_assert(EX_EK_PQ_BYTES == 2304 && EX_CT_OBJ_PQ_BYTES == 2216, "the table's pq object sizes");
     static uint8_t data[KEY_OBJ_MAX_BYTES];
     static uint8_t bodies[CAROUSEL_FRAGS_MAX][FRAG_BODY_BYTES_MAX];
     uint16_t lens[CAROUSEL_FRAGS_MAX];

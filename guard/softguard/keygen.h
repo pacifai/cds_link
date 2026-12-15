@@ -43,6 +43,12 @@ typedef struct {
     char    buffer[256];
 } keygen_file_t;
 
+/**
+ * Writes out what is buffered and empties the buffer.  After a write error nothing more is written
+ * and `ok` stays false.
+ *
+ * @param f  the file
+ */
 static inline void keygen_flush(keygen_file_t *f)
 {
     for (size_t done = 0; f->ok && done < f->used; ) {
@@ -56,6 +62,12 @@ static inline void keygen_flush(keygen_file_t *f)
     f->used = 0;
 }
 
+/**
+ * Appends one character, flushing first if the buffer is full.
+ *
+ * @param f  the file
+ * @param c  the character
+ */
 static inline void keygen_char(keygen_file_t *f, char c)
 {
     if (f->used == sizeof f->buffer) {
@@ -64,6 +76,12 @@ static inline void keygen_char(keygen_file_t *f, char c)
     f->buffer[f->used++] = c;
 }
 
+/**
+ * Appends a string.
+ *
+ * @param f     the file
+ * @param text  the string, NUL-terminated
+ */
 static inline void keygen_text(keygen_file_t *f, const char *text)
 {
     for (; *text != '\0'; text++) {
@@ -71,6 +89,14 @@ static inline void keygen_text(keygen_file_t *f, const char *text)
     }
 }
 
+/**
+ * Appends a line "name hex", the value in lowercase hex.
+ *
+ * @param f       the file
+ * @param name    the field name
+ * @param value   the bytes
+ * @param length  how many
+ */
 static inline void keygen_hex_line(keygen_file_t *f, const char *name, const uint8_t *value, size_t length)
 {
     static const char HEX[] = "0123456789abcdef";
@@ -83,7 +109,16 @@ static inline void keygen_hex_line(keygen_file_t *f, const char *name, const uin
     keygen_text(f, "\n");
 }
 
-/* Creates a file that must not exist yet, readable by its owner only.  Sets path; false if it cannot. */
+/**
+ * Creates a key file that must not exist yet, readable and writable by its owner only (0600, no
+ * symbolic link followed).  Prints the reason to stderr if it cannot.
+ *
+ * @param f          receives the open file
+ * @param directory  where
+ * @param name       the file name
+ * @param path       receives directory/name
+ * @return true if the file was created
+ */
 static inline bool keygen_create(keygen_file_t *f, const char *directory, const char *name, char path[1024])
 {
     int n = snprintf(path, 1024, "%s/%s", directory, name);
@@ -106,7 +141,14 @@ static inline bool keygen_create(keygen_file_t *f, const char *directory, const 
     return true;
 }
 
-/* Writes out what is buffered, syncs the file to disk and closes it; wipes the buffer.  False on any error. */
+/**
+ * Writes out what is buffered, syncs the file to disk, closes it and wipes `f`.  Prints a message to
+ * stderr on failure.
+ *
+ * @param f     the file
+ * @param path  its path, for the message
+ * @return true if every step succeeded
+ */
 static inline bool keygen_close(keygen_file_t *f, const char *path)
 {
     keygen_flush(f);
@@ -119,7 +161,12 @@ static inline bool keygen_close(keygen_file_t *f, const char *path)
     return ok;
 }
 
-/* Syncs the directory, so that the new files' names are on disk as well as their contents. */
+/**
+ * Syncs a directory, so that the new files' names are on disk as well as their contents.
+ *
+ * @param directory  the directory
+ * @return true on success; otherwise the error is printed to stderr
+ */
 static inline bool keygen_sync_directory(const char *directory)
 {
     int  fd = open(directory, O_RDONLY);
@@ -134,8 +181,8 @@ static inline bool keygen_sync_directory(const char *directory)
 }
 
 /**
- * Writes host.key, accelerator.key and psk-share-b.key into a directory that does not hold them yet.
- * If any cannot be written, those it did create are removed.
+ * Generates a guard pair's secrets and writes host.key, accelerator.key and psk-share-b.key into a
+ * directory that does not hold them yet.  If any step fails, the files this call created are removed.
  *
  * @param directory       where; it must exist
  * @param random          the source of randomness

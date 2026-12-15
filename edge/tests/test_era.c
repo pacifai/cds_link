@@ -23,9 +23,9 @@
 static uint32_t seed_counter;
 
 /** Fresh deterministic seeds for one engine_prepare(). */
-static void fresh_seeds(uint8_t keygen[SEEDS_MAX][32], uint8_t encaps[SEEDS_MAX][32])
+static void fresh_seeds(uint8_t keygen[EX_SEEDS_MAX][32], uint8_t encaps[EX_SEEDS_MAX][32])
 {
-    for (int i = 0; i < SEEDS_MAX; i++) {
+    for (int i = 0; i < EX_SEEDS_MAX; i++) {
         fill_pattern(keygen[i], 32, ++seed_counter);
         fill_pattern(encaps[i], 32, ++seed_counter);
     }
@@ -33,7 +33,7 @@ static void fresh_seeds(uint8_t keygen[SEEDS_MAX][32], uint8_t encaps[SEEDS_MAX]
 
 static bool prepare(engine_t *e, uint64_t era, era_snapshot_t *out)
 {
-    uint8_t kg[SEEDS_MAX][32], en[SEEDS_MAX][32];
+    uint8_t kg[EX_SEEDS_MAX][32], en[EX_SEEDS_MAX][32];
     fresh_seeds(kg, en);
     return engine_prepare(e, era, kg, en, out);
 }
@@ -189,7 +189,7 @@ static void test_first_era_without_peer_key(void)
         CHECK_EQ(objects_in(&s, &CHANNEL_FORWARD, K_EK, ek, &n, &num), 1);
         CHECK_EQ(n, exchange_ek_bytes(modes[mi]));
         CHECK_EQ(num, 1000);
-        CHECK(e.sch.dks[1000 % (KEEP_DK + 1)].used && e.sch.dks[1000 % (KEEP_DK + 1)].j == 1000);
+        CHECK(e.sch.dks[1000 % (SCH_KEEP_DK + 1)].used && e.sch.dks[1000 % (SCH_KEEP_DK + 1)].j == 1000);
         engine_wipe(&e);
     }
 }
@@ -301,8 +301,8 @@ static void test_ct_for_unknown_key_is_dropped(void)
 
         uint8_t key[32];
         CHECK(!engine_on_peer_ct(&a, ct, ctlen - 1, kb.root, key));      /* wrong length */
-        /* A moves on KEEP_DK eras: dk_100 is wiped once A's transmit reaches era 103, so CT(…, 100) is useless. */
-        for (uint64_t era = 101; era < 101 + KEEP_DK; era++) {
+        /* A moves on SCH_KEEP_DK eras: dk_100 is wiped once A's transmit reaches era 103, so CT(…, 100) is useless. */
+        for (uint64_t era = 101; era < 101 + SCH_KEEP_DK; era++) {
             CHECK(prepare(&a, era, &s));
             engine_retire(&a, era);
         }
@@ -370,7 +370,7 @@ static void test_skipped_era_falls_back_to_k0(void)
 }
 
 /**
- * An EK the peer stopped repeating is dropped after KEEP_DK - 1 eras, and that
+ * An EK the peer stopped repeating is dropped after SCH_KEEP_DK - 1 eras, and that
  * era is prepared under K0 (its data waits) instead of a key the peer has
  * wiped; an EK from a new run of the peer is taken even if its j is lower.
  */
@@ -389,7 +389,7 @@ static void test_stale_and_new_run_eks(void)
     engine_on_peer_ek(&e, peer_run1.run_id, 500, ek, 32);    /* heard in era 10 */
     CHECK(prepare(&e, 11, &s));
     CHECK_MSG(e.sch.have_next, "an EK heard one era ago was not used");
-    CHECK(prepare(&e, 10 + KEEP_DK, &s));                     /* KEEP_DK eras without a repeat */
+    CHECK(prepare(&e, 10 + SCH_KEEP_DK, &s));                 /* SCH_KEEP_DK eras without a repeat */
     CHECK_MSG(!e.sch.peer_ek.valid && !e.sch.have_next, "a stale EK was still encapsulated to");
     CHECK_BYTES(s.next_key, k.K0, 32);
     CHECK_EQ(e.sch.stats.stale_peer_eks, 1);

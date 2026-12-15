@@ -106,7 +106,7 @@ static void test_symbol(void)
     CHECK(!symbol_parse(symbol, payload, &type, &b, &m));
 }
 
-/** A symbol filled to capacity parses; one byte over does not; a dummy is zeros after its type. */
+/** A symbol filled to capacity parses; one byte over does not; a decoy is zeros after its type. */
 static void test_symbol_capacity(void)
 {
     const channel_t *ch = &CHANNEL_BACKWARD;
@@ -124,7 +124,7 @@ static void test_symbol_capacity(void)
     CHECK_EQ(symbol[0] | symbol[1], 0);
     CHECK_EQ(symbol[2], T_DUMMY);
     for (size_t i = SYMBOL_HEADER_BYTES; i < ch->payload_bytes; i++) {
-        if (symbol[i] != 0) { CHECK_MSG(false, "dummy symbol byte %zu is 0x%02x (want 0: padding)", i, symbol[i]); break; }
+        if (symbol[i] != 0) { CHECK_MSG(false, "decoy symbol byte %zu is 0x%02x (want 0: padding)", i, symbol[i]); break; }
     }
 }
 

@@ -282,7 +282,7 @@ def classical_mode_off(mode):
 # Wire format
 #   packet  = HEADER(32) || CIPHERTEXT(payload) || TAG(16)        (fixed size)
 #   HEADER  = version(1) = 9 || reserved(3) = 0 || run_id(16) || counter(8 BE) || reserved(4) = 0
-#   source symbol (plaintext) = len(2) || type(1) || body        type 0 = app, 1 = key frame, 2 = dummy
+#   source symbol (plaintext) = len(2) || type(1) || body        type 0 = app, 1 = key frame, 2 = decoy
 #   key frame body = kind(1) || num(8) || idx(1) || total(1) || fragment      kind 1 = EK (num = j), 2 = CT (num = era)
 # =============================================================================
 VERSION = 9
@@ -737,7 +737,7 @@ class Peer:
         # of a packet from an unknown run, the next is allowed trial_interval + r packets later, r
         # random in [0, trial_interval).  With a fixed gap an attacker could time junk to use up every
         # trial just before the genuine packets of a new run.
-        self._trial_rng = random.Random(os.urandom(32))
+        self._trial_rng = random.SystemRandom()   # unpredictable, as the C's private keystream (os.urandom)
         self._next_trial = [0, 0]           # the packet count from which the next trial of each kind is allowed
         self._sess = None
         self._reasm = {}
@@ -1300,7 +1300,19 @@ def make_peer(role, psk, static_sk, peer_static_pk, mode, bind, dest, on_data, f
 
 
 def write_hex(path, data, secret=False):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if secret else 0o644)
+    # The mode given to os.open applies only to a new file: an existing one is set to it explicitly,
+    # and a symbolic link is not written through.
+    mode = 0o600 if secret else 0o644
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, mode)
+    try:
+        st = os.fstat(fd)
+        if secret and (st.st_uid != os.geteuid() or st.st_nlink != 1):
+            raise PermissionError(f"{path}: not this user's file, or it has another link")
+        os.fchmod(fd, mode)
+        os.ftruncate(fd, 0)
+    except BaseException:
+        os.close(fd)
+        raise
     with os.fdopen(fd, "w") as f:
         f.write(data.hex() + "\n")
 

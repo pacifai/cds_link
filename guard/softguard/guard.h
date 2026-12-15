@@ -15,7 +15,8 @@ typedef struct {
 } guard_t;
 
 /**
- * Powers a guard on.
+ * Powers a guard on: the datapath with the configuration fw_datapath_config derives, then the
+ * control plane (fw_init), which sets the HELLO going out.
  *
  * @param g               the guard; about 3 MiB, so give it static storage
  * @param cfg             the control plane's configuration; the datapath's follows from it

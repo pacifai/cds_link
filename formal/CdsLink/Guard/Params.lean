@@ -40,7 +40,7 @@ theorem cell_layout :
     wireBytes = 4108 := by decide
 
 /-- The sizes of the encapsulation key (EK) and ciphertext (CT) for X25519 combined with
-ML-KEM-1024 (`exchange.h` `EK_PQ1024_BYTES`, `CT_PQ1024_BYTES`): 32 + `MLKEM1024_EK_BYTES` +
+ML-KEM-1024 (`exchange.h` `EX_EK_PQ1024_BYTES`, `EX_CT_PQ1024_BYTES`): 32 + `MLKEM1024_EK_BYTES` +
 `MLKEM1024_CT_BYTES` and 32 + 2 · `MLKEM1024_CT_BYTES` bytes, where both ML-KEM-1024 sizes are
 1,568 bytes. -/
 def ekBytes : Nat := 32 + 1568 + 1568
@@ -54,7 +54,7 @@ def helloBytes : Nat := 8 + 4 + 2 * 16
 
 /-- Each object fits in one control message, with the sizes that `on_ctrl` checks.  An `EK`
 message holds the era (8 bytes) and the EK.  A `CT` message holds the key's number (8 bytes) and
-the CT object, which is itself 8 bytes followed by the CT (`CT_OBJ_PQ1024_BYTES`).  The HELLO is
+the CT object, which is itself 8 bytes followed by the CT (`EX_CT_OBJ_PQ1024_BYTES`).  The HELLO is
 44 bytes, so it fits in one cell. -/
 theorem objects_fit :
     ekBytes = 3168 ∧ ctBytes = 3168 ∧ 8 + ekBytes ≤ ctrlPayloadMax ∧ 16 + ctBytes ≤ ctrlPayloadMax ∧

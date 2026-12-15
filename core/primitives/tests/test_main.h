@@ -1,8 +1,8 @@
 /*
- * test_main.h -- what every test program shares (here and in
- * edge/tests): the CHECK macros of check.h, a byte-array check,
- * a hex decoder for the vectors quoted from RFCs, a pattern filler, and the
- * runner, so that each test file is only its tests and a table of them.
+ * test_main.h -- what the test programs here and in edge/tests share: the
+ * CHECK macros of check.h, a byte-array check, a hex decoder for vectors
+ * quoted from RFCs, a pattern filler, and the runner, so that each test file
+ * is only its tests and a table of them.
  *
  * Usage:
  *     #include "test_main.h"
@@ -47,7 +47,8 @@
 #endif
 
 /**
- * Checks two byte arrays for equality, reporting the first differing byte.
+ * Checks two byte arrays for equality, reporting the first differing byte
+ * the way CHECK reports a failure (stdout, flushed).
  *
  * @param a       first array
  * @param b       second array
@@ -61,15 +62,17 @@
             i_++;                                                              \
         }                                                                      \
         if (i_ < n_) {                                                         \
-            fprintf(stderr, "    %s:%d: CHECK_BYTES failed: %s vs %s differ "  \
-                    "at byte %zu (0x%02x != 0x%02x)\n", __FILE__, __LINE__,    \
-                    #a, #b, i_, a_[i_], b_[i_]);                               \
+            printf("    %s:%d: CHECK_BYTES failed: %s vs %s differ "           \
+                   "at byte %zu (0x%02x != 0x%02x)\n", __FILE__, __LINE__,     \
+                   #a, #b, i_, a_[i_], b_[i_]);                                \
+            fflush(stdout);                                                    \
             checks_failed++;                                                   \
         }                                                                      \
     } while (0)
 
 /**
- * Decodes a hex string (spaces and colons allowed, as RFCs print them).
+ * Decodes a hex string, skipping every non-hex character (such as the spaces
+ * and colons RFCs print).  An odd final digit is ignored.
  *
  * @param hex  the text
  * @param out  receives the bytes; must have room for strlen(hex) / 2
@@ -117,8 +120,8 @@ static inline void fill_pattern(uint8_t *buf, size_t length, uint32_t seed)
 
 /**
  * Defines main(): prints the backend under test, runs every test in the
- * table, prints PASS or FAIL per test, and exits non-zero if any check
- * failed.
+ * table, prints PASS or FAIL for each, and exits with EXIT_FAILURE if any
+ * test failed.
  *
  * @param table  the test_case_t array
  */

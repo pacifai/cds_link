@@ -1,13 +1,13 @@
 /*
  * era.h -- the engine: the one part of a peer that holds secrets other than
- * packet keys, and the schedule of PROTOCOL-edge.md section 4.
+ * K0 and the era keys, and the schedule of PROTOCOL-edge.md section 4.
  *
  * For the channel this peer sends, the engine prepares one snapshot per era
  * (era_snapshot_t): the era's data key, the key for the era after it (the
  * transmit thread's fallback if the next snapshot is late), and the carousel
  * of key-frame bodies the key rows cycle through: EK(g), CT(g), CT(g+1).  For
  * the channel this peer receives, it generates the key pair behind each
- * EK(g) and keeps the decapsulation keys of the last KEEP_DK eras, so that a
+ * EK(g) and keeps the decapsulation keys of the last SCH_KEEP_DK eras, so that a
  * peer's CT(g', j) can be turned into that era's key.
  *
  * All randomness and all X25519, ML-KEM and HKDF work happen here, never on
@@ -46,11 +46,10 @@ typedef SNAPSHOT_BOX(era_snapshot_t) era_box_t;
 typedef struct {
     uint8_t  run_id[RUN_ID_BYTES];                    /* the peer run it arrived under                      */
     uint8_t  peer_root[32];                           /* that run's root, for deriving the era key          */
-    uint64_t run_epoch;                               /* peer runs the receiver had adopted at completion:
-                                                         below the engine's epoch, the run has been replaced */
+    uint64_t run_epoch;                               /* peer runs the receiver had adopted at completion;
+                                                         below the engine's epoch, the run was replaced     */
     uint64_t heard_counter;                           /* this end's transmit counter at completion, so an EK
-                                                         ages from its arrival however late the engine takes
-                                                         it (UINT64_MAX: unknown; ages from when taken)    */
+                                                         ages from its arrival (UINT64_MAX: from when taken) */
     uint8_t  kind;                                    /* K_EK or K_CT                                       */
     uint64_t num;
     uint16_t length;
@@ -65,10 +64,9 @@ typedef struct {
 } era_key_t;
 
 /*
- * The engine is the shared schedule (../../core/include/schedule.h: the key pairs, the peer's
- * newest EK, the reply prepared for the next era, the counters) plus what belongs to this link:
- * the run's keys, which turn an era secret into a packet key, and the channel, whose key rows
- * the carousel is cut for.
+ * The engine: the schedule shared with the guard (../../core/include/schedule.h: the key pairs,
+ * the peer's newest EK, the reply prepared for the next era) plus this link's run keys, which turn
+ * an era secret into an era key, and the channel the carousel is cut for.
  */
 typedef struct {
     schedule_t       sch;
@@ -78,54 +76,52 @@ typedef struct {
 } engine_t;
 
 /**
- * Sets up the engine for this peer's run.
+ * Sets up the engine for this peer's run.  No era is prepared yet.
  *
- * @param e     the engine
- * @param mode  classical or pq
- * @param send  the channel this peer sends on
- * @param keys     this peer's run keys (run id, root, K0)
- * @param ident    this end's identity secrets and the peer's identity public keys
- *                 (X25519, and the static ML-KEM keys in pq mode); copied
+ * @param e      the engine
+ * @param mode   classical or pq
+ * @param send   the channel this peer sends on; must outlive the engine
+ * @param keys   this peer's run keys (run id, root, K0); copied
+ * @param ident  this end's identity secrets and the peer's identity public
+ *               keys; copied
  */
 void engine_init(engine_t *e, link_mode_t mode, const channel_t *send, const run_keys_t *keys,
                  const exchange_identity_t *ident);
 
 /**
- * Peer._era_start: prepares the snapshot for one era of the sending channel
- * (PROTOCOL-edge.md 4.1): a fresh key pair for the receive direction, an
- * encapsulation to the peer's newest EK for era + 1 if one is held, and the
- * carousel.  Eras must be prepared in order.
+ * Prepares everything the transmit thread needs for one era
+ * (PROTOCOL-edge.md 4.1): this era's data key, a fresh key pair whose EK
+ * the peer will encapsulate to, an encapsulation to the peer's newest EK
+ * (if one is held) for the next era's key, and the carousel that carries
+ * them.  Eras must be prepared in order.
  *
  * @param e             the engine
  * @param era           the era to prepare
- * @param keygen_seeds  SEEDS_MAX seeds of 32 fresh random bytes
- * @param encaps_seeds  SEEDS_MAX seeds of 32 fresh random bytes
+ * @param keygen_seeds  EX_SEEDS_MAX fresh random 32-byte seeds
+ * @param encaps_seeds  EX_SEEDS_MAX fresh random 32-byte seeds
  * @param out           receives the snapshot
- * @return true, or false if key generation failed (ML-KEM's sampling cap); `out` is then unusable
+ * @return true, or false if ML-KEM rejected the seeds (retry with new
+ *         ones); `out` is then unusable
  */
 bool engine_prepare(engine_t *e, uint64_t era, const uint8_t keygen_seeds[][32], const uint8_t encaps_seeds[][32],
                     era_snapshot_t *out);
 
 /**
- * Sets the engine's clock for the age of the peer's EK (schedule_set_clock):
- * the era it would be preparing now given where the transmit thread is,
- * which keeps running while the engine is held up.
+ * Sets the clock used to age the peer's EK.  The clock follows the transmit
+ * thread, not the engine, so a stalled engine does not keep an old EK alive.
  *
  * @param e    the engine
- * @param era  that era; it never goes back
+ * @param era  the era the engine should be preparing now; never decreases
  */
 void engine_set_clock(engine_t *e, uint64_t era);
 
 /**
- * A complete EK(j) arrived from the peer: kept if it is newer than the one
- * held, or from a different peer run (whose numbers may be lower); a repeat
- * of the one held (the same EK completing again, which happens only after the
- * reassembler dropped it: it ignores repeats of a completed object) marks it
- * as still current.  An EK not heard for
- * KEEP_DK - 1 own eras is dropped at the next era start (the peer has likely
- * wiped its key), so that era is under K0 rather than a key the peer lacks.
- * It is taken as heard now (the later of the clock and the newest era
- * prepared); engine_on_peer_ek_at takes the time it arrived.
+ * Takes a public key EK(j) the peer sent, timed as heard now.
+ *
+ * It replaces the EK held if it is newer, or from a different peer run.  A
+ * repeat of the EK held just marks it as still current.  An EK not heard for
+ * SCH_KEEP_DK - 1 eras is dropped (the peer has likely wiped its private
+ * key), and the next era falls back to K0.
  *
  * @param e       the engine
  * @param run_id  the peer run it arrived under
@@ -136,71 +132,80 @@ void engine_set_clock(engine_t *e, uint64_t era);
 void engine_on_peer_ek(engine_t *e, const uint8_t run_id[RUN_ID_BYTES], uint64_t j, const uint8_t *ek, size_t length);
 
 /**
- * As engine_on_peer_ek, for an EK that arrived when the engine's clock read
- * `heard_era`: it ages from then, however late the engine takes it.
+ * Like engine_on_peer_ek(), but timed from when the EK arrived, so a late
+ * engine does not mistake an old EK for a fresh one.
+ *
+ * @param e          the engine
+ * @param run_id     the peer run it arrived under
+ * @param j          the peer's key number
+ * @param ek         the key
+ * @param length     its length; must be exchange_ek_bytes(mode)
+ * @param heard_era  the engine clock's reading when the EK arrived
  */
 void engine_on_peer_ek_at(engine_t *e, const uint8_t run_id[RUN_ID_BYTES], uint64_t j, const uint8_t *ek,
                           size_t length, uint64_t heard_era);
 
 /**
- * The receiver adopted a new run of the peer: the peer's EK on hand belongs
- * to its old run, whose decapsulation keys are gone with it, so it is
- * dropped and the next era stays under K0 until the new run's EK arrives
- * (the Python's `_adopt` does the same).
+ * Drops the peer's EK, for when the peer has restarted (a new run): its old
+ * private keys are gone, so eras stay under K0 until the new run's EK arrives.
  *
  * @param e  the engine
  */
 void engine_forget_peer_ek(engine_t *e);
 
 /**
- * A complete CT object (j(8) || CT) arrived from the peer: if the key j is
- * held, the era key it carries is derived under the peer's run.  Which era
- * the key is for is the frame's `num`, which the caller keeps with the key.
+ * Decapsulates a ciphertext the peer sent to this end's EK(j), giving the
+ * key for one era of the peer's traffic.  The object does not say which
+ * era; the caller has that from the key object's `num`.
  *
  * @param e          the engine
- * @param obj        the object
+ * @param obj        the object: j (8 bytes) then the ciphertext
  * @param length     its length; must be 8 + exchange_ct_bytes(mode)
  * @param peer_root  the root of the peer's current run
  * @param key        receives the 32-byte era key
- * @return true if `key` was produced
+ * @return true if `key` was produced, false if EK(j)'s private key is no
+ *         longer held or the ciphertext was rejected
  */
 bool engine_on_peer_ct(engine_t *e, const uint8_t *obj, size_t length, const uint8_t peer_root[32], uint8_t key[32]);
 
 /**
- * The fragments of one carousel cycle on a channel (EK, CT, CT), for checking
- * that an era has room for two of them: era_blocks * key_rows >= 2 * cycle.
+ * Wipes the private keys of old eras once the transmit thread reaches
+ * `era`, keeping only the last SCH_KEEP_DK.  CTs to an older EK then fail.
+ *
+ * @param e    the engine
+ * @param era  the era the transmit thread is sending in
+ */
+void engine_retire(engine_t *e, uint64_t era);
+
+/**
+ * Wipes every secret the engine holds.
+ *
+ * @param e  the engine
+ */
+void engine_wipe(engine_t *e);
+
+/**
+ * Counts the fragments in one carousel cycle (EK, CT, CT).  An era must
+ * have room for two cycles: era_blocks * key_rows >= 2 * cycle.
  *
  * @param channel  the channel
- * @param mode     the mode
+ * @param mode     classical or pq
  * @return fragments per cycle
  */
 unsigned era_carousel_fragments(const channel_t *channel, link_mode_t mode);
 
 /**
- * A channel preset at another packet rate (PROTOCOL-edge.md 3.1, "Eras at other rates").  Eras keep
- * the preset's length in seconds: era_blocks = round(preset era_blocks x pps / preset pps), and
- * at least the blocks two carousel passes need in the more demanding mode, so both modes and
- * both ends derive the same value.  At the preset rate it is the preset.  Both ends must derive
- * a channel's eras from the same rate: its sender's --pps, the receiver's --peer-pps.
+ * Scales a channel preset to another packet rate, keeping each era the
+ * same length in seconds (PROTOCOL-edge.md 3.1).  Eras never shrink below
+ * two carousel cycles.  Both ends must use the same rate for a channel
+ * (the sender's --pps, the receiver's --peer-pps) to agree on its eras.
  *
  * @param preset  CHANNEL_FORWARD or CHANNEL_BACKWARD
  * @param pps     the channel's packets per second, at least 1
  * @param out     receives the preset with era_blocks for that rate
- * @return true, or false if the eras would need more blocks than era_blocks can hold
+ * @return true, or false if an era would need more blocks than era_blocks
+ *         can hold
  */
 bool era_channel_at_rate(const channel_t *preset, long pps, channel_t *out);
-
-/**
- * The transmit thread has entered own era `era`: wipes the decapsulation keys
- * of eras before era - (KEEP_DK - 1), so exactly KEEP_DK are held from here
- * on (one more exists only between preparing an era and reaching it).
- *
- * @param e    the engine
- * @param era  the era in progress
- */
-void engine_retire(engine_t *e, uint64_t era);
-
-/** Wipes every secret the engine holds. */
-void engine_wipe(engine_t *e);
 
 #endif /* ERA_H */

@@ -23,7 +23,7 @@
 #include "vectors/kdf10_vectors.h"
 
 static exchange_identity_t sender, receiver;    /* of one direction: the sender encapsulates */
-static uint8_t             ek[EK_MAX_BYTES], ct[CT_MAX_BYTES];
+static uint8_t             ek[EX_EK_MAX_BYTES], ct[EX_CT_MAX_BYTES];
 
 /* The two identities of the Python's vector: X25519 secrets and ML-KEM-1024 keys from fixed seeds. */
 static void vector_identities(void)
@@ -53,9 +53,9 @@ static void vector_identities(void)
     CHECK_SHA256(r_ek, sizeof r_ek, X10_RECEIVER_KEM_EK_SHA256);
 }
 
-static void seeds_from(uint8_t seeds[SEEDS_MAX][32], const unsigned *numbers, unsigned count)
+static void seeds_from(uint8_t seeds[EX_SEEDS_MAX][32], const unsigned *numbers, unsigned count)
 {
-    memset(seeds, 0, SEEDS_MAX * 32);
+    memset(seeds, 0, EX_SEEDS_MAX * 32);
     for (unsigned i = 0; i < count; i++) {
         fill_pattern(seeds[i], 32, numbers[i]);
     }
@@ -67,7 +67,7 @@ static void test_exchange_matches_python(void)
     static const unsigned keygen_seeds[] = { X10_KEYGEN_XS, X10_KEYGEN_D, X10_KEYGEN_Z, X10_KEYGEN_M_SE };
     static const unsigned encaps_seeds[] = { X10_ENCAPS_XS, X10_ENCAPS_M_EE, X10_ENCAPS_M_ES };
     static dk_t dk;
-    uint8_t     seeds[SEEDS_MAX][32], ss_sender[32], ss_receiver[32];
+    uint8_t     seeds[EX_SEEDS_MAX][32], ss_sender[32], ss_receiver[32];
     vector_identities();
 
     CHECK_EQ(exchange_ek_bytes(MODE_PQ1024), 3168);
@@ -78,13 +78,13 @@ static void test_exchange_matches_python(void)
     seeds_from(seeds, keygen_seeds, 4);
     CHECK(exchange_keygen(MODE_PQ1024, (const uint8_t (*)[32])seeds, &receiver, ek, &dk));
     CHECK_BYTES(ek, X10_EK_HEAD, sizeof X10_EK_HEAD);
-    CHECK_SHA256(ek, EK_PQ1024_BYTES, X10_EK_SHA256);
+    CHECK_SHA256(ek, EX_EK_PQ1024_BYTES, X10_EK_SHA256);
     CHECK_BYTES(dk.kem_se, X10_DK_KEM_SE, 32);
 
     seeds_from(seeds, encaps_seeds, 3);
     CHECK(exchange_encaps(MODE_PQ1024, ek, &sender, (const uint8_t (*)[32])seeds, ct, ss_sender));
     CHECK_BYTES(ct, X10_CT_HEAD, sizeof X10_CT_HEAD);
-    CHECK_SHA256(ct, CT_PQ1024_BYTES, X10_CT_SHA256);
+    CHECK_SHA256(ct, EX_CT_PQ1024_BYTES, X10_CT_SHA256);
     CHECK_BYTES(ss_sender, X10_SS, 32);
 
     CHECK(exchange_decaps(MODE_PQ1024, &dk, ct, &receiver, ss_receiver));
@@ -97,7 +97,7 @@ static void test_exchange_binds_identities(void)
     static dk_t                dk;
     static exchange_identity_t wrong;
     static uint8_t             other_ek[MLKEM1024_EK_BYTES], other_dk[MLKEM1024_DK_BYTES];
-    uint8_t seeds[SEEDS_MAX][32], ss[32], got[32], d[32], z[32];
+    uint8_t seeds[EX_SEEDS_MAX][32], ss[32], got[32], d[32], z[32];
     vector_identities();
     fill_pattern((uint8_t *)seeds, sizeof seeds, 7);
     CHECK(exchange_keygen(MODE_PQ1024, (const uint8_t (*)[32])seeds, &receiver, ek, &dk));
@@ -193,7 +193,7 @@ static void test_key_files(void)
 
     /* The two identities work together: an exchange between them succeeds both ways. */
     static dk_t dk;
-    uint8_t     seeds[SEEDS_MAX][32], a[32], b[32];
+    uint8_t     seeds[EX_SEEDS_MAX][32], a[32], b[32];
     test_rng_bytes(&rng, (uint8_t *)seeds, sizeof seeds);
     CHECK(exchange_keygen(MODE_PQ1024, (const uint8_t (*)[32])seeds, &acc.ex, ek, &dk));
     CHECK(exchange_encaps(MODE_PQ1024, ek, &host.ex, (const uint8_t (*)[32])seeds, ct, a));
@@ -221,10 +221,10 @@ static void test_schedule(void)
     static identity_t      host, acc;
     static schedule_t      h, a;
     static schedule_step_t hs, as;
-    static uint8_t         late_ct[CT_OBJ_MAX_BYTES];
+    static uint8_t         late_ct[EX_CT_OBJ_MAX_BYTES];
     const char            *secret = "schedule test";
     test_rng_t             rng;
-    uint8_t                kg[SEEDS_MAX][32], en[SEEDS_MAX][32], tag[SCHEDULE_RUN_TAG_BYTES] = { 1 };
+    uint8_t                kg[EX_SEEDS_MAX][32], en[EX_SEEDS_MAX][32], tag[SCH_RUN_TAG_BYTES] = { 1 };
     uint8_t                ss[32], previous[2][32] = { { 0 } };
     unsigned               keyed = 0;
 
@@ -243,14 +243,14 @@ static void test_schedule(void)
         test_rng_bytes(&rng, (uint8_t *)en, sizeof en);
         schedule_retire(&a, era);
         CHECK(schedule_prepare(&a, era, (const uint8_t (*)[32])kg, (const uint8_t (*)[32])en, &as));
-        CHECK_EQ(hs.ek_len, EK_PQ1024_BYTES);
+        CHECK_EQ(hs.ek_len, EX_EK_PQ1024_BYTES);
 
         /* Each publishes its EK; from the second era on each answers the other's. */
         schedule_on_peer_ek(&a, tag, era, hs.ek, hs.ek_len);
         schedule_on_peer_ek(&h, tag, era, as.ek, as.ek_len);
         CHECK_EQ(hs.have_next, era >= 1);
         if (hs.have_next) {
-            CHECK_EQ(hs.ct_next_len, CT_OBJ_PQ1024_BYTES);
+            CHECK_EQ(hs.ct_next_len, EX_CT_OBJ_PQ1024_BYTES);
             CHECK(schedule_on_peer_ct(&a, hs.ct_next, hs.ct_next_len, ss));     /* the host-to-accelerator key */
             CHECK_BYTES(ss, hs.next_ss, 32);
             CHECK(memcmp(ss, previous[0], 32) != 0);                            /* fresh every era */
@@ -266,8 +266,8 @@ static void test_schedule(void)
         }
     }
     CHECK_EQ(keyed, 5);
-    /* The key pair of era 0 was wiped KEEP_DK eras on: its CT no longer opens. */
-    CHECK(!schedule_on_peer_ct(&a, late_ct, CT_OBJ_PQ1024_BYTES, ss));
+    /* The key pair of era 0 was wiped SCH_KEEP_DK eras on: its CT no longer opens. */
+    CHECK(!schedule_on_peer_ct(&a, late_ct, EX_CT_OBJ_PQ1024_BYTES, ss));
     CHECK_EQ(a.stats.cts_unknown_key, 1);
     schedule_wipe(&h);
     schedule_wipe(&a);

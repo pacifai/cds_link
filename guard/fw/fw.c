@@ -140,7 +140,7 @@ static bool send_numbered(fw_t *fw, uint8_t type, uint64_t number, const uint8_t
 /* One era's exchange: a fresh EK for the direction this guard receives, and a CT if the peer's EK is held. */
 static void prepare_era(fw_t *fw)
 {
-    uint8_t keygen[SEEDS_MAX][32], encaps[SEEDS_MAX][32];
+    uint8_t keygen[EX_SEEDS_MAX][32], encaps[EX_SEEDS_MAX][32];
     uint8_t key[32], salt[KDF10_CELL_SALT_BYTES];
 
     fw->random(fw->random_context, (uint8_t *)keygen, sizeof keygen);

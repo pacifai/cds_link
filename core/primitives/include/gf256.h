@@ -61,35 +61,16 @@ extern uint8_t GF_LOG[GF_ORDER];
 /* ------------------------------------------------------------------------ */
 
 /**
- * Fills GF_EXP and GF_LOG.  Call once before any other function here; calling
- * it again is harmless.  Mirrors `_init_gf` in secure_link.py.
+ * Fills GF_EXP and GF_LOG.  Call once before gf_mul or gf_inv (the other
+ * functions use no tables); later calls do nothing.  Mirrors `_init_gf` in
+ * secure_link.py.
  */
 void gf256_init(void);
 
 /**
- * Multiplies by table lookup: 2^(log a + log b), or 0 if either factor is 0.
- * Mirrors `_gf_mul` in secure_link.py.
- *
- * @param a  a field element
- * @param b  a field element
- * @return the product
- */
-uint8_t gf_mul(uint8_t a, uint8_t b);
-
-/**
- * Multiplies without tables: for each bit of `b`, from the lowest, XOR in `a`
- * if the bit is set, then shift `a` left and reduce by the primitive
- * polynomial if it overflowed 8 bits.  Exactly eight steps for any input.
- *
- * @param a  a field element
- * @param b  a field element
- * @return the product
- */
-uint8_t gf_mul_bitwise(uint8_t a, uint8_t b);
-
-/**
- * dest[b] ^= c * src[b] for every b < length.  Constant-time in src: no table
- * lookup indexed by, and no branch on, a byte of src.  c is public.
+ * Adds a scaled row: dest[b] ^= c * src[b] for every b < length.  Constant
+ * time in src (no table lookup indexed by, and no branch on, its bytes); c is
+ * public.
  *
  * @param dest    the row to add into
  * @param src     the row to scale (may be secret)
@@ -99,13 +80,35 @@ uint8_t gf_mul_bitwise(uint8_t a, uint8_t b);
 void gf_mul_add_row(uint8_t *dest, const uint8_t *src, uint8_t c, size_t length);
 
 /**
- * The multiplicative inverse: 2^(255 - log a), so that a * inv(a) = 1.
+ * Multiplies by table lookup: 2^(log a + log b), or 0 if either factor is 0.
+ * Not constant-time: public values only.  Mirrors `_gf_mul` in secure_link.py.
+ *
+ * @param a  a field element
+ * @param b  a field element
+ * @return the product
+ */
+uint8_t gf_mul(uint8_t a, uint8_t b);
+
+/**
+ * Returns the multiplicative inverse, 2^(255 - log a), by table lookup.
  * Mirrors `gf_inv` in secure_link.py.
  *
- * @param a  a non-zero field element (0 has no inverse; the result for 0 is
- *           unspecified, as in the Python)
+ * @param a  a non-zero field element (0 has no inverse; gf_inv(0) returns a
+ *           meaningless 1, as in the Python)
  * @return the inverse
  */
 uint8_t gf_inv(uint8_t a);
+
+/**
+ * Multiplies without tables, in constant time: for each bit of `b`, from the
+ * lowest, XOR in `a` if the bit is set, then shift `a` left and reduce by the
+ * primitive polynomial if it overflowed 8 bits.  The reference gf_mul is
+ * tested against.
+ *
+ * @param a  a field element
+ * @param b  a field element
+ * @return the product
+ */
+uint8_t gf_mul_bitwise(uint8_t a, uint8_t b);
 
 #endif /* GF256_H */

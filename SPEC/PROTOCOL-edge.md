@@ -576,7 +576,7 @@ This section applies to the C implementation only.  One `cdslink` process is one
 |---|---|---|
 | transmit | its own core, real-time priority | builds blocks, fills key rows from the era snapshot, seals and sends one packet per tick |
 | receive | another core | header checks, key choice, decryption, reorder window, delivery, reassembly of key frames |
-| engine | the main thread | key-pair generation, ML-KEM, HKDF; the counter and high-water files.  It owns every secret except the packet keys and the receive thread's copy of the PSK and static secret, which that thread needs to try new runs ([5.3]) |
+| engine | the main thread | key-pair generation, ML-KEM, HKDF; the counter and high-water files.  It owns every secret except `K0`, the era keys and the receive thread's copy of the PSK and static secret, which that thread needs to try new runs ([5.3]) |
 
 ### 6.2 Mailboxes
 
@@ -597,7 +597,7 @@ The transmit snapshot has three buffers: the engine fills one that is neither pu
 - All randomness and key generation live in the engine, so no software outside the trusted process chooses one-time keys.
 - The engine prepares the next era `PREPARE_AHEAD_BLOCKS` blocks before the current one ends: late enough that it replies to a recent peer `EK` ([4.1]), early enough that the snapshot is ready in time.  If it is not, transmit uses the next-era key the previous snapshot already carried (`next_key`) if that snapshot's carousel has gone out in full, and `K0` otherwise; it keeps repeating the previous carousel, and counts the era `snapshot_late` ([4.1]).  An engine that has fallen behind catches up in order, and first takes every key object that arrived meanwhile.
 - An engine held up for a few eras (by a slow `fsync` of the counter or high-water file, or by lack of CPU, since it has no real-time priority) loses none of the data its end sends.  The missed eras go out under `K0` with decoys while the data waits, and its first reply goes to the peer's newest `EK` (C threat scenario "Holding up the sending engine": 1.8 to 4 eras with 6 MB queued, nothing lost).  Data its end receives can be lost: the receive thread gets era keys only from the engine, so packets of an era whose key the engine has not delivered do not open (`not_ready`).  Measured: an enclave whose engine was held up for 1.8 eras lost 1.05 MB of forward data, for 2.5 eras 1.97 MB (see [Open](#open)).
-- In the FPGA target the three parts are hardware blocks joined by one-way internal links that run at a fixed rate with dummy messages.  The FPGA is also where the boundary controls of [5.6] ("The physical channel") belong: the single exit, the re-timing gate and the outer tag.
+- In the FPGA target the three parts are hardware blocks joined by one-way internal links that run at a fixed rate with decoy messages.  The FPGA is also where the boundary controls of [5.6] ("The physical channel") belong: the single exit, the re-timing gate and the outer tag.
 
 ---
 

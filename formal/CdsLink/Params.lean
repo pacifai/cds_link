@@ -59,12 +59,12 @@ def keyRows (c : Channel) : Mode → Nat
   | .pq        => c.keyRowsPq
 
 /-- The size in bytes of `EK`: an X25519 public key, plus, in quantum-safe mode, an ML-KEM-768
-encapsulation key and an ML-KEM ciphertext to the sender's static key (`EK_PQ_BYTES`). -/
+encapsulation key and an ML-KEM ciphertext to the sender's static key (`EX_EK_PQ_BYTES`). -/
 def ekBytes : Mode → Nat
   | .classical => 32
   | .pq        => 32 + 1184 + 1088
 /-- The size in bytes of `CT`: a fresh X25519 public key, plus, in quantum-safe mode, an ML-KEM
-ciphertext to the `EK` and another to the receiver's static key (`CT_PQ_BYTES`). -/
+ciphertext to the `EK` and another to the receiver's static key (`EX_CT_PQ_BYTES`). -/
 def ctBytes : Mode → Nat
   | .classical => 32
   | .pq        => 32 + 1088 + 1088
@@ -213,7 +213,7 @@ This section checks `(KEEP_DK - 1) × own_era > own_era + carousel(send) + carou
 at each end, in both modes.  The external sends on the forward channel and receives on the
 backward one; the enclave does the reverse. -/
 
-/-- `KEEP_DK` (`core/include/schedule.h`): the number of own eras for which a decapsulation key
+/-- `SCH_KEEP_DK` (`core/include/schedule.h`): the number of own eras for which a decapsulation key
 is kept.  `KeySchedule` also uses it. -/
 def keepDk : Nat := 3
 

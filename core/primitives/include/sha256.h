@@ -2,14 +2,12 @@
  * sha256.h -- SHA-256 (FIPS 180-4), the protocol's only hash function.
  *
  * Used directly for the era secrets (kdf.h), and through HMAC and HKDF for
- * every key derivation.  Its
- * 256-bit output keeps 128 bits of preimage resistance against a quantum
- * adversary (Grover's algorithm halves the exponent), which is why the
- * protocol does not need a different hash in its quantum-safe variant.
+ * every key derivation.  Its 256-bit output keeps 128 bits of preimage
+ * resistance against a quantum adversary (Grover's algorithm halves the
+ * exponent), so the quantum-safe variant needs no different hash.
  *
- * Streaming interface (init / update / final) so that callers can hash the
- * concatenation of several buffers without copying them together; the
- * one-shot sha256() wraps the three for convenience.
+ * sha256() hashes one buffer; init / update / final hash several buffers
+ * in turn without copying them together.
  *
  * See src/sha256.c.
  */
@@ -46,6 +44,15 @@ typedef struct {
 /* ------------------------------------------------------------------------ */
 
 /**
+ * Hashes one buffer: init, update, final.
+ *
+ * @param data    the bytes
+ * @param length  how many
+ * @param digest  receives SHA256_DIGEST_BYTES bytes
+ */
+void sha256(const uint8_t *data, size_t length, uint8_t digest[SHA256_DIGEST_BYTES]);
+
+/**
  * Starts a hash (FIPS 180-4 §5.3.3: the initial hash value).
  *
  * @param ctx  the hash to set up
@@ -69,14 +76,5 @@ void sha256_update(sha256_t *ctx, const uint8_t *data, size_t length);
  * @param digest  receives SHA256_DIGEST_BYTES bytes
  */
 void sha256_final(sha256_t *ctx, uint8_t digest[SHA256_DIGEST_BYTES]);
-
-/**
- * Hashes one buffer: init, update, final.
- *
- * @param data    the bytes
- * @param length  how many
- * @param digest  receives SHA256_DIGEST_BYTES bytes
- */
-void sha256(const uint8_t *data, size_t length, uint8_t digest[SHA256_DIGEST_BYTES]);
 
 #endif /* SHA256_H */

@@ -11,28 +11,29 @@
 #include <stdint.h>
 
 /**
- * Reads the value.
+ * Reads the stored value.  Does not follow a symbolic link (ELOOP).
  *
  * @param path   the file
  * @param value  receives the value; 0 if it cannot be read
- * @return 0; ENOENT if the file does not exist, which the caller must decide
- *         about (it is not reported as a value of 0); any other errno, or
- *         EINVAL for a file of the wrong size, which is a start-up error, not
- *         a silent reset.
+ * @return 0 on success; ENOENT if the file does not exist (the caller decides
+ *         whether that is an error); EINVAL for a file of the wrong size;
+ *         EPERM for one that is not a regular file owned by this user, or
+ *         that group or others may write; otherwise the errno value
  */
 int persist_read_u64(const char *path, uint64_t *value);
 
 /**
- * Writes the value atomically: a temporary file, flushed, renamed into
- * place, then the directory flushed.  The temporary file ("<path>.tmp.<pid>")
- * is always created afresh: one already there, a stale file or a symbolic
- * link, is removed first, never written through.
+ * Writes the value atomically: to a new temporary file "<path>.tmp.<pid>",
+ * flushed, renamed into place, then the directory flushed.  A file or
+ * symbolic link already at the temporary name is removed, never written
+ * through.
  *
  * @param path   the file
  * @param value  the value
- * @return 0 once the file holds the new value (a failure to flush the
- *         directory afterward is not reported: the write is in place),
- *         or an errno value if it does not
+ * @return 0 once the file holds the new value (a directory the filesystem
+ *         cannot flush is not an error); EIO if flushing the directory fails
+ *         with an I/O error (the rename may not survive a power loss) or a
+ *         write is short; otherwise the errno value
  */
 int persist_write_u64(const char *path, uint64_t value);
 

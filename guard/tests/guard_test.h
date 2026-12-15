@@ -29,7 +29,15 @@
 #include "kdf.h"
 #include "sha256.h"
 
-/** Fills a key slot as csr_slot_write would, with the given header flags. */
+/**
+ * Fills a key slot as csr_slot_write would, but with header flags of the test's choosing.
+ *
+ * @param slot     the slot
+ * @param key      the 32-byte cell key
+ * @param salt     its 4-byte nonce salt
+ * @param flags    CELL_FLAG_EPOCH and CELL_FLAG_DIRECTION bits
+ * @param era_key  true for an era key, false for K0
+ */
 static inline void make_slot(key_slot_t *slot, const uint8_t key[32], const uint8_t salt[4], unsigned flags,
                              bool era_key)
 {
@@ -41,7 +49,10 @@ static inline void make_slot(key_slot_t *slot, const uint8_t key[32], const uint
     slot->valid   = true;
 }
 
-/** Checks that SHA-256 of `data` is `want`: how sealed cells are compared with the Python's. */
+/**
+ * Checks that SHA-256 of `length` bytes of `data` is the 32 bytes `want`: how sealed cells are
+ * compared with the Python's.
+ */
 #define CHECK_SHA256(data, length, want)                                       \
     do {                                                                       \
         uint8_t digest_[32];                                                   \
@@ -58,6 +69,13 @@ typedef struct {
     uint64_t counter;
 } test_rng_t;
 
+/**
+ * Seeds a generator from a label and a number.
+ *
+ * @param rng     the generator
+ * @param label   names the stream, so streams with one number differ
+ * @param number  the test's seed
+ */
 static inline void test_rng_seed(test_rng_t *rng, const char *label, uint32_t number)
 {
     sha256_t h;
@@ -70,6 +88,13 @@ static inline void test_rng_seed(test_rng_t *rng, const char *label, uint32_t nu
     rng->counter = 0;
 }
 
+/**
+ * Draws bytes from a generator; an fw_random_fn.
+ *
+ * @param context  the generator (test_rng_t *)
+ * @param out      receives the bytes
+ * @param length   how many
+ */
 static inline void test_rng_bytes(void *context, uint8_t *out, size_t length)
 {
     test_rng_t *rng = context;
@@ -85,6 +110,12 @@ static inline void test_rng_bytes(void *context, uint8_t *out, size_t length)
     }
 }
 
+/**
+ * Draws a 32-bit number from a generator.
+ *
+ * @param rng  the generator
+ * @return the number
+ */
 static inline uint32_t test_rng_u32(test_rng_t *rng)
 {
     uint8_t b[4];
@@ -142,16 +173,24 @@ enum {
 };
 
 /**
- * Microseconds as cell times, with the era taken as one second.  Rounded up, so that no work is
- * free at the short eras the tests use: there a cell time is milliseconds, and the delay is
- * overstated, which errs on the safe side.
+ * Converts microseconds to cell times, with the era taken as one second.  Rounded up, so no work is
+ * free at the short eras the tests use, where the delay is overstated: the safe side.
+ *
+ * @param us         the time in microseconds
+ * @param era_cells  cell times per era
+ * @return the time in cell times
  */
 static inline uint32_t fw_delay_cells(uint32_t us, uint32_t era_cells)
 {
     return (uint32_t)(((uint64_t)us * era_cells + 999999) / 1000000);
 }
 
-/** The default firmware's cost (FW_US_*) at a given era length. */
+/**
+ * Sets the default firmware's cost (FW_US_*) at a given era length.
+ *
+ * @param d          receives the cost
+ * @param era_cells  cell times per era
+ */
 static inline void fw_delay_default(fw_delay_t *d, uint32_t era_cells)
 {
     d->poll    = fw_delay_cells(FW_US_POLL, era_cells);
@@ -187,7 +226,13 @@ typedef struct pair {
     const char  *passphrase;
 } pair_t;
 
-/** The configuration most tests use: short eras, so a test of many eras takes milliseconds. */
+/**
+ * Sets the configuration most tests use: short eras, so a test of many eras takes milliseconds, and
+ * the wire policy.
+ *
+ * @param cfg   receives the configuration
+ * @param role  ROLE_HOST or ROLE_ACCELERATOR
+ */
 static inline void pair_default_config(fw_config_t *cfg, role_t role)
 {
     memset(cfg, 0, sizeof *cfg);
@@ -199,9 +244,16 @@ static inline void pair_default_config(fw_config_t *cfg, role_t role)
 }
 
 /**
- * Builds a pair from a passphrase.  The guards are allocated: each is about 3 MiB.
+ * Builds a pair from a passphrase and powers both guards on, with the default firmware delay.
  *
- * @return false if a configuration was refused
+ * The guards are allocated (each is about 3 MiB); call pair_stop afterwards, even on failure.
+ *
+ * @param p           the pair
+ * @param host_cfg    the host guard's configuration
+ * @param acc_cfg     the accelerator guard's configuration
+ * @param passphrase  what both guards' identities are derived from
+ * @param seed        seeds every generator of the pair
+ * @return false if an allocation, an identity or a configuration failed
  */
 static inline bool pair_start(pair_t *p, const fw_config_t *host_cfg, const fw_config_t *acc_cfg,
                               const char *passphrase, uint32_t seed)
@@ -224,6 +276,11 @@ static inline bool pair_start(pair_t *p, const fw_config_t *host_cfg, const fw_c
     return ok;
 }
 
+/**
+ * Frees both guards.
+ *
+ * @param p  the pair
+ */
 static inline void pair_stop(pair_t *p)
 {
     free(p->g[HOST]);
@@ -231,10 +288,13 @@ static inline void pair_stop(pair_t *p)
     p->g[HOST] = p->g[ACC] = NULL;
 }
 
-/*
- * Guard i's firmware at this tick (fw_delay_t).  When the pass under way ends, the messages it
+/**
+ * Runs guard i's firmware for this tick (fw_delay_t).  When the pass under way ends, the messages it
  * queued go to the datapath and the next pass runs; what that one queues is taken back out of the
- * datapath and held for the pass's cost.
+ * datapath and held for the pass's cost.  Called by pair_tick.
+ *
+ * @param p  the pair
+ * @param i  HOST or ACC
  */
 static inline void pair_fw_run(pair_t *p, int i)
 {
@@ -290,8 +350,10 @@ static inline void pair_fw_run(pair_t *p, int i)
 }
 
 /**
- * One cell time: each guard sends one cell, the wire delivers what its hook says, and each
- * firmware whose pass ends now runs it (every cell time when fw_delay is all zero).
+ * Runs one cell time: each guard sends a cell if it has one, the wire delivers what its hook says,
+ * and each firmware not paused runs (pair_fw_run).
+ *
+ * @param p  the pair
  */
 static inline void pair_tick(pair_t *p)
 {
@@ -319,6 +381,12 @@ static inline void pair_tick(pair_t *p)
     p->ticks++;
 }
 
+/**
+ * Runs a number of cell times.
+ *
+ * @param p      the pair
+ * @param ticks  how many
+ */
 static inline void pair_run(pair_t *p, unsigned ticks)
 {
     for (unsigned i = 0; i < ticks; i++) {
@@ -327,8 +395,10 @@ static inline void pair_run(pair_t *p, unsigned ticks)
 }
 
 /**
- * Runs until each running firmware has begun a new pass, so it has seen what happened up to now.
+ * Runs until each firmware not paused has begun a new pass, so it has seen what happened up to now.
  * In lockstep that is one tick; with fw_delay, until the pass under way ends.
+ *
+ * @param p  the pair
  */
 static inline void pair_settle(pair_t *p)
 {
@@ -339,12 +409,24 @@ static inline void pair_settle(pair_t *p)
     }
 }
 
+/**
+ * Tells whether both guards have the link up (dp_link_up).
+ *
+ * @param p  the pair
+ * @return true if both do
+ */
 static inline bool pair_link_up(const pair_t *p)
 {
     return dp_link_up(&p->g[HOST]->dp) && dp_link_up(&p->g[ACC]->dp);
 }
 
-/** Runs until both guards have the link up; false if that takes more than `max_ticks`. */
+/**
+ * Runs until both guards have the link up.
+ *
+ * @param p          the pair
+ * @param max_ticks  the most cell times to run
+ * @return false if the link is still not up after `max_ticks`
+ */
 static inline bool pair_run_until_up(pair_t *p, unsigned max_ticks)
 {
     for (unsigned i = 0; i < max_ticks && !pair_link_up(p); i++) {
@@ -357,7 +439,15 @@ static inline bool pair_run_until_up(pair_t *p, unsigned max_ticks)
 /* Traffic                                                                  */
 /* ------------------------------------------------------------------------ */
 
-/** A memory write of `words` words of pattern `seed` to `address`. */
+/**
+ * Builds a memory write of a test pattern, requester 0x0100 and tag the low byte of `seed`.
+ *
+ * @param out      receives the TLP; TLP_BYTES_MAX bytes of room
+ * @param address  where it writes; a multiple of 4
+ * @param words    its payload in words, 1 to 1024
+ * @param seed     the pattern (fill_pattern)
+ * @return the TLP's length (tlp_build_mwr)
+ */
 static inline unsigned test_mwr(uint8_t *out, uint64_t address, unsigned words, uint32_t seed)
 {
     static uint8_t payload[TLP_PAYLOAD_BYTES_MAX];
@@ -366,10 +456,15 @@ static inline unsigned test_mwr(uint8_t *out, uint64_t address, unsigned words, 
 }
 
 /**
- * Sends `count` writes of varying size from guard `from` and checks that exactly those arrive at
- * the other side, in order, within `max_ticks`.  Sizes and contents follow `seed`.
+ * Sends writes of varying size from one guard and checks that exactly those arrive at the other, in
+ * order.  It stops at the first that differs.
  *
- * @return the number that arrived intact and in order
+ * @param p          the pair
+ * @param from       the sending guard: HOST or ACC
+ * @param count      how many writes
+ * @param seed       sets their sizes and contents
+ * @param max_ticks  the most cell times to run
+ * @return the number that arrived intact and in order: `count` on success
  */
 static inline unsigned pair_transfer(pair_t *p, int from, unsigned count, uint32_t seed, unsigned max_ticks)
 {
