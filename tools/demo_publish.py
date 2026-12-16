@@ -15,6 +15,15 @@ folder above either.
 For demo.pacif.ai, DIR is public/<folder>/ in a checkout of pacifai/compute-verification-demo: Vite copies
 public/ into the site unchanged, so the demos are served at https://demo.pacif.ai/<folder>/ and linked from
 nowhere.  Unlisted is not private: anyone given the address can open it.  Standard library only.
+
+demo.pacif.ai's public/cross-domain/ is no longer unlisted: its /cross-domain/ page shows the two replays in
+a frame (?embed), and that folder holds site-only pieces this script doesn't write:
+  - frame/ (the Pacifai fonts, logos and frame.css)
+  - in edge/ and guard/ index.html: the head script that turns on embedded mode and sends direct visits to
+    /cross-domain/, and the Pacifai header, contact band, footer, title and favicons
+  - in both shared/site.js: brand false, theme false, nums A and B, and the Cross-domain solution tab
+So this tool refuses to replace that folder.  To update it, publish to a new folder and copy over only
+shared/demo.*, the lane views (edge.js, guard.js, guard.css) and data/.
 """
 
 import importlib.util

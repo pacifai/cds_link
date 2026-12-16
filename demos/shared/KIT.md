@@ -118,6 +118,7 @@ CDSDemo.start({
 | `createLane` | function             | none                                   | Called once per lane, at start, with an empty host and that lane's `api`. |
 | `view`       | string               | `views[0].id`                          | The first view.  The choice then persists across scenarios. |
 | `lens`       | string               | none                                   | The id of the view the lens shows.  The bar then holds one button for it (`#cds-lens`, labeled with that view's `label`) in place of a view switch.  Without it, two or more views get a segmented switch. |
+| `viewsLabel` | string               | `"View"`                               | What the segmented switch is called for screen readers, and in its "i" ("About the …s").  The edge demo's views are its two directions, so it passes `"Direction"`. |
 | `data`       | string               | `"data/"`                              | Prefix of the trace files.  Keep the default. |
 | `current`    | string or `null`     | `demo`                                 | Masthead mark.  The fixture passes `null`. |
 | `commands`   | array of string      | `["make demo-data", "make demo-check"]`| Shell lines shown in the provenance. |
@@ -628,6 +629,19 @@ single-file page links to the other single file.  A URL given on the command lin
 everywhere, for demos hosted at separate addresses; the value `none` removes it, and a link with no target
 shows as plain text.  `--extra-tabs FILE` adds demos hosted elsewhere (a JSON list of `{name, href, note}`,
 such as `demos/pacifai-tabs.json`): the header lists them first and the landing page gives each a card.
+
+Three more `site.js` keys suit a host site with its own header (set them by hand; the bundler doesn't
+write them yet): `brand: false` replaces the brand with a "Demos" label, `theme: false` keeps the light
+theme and drops the theme control, and `nums: { edge: "A", guard: "B" }` labels the two demos instead of
+numbering them on from the extra tabs.
+
+**Embedded.** With `?embed` in its address (`edge/index.html?embed#replay`), a page is ready to sit in a
+frame on a host site: the engine leaves out the header, the lead and the footer, keeps the light theme,
+and posts messages to the parent window, `{ source: "cds-demo", type: "height", height }` whenever its
+height changes (set the frame to it, so the frame never scrolls) and `{ source: "cds-demo", type:
+"recorded", text }` with the recorded line.  The page keeps a 4 px gutter for focus rings, so widen the
+frame by 4 px on each side.  The control bar doesn't stick to the top in a frame.  demo.pacif.ai's
+`/cross-domain/` page is the worked example.
 
 `OUT` must be new, empty, or a folder the bundler wrote before (it keeps a list in `OUT/.demo_bundle`); a
 run replaces only what it wrote.  The bundler exits 1 when the page references a file outside its own
