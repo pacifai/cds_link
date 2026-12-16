@@ -1,7 +1,7 @@
 # Cross-Domain Links for SL5 data centers
 
 > **Research prototype.  Reviewed, but not ready for deployment.**
-> - **Authorship.**  Ari Trachtenberg designed it; Claude wrote much of the code, and the author has not yet fully reviewed the guard ([Authorship and review](#authorship-and-review)).
+> - **Authorship.**  Ari Trachtenberg designed the approach *through a collaboration betweewn Pacifai and SL5*; Claude wrote much of the code, and the author has not yet fully reviewed the guard ([Authorship and review](#authorship-and-review)).
 > - **Cryptography.**  Some of it is written here, with a future FPGA implementation in mind, rather than taken from an audited library: the guard's AES-256-GCM and ML-KEM-1024, the erasure code, the key derivations, and the adapters to the vendored libraries that supply the rest by default.
 >
 > To report a weakness, see [`SECURITY.md`](SECURITY.md).
