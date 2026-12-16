@@ -1,7 +1,16 @@
 /*
- * persist.h -- the two persisted counters of PROTOCOL-edge.md 5.1: a file
- * holding one 8-byte big-endian value, written to a temporary name, flushed
- * and renamed into place, so a crash leaves the old value or the new one.
+ * persist.h -- a 64-bit value kept in a file, so that it survives a restart
+ * or a crash.
+ *
+ *   persist_read_u64   reads the value back.  It refuses a symbolic link, a
+ *                      file of the wrong size, and a file that is not this
+ *                      user's own or that others may write.
+ *   persist_write_u64  replaces the value atomically: the new value goes to a
+ *                      fresh temporary file, which is flushed and renamed over
+ *                      the old one, so a crash at any point leaves either the
+ *                      old value or the new one, never a partial file.
+ *
+ * The file holds exactly 8 bytes: the value, big-endian.
  */
 
 #ifndef PERSIST_H

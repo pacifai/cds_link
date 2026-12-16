@@ -1,9 +1,15 @@
 /*
- * ring.h -- the mailboxes between the peer's three parts (PROTOCOL-edge.md
- * 6.2): a lock-free single-producer, single-consumer ring of fixed-size items
- * (built like stream.c: two counters, one writer each), and the snapshot box
- * that carries era snapshots from the engine to the transmit thread.  The
- * caller supplies all storage; nothing is allocated.
+ * ring.h -- lock-free handoff from one writing thread to one reading thread.
+ * The caller supplies all storage; nothing is allocated and no call waits.
+ *
+ *   The ring (ring_init, ring_put, ring_take): a FIFO queue of fixed-size
+ *   items.  A put fails when full, a take when empty; a take wipes its slot.
+ *
+ *   The snapshot box (SNAPSHOT_BOX, snapshot_box_init, snapshot_box_write,
+ *   snapshot_box_read): the latest value only.  One thread does slow work in
+ *   advance; a thread whose timing must not vary picks up the newest result
+ *   without doing that work or waiting.  A read reports whether its copy was
+ *   clean, and older copies are wiped.
  */
 
 #ifndef RING_H
