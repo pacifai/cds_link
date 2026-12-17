@@ -23,7 +23,11 @@ secure_link (CLASSICAL_MODE); --mode classical switches it on here, for
 
 The process ends when stdin has hit end-of-file, everything fed has been
 sent, and two block times have passed; or, if --idle is given, when no
-packet has arrived for that many seconds (for use as a pure receiver).
+data has been delivered for that many seconds (for use as a pure receiver).
+That clock starts at the first data delivered: a sender holds its data until
+the first era key is agreed, about two eras after both ends are up.  Until
+then the process ends only if no packet at all is accepted for --idle + 5
+seconds.
 """
 import argparse
 import sys
@@ -44,7 +48,7 @@ def main(argv):
     ap.add_argument("--psk-share-file", help="the PSK's second share (with --key-file)")
     ap.add_argument("--mode", choices=L.EXCHANGES, default=L.DEFAULT_MODE)
     ap.add_argument("--idle", type=float, default=0.0, metavar="SECONDS",
-                    help="exit after this long without a received packet (0 = never)")
+                    help="exit after this long without delivered data, once some has arrived (0 = never)")
     ap.add_argument("--bind", default="127.0.0.1", help="local interface (default 127.0.0.1)")
     a = ap.parse_args(argv)
     if a.mode == "classical":
@@ -61,7 +65,7 @@ def main(argv):
         psk, own_sk, peer_pk = L.derive_keys(a.secret, a.role, a.mode)
 
     out = sys.stdout.buffer
-    last_rx = [time.monotonic()]
+    last_rx = [None]                    # when data was last delivered; None: none yet
 
     def on_data(body):
         out.write(body)
@@ -88,15 +92,19 @@ def main(argv):
     started = time.monotonic()
     try:
         drained_at = None
+        accepted, last_packet = 0, started
         while True:
             time.sleep(0.05)
             now = time.monotonic()
             if a.idle > 0:
                 # Receiver: stdin is usually empty (EOF at once), so exit on quiet, not on EOF.
-                if peer.rx["accepted"] > 0 and now - last_rx[0] > a.idle:
-                    break
-                if peer.rx["accepted"] == 0 and now - started > a.idle + 5:
-                    break                                        # nothing ever arrived
+                if peer.rx["accepted"] != accepted:
+                    accepted, last_packet = peer.rx["accepted"], now
+                if last_rx[0] is not None:
+                    if now - last_rx[0] > a.idle:
+                        break                                    # the data has stopped
+                elif now - last_packet > a.idle + 5:
+                    break                                        # no data yet, and no packet either: the peer is gone
             elif eof.is_set() and peer.pending_chunks() == 0:
                 # Sender: everything fed has been queued; run on for a couple of block times.
                 if drained_at is None:
