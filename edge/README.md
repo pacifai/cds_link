@@ -71,7 +71,8 @@ edge/
 | [`src/stream.c`](src/stream.c) | the lock-free byte ring from the feeder to the transmit thread |
 | [`src/block.c`](src/block.c) | erasure-coded blocks: incremental repairs on the way out, the reorder window on the way in |
 | [`src/wire.c`](src/wire.c) | the wire format: header, seal/open, symbols |
-| [`../core/src/session.c`](../core/src/session.c) | the long-term secrets from the key files (or a passphrase, for tests), the keys of one run (`run_id`, `root`, `K0`) (shared with the guard) |
+| [`../core/src/session.c`](../core/src/session.c) | the long-term secrets from the text of the key files (or a passphrase, for tests), the keys of one run (`run_id`, `root`, `K0`) (shared with the guard) |
+| [`../core/src/session_file.c`](../core/src/session_file.c) | reads the key files and hands their text to `session.c` (shared with the guard) |
 | [`src/channel.c`](src/channel.c) | role to channel, key rows per channel and mode |
 | [`include/ring.h`](include/ring.h) | the mailboxes: the SPSC ring and the triple-buffered snapshot box (a seqlock over atomic words) |
 | [`src/platform/`](src/platform), [`include/platform.h`](include/platform.h) | what differs between Linux and macOS (clock, sleep, real-time priority, locked memory, core pinning, don't-fragment), plus the shared entropy call |

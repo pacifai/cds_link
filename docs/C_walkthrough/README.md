@@ -21,7 +21,7 @@
 | File | What it holds |
 |---|---|
 | [`core/primitives/include/kdf.h`](../../core/primitives/include/kdf.h) | every key derivation, with its label |
-| [`core/src/session.c`](../../core/src/session.c) | the key files, and a run's root and `K0` |
+| [`core/src/session.c`](../../core/src/session.c), [`session_file.c`](../../core/src/session_file.c) | the key files (read by `session_file.c`, parsed by `session.c`), and a run's root and `K0` |
 | [`core/src/exchange.c`](../../core/src/exchange.c) | each era's hybrid X25519 + ML-KEM-768 exchange |
 | [`core/src/schedule.c`](../../core/src/schedule.c) | the once-per-era key pairs and replies, shared with the guard |
 | [`edge/src/era.c`](../../edge/src/era.c) | the era snapshot: this era's data key, the next era's, and the carousel of key frames |

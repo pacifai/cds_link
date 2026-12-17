@@ -1,14 +1,15 @@
 # core
 ## What the two links share
 
-The edge link ([../edge](../edge), protocol version 9) and the guard ([../guard](../guard), version 10) manage keys the same way: long-term identities, a root key per run, and a fresh key exchange per direction once per era (about a second), driven by that direction's receiver.  That code is here.  It is C11 with no allocation and no system calls, except that `session.c` reads key files.
+The edge link ([../edge](../edge), protocol version 9) and the guard ([../guard](../guard), version 10) manage keys the same way: long-term identities, a root key per run, and a fresh key exchange per direction once per era (about a second), driven by that direction's receiver.  That code is here.  It is C11 with no allocation and no system calls, except that `session_file.c` reads key files.
 
 ```
 core/
 ├── primitives/           the cryptography, the erasure code and the named key derivations (its own README)
 ├── include/, src/
 │   ├── exchange.[ch]     the era exchange: the receiver's EK, the sender's CT, the era secret
-│   ├── session.[ch]      one end's long-term secrets, from a passphrase (testing) or from key files
+│   ├── session.[ch]      one end's long-term secrets, from a passphrase (testing) or from the text of key files
+│   ├── session_file.c    reads the key files for session.c: the only file access here
 │   └── schedule.[ch]     the once-per-era steps: a fresh key pair, the reply to the peer's, what to keep and for how long
 ```
 
