@@ -17,7 +17,7 @@
 #                    RUN_TESTS="short-tests asan" runs only those
 #   make test-summary  that report again, from the logs of the last `make tests`
 #   make short-tests every test suite, in order: the primitives (15 programs, then the 8 whose code
-#                    differs between backends again against src/), the edge link's unit tests (12
+#                    differs between backends again against src/), the edge link's unit tests (13
 #                    programs), the guard's (6 programs), then the edge link's end-to-end tests (two
 #                    real peers over loopback)
 #   make unit        the same without the end-to-end tests: no network, no real-time priority needed

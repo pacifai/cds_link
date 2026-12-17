@@ -37,6 +37,7 @@
 #   era       the engine: era schedule, carousel, key objects -> era keys    (src/era.c, ../core/src/schedule.c)
 #   persist   the counter files                                              (src/persist.c)
 #   receiver  the receive path around the reorder window's restarts         (src/receiver.c, via link_sim.h)
+#   golden    every packet of one fixed run of two ends, against a recorded digest (via link_sim.h)
 #   modes     the mode the program runs in, and the switch for classical mode (main.c)
 #
 # The link tests run the real program, whose transmit thread needs real-time
@@ -77,7 +78,7 @@ SCALE_MODES   =
 endif
 
 # The modules each test program links, besides libcdscrypto.a.
-UNIT_TESTS    = stream ring wire block session keyframe exchange era persist receiver modes
+UNIT_TESTS    = stream ring wire block session keyframe exchange era persist receiver golden modes
 MODS_stream   = stream
 MODS_ring     =
 MODS_wire     = wire
@@ -90,6 +91,8 @@ MODS_persist  = persist
 # test_receiver.c, like test_threats.c, #includes peer.c, sender.c and receiver.c (link_sim.h).
 MODS_receiver = era exchange schedule channel keyframe session block stream wire persist \
                 platform/common platform/sender_linux platform/sender_mac
+# test_golden.c likewise.
+MODS_golden   = $(MODS_receiver)
 # test_modes.c #includes main.c itself (to reach its command-line parser), so it links the rest of the program.
 MODS_modes    = peer sender receiver era channel keyframe persist stream wire block exchange session schedule \
                 platform/common platform/sender_linux platform/sender_mac
@@ -138,7 +141,7 @@ scale: test_scale $(PEER_DBG)
 threats: test_threats $(PEER_DBG)
 	./test_threats ./$(PEER_DBG) $(MODE_ARG) $(THREATS_ARGS)
 
-test_threats test_receiver test_receiver_asan: $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiver.c
+test_threats test_receiver test_receiver_asan test_golden test_golden_asan: $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiver.c
 
 bench-link: bench_link
 	./bench_link $(MODE_ARG) $(BENCH_ARGS)
