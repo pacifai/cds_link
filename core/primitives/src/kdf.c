@@ -68,13 +68,13 @@ void kdf_root(const uint8_t psk[KDF_KEY_BYTES], const uint8_t run_id[KDF_RUN_ID_
               const uint8_t static_ss[KDF_KEY_BYTES], uint8_t root[KDF_KEY_BYTES])
 {
     /* HKDF(salt=run_id, info=b"udp-link/v9 root").derive(psk + static_ss) */
-    hkdf_pair(run_id, KDF_RUN_ID_BYTES, psk, static_ss, LABEL("udp-link/v9 root"), root);
+    hkdf_pair(run_id, KDF_RUN_ID_BYTES, psk, static_ss, LABEL(KDF_LABEL_ROOT), root);
 }
 
 void kdf_packet_key(const uint8_t root[KDF_KEY_BYTES], const uint8_t S[KDF_KEY_BYTES], uint8_t key[KDF_KEY_BYTES])
 {
     /* HKDF(salt=S, info=b"udp-link/v9 packet key").derive(root) */
-    hkdf_sha256(S, KDF_KEY_BYTES, root, KDF_KEY_BYTES, LABEL("udp-link/v9 packet key"), key, KDF_KEY_BYTES);
+    hkdf_sha256(S, KDF_KEY_BYTES, root, KDF_KEY_BYTES, LABEL(KDF_LABEL_PACKET_KEY), key, KDF_KEY_BYTES);
 }
 
 void kdf_era_secret(const uint8_t ee[KDF_KEY_BYTES], const uint8_t es[KDF_KEY_BYTES], const uint8_t se[KDF_KEY_BYTES],
@@ -82,21 +82,21 @@ void kdf_era_secret(const uint8_t ee[KDF_KEY_BYTES], const uint8_t es[KDF_KEY_BY
 {
     /* sha256(b"udp-link/v9 era secret" + ee + es + se + kem_ee + kem_es + kem_se) */
     unsigned terms = kem == NULL ? 0 : kem_terms < KDF_ERA_KEM_TERMS ? kem_terms : KDF_ERA_KEM_TERMS;
-    era_hash(LABEL("udp-link/v9 era secret"), ee, es, se, kem, terms, S);
+    era_hash(LABEL(KDF_LABEL_ERA_SECRET), ee, es, se, kem, terms, S);
 }
 
 void kdf_pq_static_secret(const uint8_t x25519_static[KDF_KEY_BYTES], const uint8_t pair[KDF_KEY_BYTES],
                           uint8_t out[KDF_KEY_BYTES])
 {
     /* HKDF(salt=None, info=b"udp-link/v9 pq static").derive(x25519_static + pair) */
-    hkdf_pair(NULL, 0, x25519_static, pair, LABEL("udp-link/v9 pq static"), out);
+    hkdf_pair(NULL, 0, x25519_static, pair, LABEL(KDF_LABEL_PQ_STATIC), out);
 }
 
 void kdf_psk_from_shares(const uint8_t share_a[KDF_KEY_BYTES], const uint8_t share_b[KDF_KEY_BYTES],
                          uint8_t psk[KDF_KEY_BYTES])
 {
     /* HKDF(salt=None, info=b"udp-link/v9 psk").derive(share_a + share_b) */
-    hkdf_pair(NULL, 0, share_a, share_b, LABEL("udp-link/v9 psk"), psk);
+    hkdf_pair(NULL, 0, share_a, share_b, LABEL(KDF_LABEL_PSK), psk);
 }
 
 void nonce_from_counter(uint64_t counter, uint8_t nonce[KDF_NONCE_BYTES])

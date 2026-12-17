@@ -35,6 +35,17 @@ enum {
 /* The salt of K0: an all-zero era secret (ZERO32 in the Python). */
 extern const uint8_t ZERO32[KDF_KEY_BYTES];
 
+/*
+ * The labels of the version-9 derivations below, byte for byte the Python's.  They are named here,
+ * and not only written inside kdf.c, so that another program can read them: the generator of the
+ * FPGA's constants prints them into the RTL's package (docs/FPGA-PLAN-edge.md).
+ */
+#define KDF_LABEL_ROOT       "udp-link/v9 root"         /* kdf_root             */
+#define KDF_LABEL_PACKET_KEY "udp-link/v9 packet key"   /* kdf_packet_key       */
+#define KDF_LABEL_ERA_SECRET "udp-link/v9 era secret"   /* kdf_era_secret       */
+#define KDF_LABEL_PQ_STATIC  "udp-link/v9 pq static"    /* kdf_pq_static_secret */
+#define KDF_LABEL_PSK        "udp-link/v9 psk"          /* kdf_psk_from_shares  */
+
 /* ------------------------------------------------------------------------ */
 /* Run and era keys                                                         */
 /* ------------------------------------------------------------------------ */
