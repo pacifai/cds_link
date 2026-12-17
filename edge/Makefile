@@ -26,7 +26,7 @@ LIBCRYPTO = ../core/primitives/libcdscrypto.a
 HEADERS  = $(wildcard include/*.h) $(wildcard ../core/include/*.h)
 
 # The key management this link shares with the guard: the era exchange, the long-term identities, the schedule.
-CORE     = ../core/src/exchange.c ../core/src/session.c ../core/src/schedule.c
+CORE     = ../core/src/exchange.c ../core/src/session.c ../core/src/session_file.c ../core/src/schedule.c
 
 # All three platform files are always compiled; the one for the other OS is empty.
 PLATFORM = src/platform/common.c src/platform/sender_linux.c src/platform/sender_mac.c

@@ -16,7 +16,7 @@
  * ML-KEM-1024 identity keys.  Its run keys are per direction and are derived
  * by the guard's firmware (guard/fw), not here.
  *
- * See ../src/session.c.
+ * See ../src/session.c, and ../src/session_file.c for the two functions that read files.
  */
 
 #ifndef SESSION_H
@@ -55,9 +55,47 @@ typedef struct {
     exchange_identity_t ex;              /* identity keys: this end's secrets, the peer's public keys  */
 } identity_t;
 
+/* The most text a key file and a share file hold, with the terminating zero. */
+enum {
+    SESSION_KEY_TEXT_BYTES   = 16384,
+    SESSION_SHARE_TEXT_BYTES = 1024
+};
+
+/**
+ * The long-term secrets of one role from the text of its two key files: what
+ * session_load_keys() does once it has read them.  It opens no file, so a
+ * program with no file system (the FPGA's engine firmware) calls it on text
+ * from its own key storage.  Neither text is changed or wiped: the caller
+ * wipes its copies.
+ *
+ * @param key_text    the key file's text, zero-terminated
+ * @param share_text  the share file's text, zero-terminated
+ * @param key_file    the key file's name, for the messages
+ * @param share_file  the share file's name, for the messages
+ * @param role        which end this is; must match the key file
+ * @param mode        as for session_load_keys()
+ * @param id          receives the secrets (wiped on failure)
+ * @return true, or false after printing why (malformed, wrong role, a peer
+ *         key that is a low-order point, or a bad ML-KEM key)
+ */
+bool session_parse_keys(const char *key_text, const char *share_text, const char *key_file, const char *share_file,
+                        role_t role, link_mode_t mode, identity_t *id);
+
+/**
+ * One more 32-byte field from a key file's text: what
+ * session_read_key_field() does once it has read the file.
+ *
+ * @param key_text  the key file's text, zero-terminated
+ * @param name      the field's name
+ * @param out       receives 32 bytes
+ * @return true, or false (out wiped) if the text has no such line of 64 hex digits
+ */
+bool session_parse_key_field(const char *key_text, const char *name, uint8_t out[32]);
+
 /**
  * Loads the long-term secrets of one role from its two files (the format of
- * ref_python/secure_link.py, load_keys).
+ * ref_python/secure_link.py, load_keys).  In session_file.c, the only file
+ * access in core/; the parsing is session_parse_keys().
  *
  *   key file    "role", and "secret-key", "peer-public-key", "psk-share-a"
  *               (64 hex digits each); in the quantum-safe modes also
@@ -113,6 +151,7 @@ void run_keys_derive(const uint8_t psk[32], const uint8_t static_ss[32], const u
 /**
  * Reads one more 32-byte field of a key file, for fields only one link uses
  * (the accelerator guard's "storage-key").
+ * In session_file.c.
  *
  * @param key_file  the key file
  * @param name      the field's name

@@ -143,6 +143,57 @@ static void test_key_files_refused(void)
     unlink(key_path);
 }
 
+/** Reads a whole small file into buf as zero-terminated text.  @return whether it fitted */
+static bool slurp(const char *path, char *buf, size_t size)
+{
+    FILE *f = fopen(path, "r");
+    if (f == NULL) {
+        return false;
+    }
+    size_t n = fread(buf, 1, size - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    return n < size - 1;
+}
+
+/**
+ * The parsers work on text alone (session_parse_keys, session_parse_key_field): with the key files
+ * deleted, their text gives the identity the files gave, and a refusal still leaves nothing behind.
+ * A program with no file system loads its keys this way (docs/FPGA-PLAN-edge.md).
+ */
+static void test_key_text_without_files(void)
+{
+    char key_path[64], share_path[64];
+    snprintf(key_path, sizeof key_path, "/tmp/test_session_%ld.key", (long)getpid());
+    snprintf(share_path, sizeof share_path, "/tmp/test_session_%ld.share", (long)getpid());
+    static char       key_text[SESSION_KEY_TEXT_BYTES], other_text[SESSION_KEY_TEXT_BYTES];
+    char              share_text[SESSION_SHARE_TEXT_BYTES];
+    static identity_t from_files, from_text;
+    uint8_t           field[32];
+
+    write_key_files(key_path, share_path, "enclave", PYV_KDF_EXTERNAL_PK, 0);
+    CHECK(session_load_keys(key_path, share_path, ROLE_ENCLAVE, MODE_CLASSICAL, &from_files));
+    CHECK(slurp(key_path, key_text, sizeof key_text) && slurp(share_path, share_text, sizeof share_text));
+    write_key_files(key_path, share_path, "external", PYV_KDF_EXTERNAL_PK, 0);
+    CHECK(slurp(key_path, other_text, sizeof other_text));
+    unlink(key_path);
+    unlink(share_path);
+
+    CHECK(session_parse_keys(key_text, share_text, "key text", "share text", ROLE_ENCLAVE, MODE_CLASSICAL, &from_text));
+    CHECK_BYTES(&from_text, &from_files, sizeof from_text);
+    CHECK(session_parse_key_field(key_text, "secret-key", field));
+    CHECK_BYTES(field, PYV_KDF_ENCLAVE_SK, 32);
+    CHECK_MSG(!session_parse_key_field(key_text, "storage-key", field), "a field the text does not have was read");
+    CHECK_MSG(ct_equal(field, (const uint8_t[32]){0}, 32), "a refused field left bytes behind");
+
+    CHECK_MSG(!session_parse_keys(other_text, share_text, "key text", "share text", ROLE_ENCLAVE, MODE_CLASSICAL, &from_text),
+              "an external's key text parsed as the enclave");
+    CHECK_MSG(!session_parse_keys(key_text, "", "key text", "share text", ROLE_ENCLAVE, MODE_CLASSICAL, &from_text),
+              "an empty share text was accepted");
+    CHECK_MSG(ct_equal((const uint8_t *)&from_text, (const uint8_t *)&(identity_t){0}, sizeof from_text),
+              "a refused parse left secrets in the identity");
+}
+
 /** Writes a one-line key file holding "name value" and reads the field back. */
 static bool read_one_field(const char *value, uint8_t out[32])
 {
@@ -404,6 +455,7 @@ static const test_case_t tests[] = {
     TEST(test_identity_depends_on_passphrase),
     TEST(test_key_files_match_python),
     TEST(test_key_files_refused),
+    TEST(test_key_text_without_files),
     TEST(test_key_field_hex),
     TEST(test_key_file_mode_and_size),
     TEST(test_pq_key_files),

@@ -31,7 +31,7 @@
 #   ring      the mailboxes between the peer's threads: SPSC ring, snapshot box (include/ring.h)
 #   wire      header, seal/open, symbols, incl. a Python-sealed packet       (src/wire.c)
 #   block     erasure-coded blocks and the receiver's reorder window         (src/block.c)
-#   session   passphrase identities, run keys, role -> channel               (../core/src/session.c, src/channel.c)
+#   session   passphrase identities, run keys, role -> channel               (../core/src/session*.c, src/channel.c)
 #   keyframe  key-frame fragmentation and reassembly                         (src/keyframe.c)
 #   exchange  the classical and quantum-safe exchanges, vs Python vectors    (../core/src/exchange.c)
 #   era       the engine: era schedule, carousel, key objects -> era keys    (src/era.c, ../core/src/schedule.c)
@@ -83,25 +83,25 @@ MODS_stream   = stream
 MODS_ring     =
 MODS_wire     = wire
 MODS_block    = block stream wire
-MODS_session  = session exchange schedule era channel keyframe
+MODS_session  = session session_file exchange schedule era channel keyframe
 MODS_keyframe = keyframe
 MODS_exchange = exchange
 MODS_era      = era exchange schedule channel keyframe session
 MODS_persist  = persist
 # test_receiver.c, like test_threats.c, #includes peer.c, sender.c and receiver.c (link_sim.h).
-MODS_receiver = era exchange schedule channel keyframe session block stream wire persist \
+MODS_receiver = era exchange schedule channel keyframe session session_file block stream wire persist \
                 platform/common platform/sender_linux platform/sender_mac
 # test_golden.c likewise.
 MODS_golden   = $(MODS_receiver)
 # test_modes.c #includes main.c itself (to reach its command-line parser), so it links the rest of the program.
-MODS_modes    = peer sender receiver era channel keyframe persist stream wire block exchange session schedule \
+MODS_modes    = peer sender receiver era channel keyframe persist stream wire block exchange session session_file schedule \
                 platform/common platform/sender_linux platform/sender_mac
 # (the platform files let it check for real-time priority, as the peer will, before the tests that need it)
 MODS_link     = wire session exchange schedule channel block stream keyframe era persist \
                 platform/common platform/sender_linux platform/sender_mac
 MODS_scale    =
 # test_threats.c #includes peer.c, sender.c and receiver.c itself (to reach their per-packet functions).
-MODS_threats  = era exchange schedule channel keyframe session block stream wire persist \
+MODS_threats  = era exchange schedule channel keyframe session session_file block stream wire persist \
                 platform/common platform/sender_linux platform/sender_mac
 
 UNIT_BINS = $(UNIT_TESTS:%=test_%) test_modes_on
@@ -111,7 +111,7 @@ HEADERS   = $(PRIM)/tests/check.h link_sim.h $(PRIM)/tests/test_main.h $(wildcar
             $(wildcard $(CORE)/include/*.h) $(wildcard $(PRIM)/tests/vectors/*.h)
 
 # Where a module's source is: the three shared with the guard are in $(CORE)/src, the rest in $(SRC)/src.
-CORE_MODS = exchange session schedule
+CORE_MODS = exchange session session_file schedule
 modpath   = $(foreach m,$(1),$(if $(filter $(m),$(CORE_MODS)),$(CORE)/src/$(m).c,$(SRC)/src/$(m).c))
 
 ASAN_CFLAGS = -O1 -fno-omit-frame-pointer -fsanitize=address,undefined
@@ -192,7 +192,7 @@ test_modes_on: test_modes.c $(call modpath,$(MODS_modes)) $(HEADERS) $(LIBCRYPTO
 LINK_SOURCES = $(SRC)/main.c $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiver.c $(SRC)/src/era.c \
                $(SRC)/src/channel.c $(SRC)/src/keyframe.c $(SRC)/src/persist.c $(SRC)/src/stream.c \
                $(SRC)/src/wire.c $(SRC)/src/block.c \
-               $(CORE)/src/exchange.c $(CORE)/src/session.c $(CORE)/src/schedule.c \
+               $(CORE)/src/exchange.c $(CORE)/src/session.c $(CORE)/src/session_file.c $(CORE)/src/schedule.c \
                $(SRC)/src/platform/common.c $(SRC)/src/platform/sender_linux.c $(SRC)/src/platform/sender_mac.c
 cdslink: $(LINK_SOURCES) $(HEADERS) $(LIBCRYPTO)
 	$(CC) $(CFLAGS) $(LDFLAGS) $(LINK_SOURCES) $(LIBCRYPTO) -o $@
