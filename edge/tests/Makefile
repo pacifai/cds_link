@@ -88,21 +88,24 @@ MODS_keyframe = keyframe
 MODS_exchange = exchange
 MODS_era      = era exchange schedule channel keyframe session
 MODS_persist  = persist
-# test_receiver.c, like test_threats.c, #includes peer.c, sender.c and receiver.c (link_sim.h).
+# test_receiver.c, like test_threats.c, #includes peer.c and the sender's and receiver's sources (link_sim.h).
 MODS_receiver = era exchange schedule channel keyframe session session_file block stream wire persist \
                 platform/common platform/sender_linux platform/sender_mac
 # test_golden.c likewise.
 MODS_golden   = $(MODS_receiver)
 # test_modes.c #includes main.c itself (to reach its command-line parser), so it links the rest of the program.
-MODS_modes    = peer sender receiver era channel keyframe persist stream wire block exchange session session_file schedule \
-                platform/common platform/sender_linux platform/sender_mac
+MODS_modes    = peer sender sender_thread receiver receiver_thread era channel keyframe persist stream wire block \
+                exchange session session_file schedule platform/common platform/sender_linux platform/sender_mac
 # (the platform files let it check for real-time priority, as the peer will, before the tests that need it)
 MODS_link     = wire session exchange schedule channel block stream keyframe era persist \
                 platform/common platform/sender_linux platform/sender_mac
 MODS_scale    =
-# test_threats.c #includes peer.c, sender.c and receiver.c itself (to reach their per-packet functions).
+# test_threats.c #includes peer.c and the sender's and receiver's sources itself (to reach their per-packet
+# functions): SIM_SOURCES, the files link_sim.h #includes.
 MODS_threats  = era exchange schedule channel keyframe session session_file block stream wire persist \
                 platform/common platform/sender_linux platform/sender_mac
+SIM_SOURCES   = $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/sender_thread.c $(SRC)/src/receiver.c \
+                $(SRC)/src/receiver_thread.c
 
 UNIT_BINS = $(UNIT_TESTS:%=test_%) test_modes_on
 ASAN_BINS = $(UNIT_TESTS:%=test_%_asan)
@@ -141,13 +144,13 @@ scale: test_scale $(PEER_DBG)
 threats: test_threats $(PEER_DBG)
 	./test_threats ./$(PEER_DBG) $(MODE_ARG) $(THREATS_ARGS)
 
-test_threats test_receiver test_receiver_asan test_golden test_golden_asan: $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiver.c
+test_threats test_receiver test_receiver_asan test_golden test_golden_asan: $(SIM_SOURCES)
 
 bench-link: bench_link
 	./bench_link $(MODE_ARG) $(BENCH_ARGS)
 
 # bench_link.c, like test_threats.c, builds both ends from the program's sources (link_sim.h).
-bench_link: bench_link.c $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiver.c \
+bench_link: bench_link.c $(SIM_SOURCES) \
             $(call modpath,$(MODS_threats)) $(HEADERS) $(LIBCRYPTO)
 	$(CC) $(CFLAGS) $(LDFLAGS) $< $(call modpath,$(MODS_threats)) $(LIBCRYPTO) -o $@ -lm
 
@@ -155,7 +158,7 @@ bench_link: bench_link.c $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiv
 DEMO_SOURCE ?= $(shell git describe --always --dirty 2>/dev/null || echo unknown)
 DEMO_DATE   ?= $(shell date -u +%F)
 
-demo_record: demo_record.c $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiver.c \
+demo_record: demo_record.c $(SIM_SOURCES) \
              $(call modpath,$(MODS_threats)) $(HEADERS) $(LIBCRYPTO)
 	$(CC) $(CFLAGS) $(LDFLAGS) $< $(call modpath,$(MODS_threats)) $(LIBCRYPTO) -o $@ -lm
 
@@ -189,7 +192,8 @@ test_modes_on: test_modes.c $(call modpath,$(MODS_modes)) $(HEADERS) $(LIBCRYPTO
 	$(CC) $(CFLAGS) $(CLASSICAL_ON) -DEXPECT_CLASSICAL_MODE=1 $(LDFLAGS) $< $(call modpath,$(MODS_modes)) $(LIBCRYPTO) -o $@ -lm
 
 # The program under test (one end of the link), built here from its sources.
-LINK_SOURCES = $(SRC)/main.c $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/receiver.c $(SRC)/src/era.c \
+LINK_SOURCES = $(SRC)/main.c $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/sender_thread.c \
+               $(SRC)/src/receiver.c $(SRC)/src/receiver_thread.c $(SRC)/src/era.c \
                $(SRC)/src/channel.c $(SRC)/src/keyframe.c $(SRC)/src/persist.c $(SRC)/src/stream.c \
                $(SRC)/src/wire.c $(SRC)/src/block.c \
                $(CORE)/src/exchange.c $(CORE)/src/session.c $(CORE)/src/session_file.c $(CORE)/src/schedule.c \

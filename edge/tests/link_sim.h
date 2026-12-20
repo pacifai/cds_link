@@ -2,14 +2,15 @@
  * link_sim.h -- both ends of the link in one process, without sockets or
  * threads, built from the program's own sources: peer.c, sender.c and
  * receiver.c are #included here, so their static per-packet functions can be
- * called.  A simulator plays the network: it takes each packet one end's
- * transmit side prepares and hands it, through an optional adversary hook, to
- * the other end's receive path, stepping each end's engine every millisecond
- * of simulated time.  Forward and backward packets go 4:1, the ratio of the
- * two presets' rates (2,000 and 500 a second).  The receive path reads the
- * simulated time where the real loop reads the clock (the silence alarm);
- * the real loop's poll timeouts happen only where a scenario calls
- * node_idle().
+ * called (with sender_thread.c and receiver_thread.c, which peer.c calls
+ * and receiver.c hands its output to).  A simulator plays the network: it
+ * takes each packet one end's transmit side prepares and hands it, through
+ * an optional adversary hook, to the other end's receive path, stepping each
+ * end's engine every millisecond of simulated time.  Forward and backward
+ * packets go 4:1, the ratio of the two presets' rates (2,000 and 500 a
+ * second).  The receive path reads the simulated time where the real loop
+ * reads the clock (the silence alarm); the real loop's poll timeouts happen
+ * only where a scenario calls node_idle().
  *
  * Shared by the threat suite (test_threats.c), the per-packet benchmark
  * (bench_link.c), the demo recorder (demo_record.c) and the receive path's
@@ -80,7 +81,8 @@ static inline void buf_free(buf_t *x)
 
 /*
  * The receive path writes delivered bytes with fwrite(..., stdout) and its
- * alarms with fprintf(stderr, ...).  Inside receiver.c both are redirected:
+ * alarms with fprintf(stderr, ...), both in receiver_thread.c.  Inside it and
+ * receiver.c both are redirected:
  * delivered bytes go to the receiving end's buffer (sim_sink), alarms to
  * /dev/null unless THREATS_VERBOSE is set.  Every AEAD open it makes is
  * counted, so a scenario can show that a packet was dropped before any
@@ -91,7 +93,7 @@ static FILE    *sim_stdout, *sim_stderr;
 static uint64_t sim_aead_opens;
 
 /**
- * Stands in for fwrite() inside receiver.c: appends the bytes to sim_sink, if set.
+ * Stands in for fwrite() inside receiver_thread.c: appends the bytes to sim_sink, if set.
  *
  * @param p     the bytes
  * @param size  bytes per item
@@ -125,6 +127,7 @@ static inline bool sim_wire_open(const uint8_t key[32], const uint8_t *packet, s
 
 #include "../src/peer.c"
 #include "../src/sender.c"
+#include "../src/sender_thread.c"
 
 #pragma push_macro("stdout")
 #pragma push_macro("stderr")
@@ -134,11 +137,12 @@ static inline bool sim_wire_open(const uint8_t key[32], const uint8_t *packet, s
 #define stderr    sim_stderr
 #define fwrite    sim_fwrite
 #define wire_open sim_wire_open
-/* receiver.c opens with its own #define _DEFAULT_SOURCE; glibc's <features.h> has already set it to 1
- * (under _GNU_SOURCE), and two different definitions draw a warning.  The system headers are read
- * by now, so the macro has done its work: drop it and let receiver.c define it afresh. */
+/* receiver_thread.c opens with its own #define _DEFAULT_SOURCE; glibc's <features.h> has already set it
+ * to 1 (under _GNU_SOURCE), and two different definitions draw a warning.  The system headers are read
+ * by now, so the macro has done its work: drop it and let receiver_thread.c define it afresh. */
 #undef _DEFAULT_SOURCE
 #include "../src/receiver.c"
+#include "../src/receiver_thread.c"
 #undef wire_open
 #undef fwrite
 #undef stdout

@@ -1815,7 +1815,7 @@ static void test_persisted_counters_survive_restarts(void)
 /*
  * needs_realtime: the test fails by chance when the sender has no real-time
  * priority or locked memory, so it is skipped then.  Without them the sender
- * is held up now and then and skips ticks (src/sender.c, skip_tick), each one
+ * is held up now and then and skips ticks (src/sender_thread.c, skip_tick), each one
  * a lost packet: the timing tests see the gaps, and wherever more than r
  * skips fall in one block that block is lost, so every test that wants the
  * stream delivered exactly is exposed (on a loaded Linux host, up to 56 skips

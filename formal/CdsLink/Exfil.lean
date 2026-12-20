@@ -20,7 +20,7 @@ exfiltration bound"):
   enclave can put a packet on a path that leaves it.
 * **(A1′) A gate, in place of A1**: see the last section.
 
-**The model.**  The sender sends one packet per *tick* (`sender.c` `sender_thread`).  A *symbol*
+**The model.**  The sender sends one packet per *tick* (`sender_thread.c` `sender_thread`).  A *symbol*
 is what the malware puts into one data row: either nothing (the row then carries a decoy) or up
 to `A = appPerSymbol` bytes.  Under A1, choosing symbols is the malware's only way to influence
 the sender.  (The C fills a whole block's data rows at once, in `build_block`, and seals each row

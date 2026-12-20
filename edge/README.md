@@ -62,8 +62,10 @@ edge/
 |---|---|
 | [`main.c`](main.c) | the command line, the feeder thread from standard input, the engine loop, the `DEBUG` statistics |
 | [`src/peer.c`](src/peer.c) | one end of the link: starts the two threads, runs the engine, owns the mailboxes and the counter files |
-| [`src/sender.c`](src/sender.c) | the transmit thread: one sealed packet per tick, key rows from the era snapshot, missed ticks dropped |
-| [`src/receiver.c`](src/receiver.c) | the receive thread: header checks, key by position and era, run adoption and the trial budgets, open, reorder window, delivery, key-frame reassembly |
+| [`src/sender.c`](src/sender.c) | the transmit side's per-packet code: one sealed packet per counter, key rows from the era snapshot. No operating-system code |
+| [`src/sender_thread.c`](src/sender_thread.c) | the transmit thread: the socket and the clock, one packet sent per tick, missed ticks dropped |
+| [`src/receiver.c`](src/receiver.c) | the receive side's per-packet code: header checks, key by position and era, run adoption and the trial budgets, open, reorder window, delivery, key-frame reassembly, the stall alarms. No operating-system code |
+| [`src/receiver_thread.c`](src/receiver_thread.c) | the receive thread: the socket, the receive loop, delivered bytes to standard output and alarms to standard error |
 | [`src/era.c`](src/era.c) | the engine: era snapshots and the carousel, around the once-per-era schedule the guard shares ([`../core/src/schedule.c`](../core/src/schedule.c): key pairs and decapsulation keys, peer `EK`/`CT` into era secrets); the era length at a given packet rate (`era_channel_at_rate`) |
 | [`../core/src/exchange.c`](../core/src/exchange.c) | the era exchange: `keygen`, `encaps`, `decaps` in classical and quantum-safe mode, seeded (shared with the guard, which adds a third mode) |
 | [`src/keyframe.c`](src/keyframe.c) | key objects cut into `T_KEY` fragments and put back together |

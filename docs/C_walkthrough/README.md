@@ -31,7 +31,8 @@
 
 | File | What it holds |
 |---|---|
-| [`edge/src/sender.c`](../../edge/src/sender.c) | the transmit thread: one packet per tick; `begin_era` decides which key seals an era |
+| [`edge/src/sender.c`](../../edge/src/sender.c) | the packet for each counter (`prepare`); `begin_era` decides which key seals an era |
+| [`edge/src/sender_thread.c`](../../edge/src/sender_thread.c) | the transmit thread: the socket and the clock, one packet sent per tick |
 | [`edge/src/block.c`](../../edge/src/block.c) | erasure-coded blocks on the way out: repairs built one source per tick |
 | [`edge/src/wire.c`](../../edge/src/wire.c) | the header, sealing and opening; the counter is the nonce |
 
@@ -39,7 +40,8 @@
 
 | File | What it holds |
 |---|---|
-| [`edge/src/receiver.c`](../../edge/src/receiver.c) | the receive thread: header checks, run adoption, opening, delivery, the stall alarms |
+| [`edge/src/receiver.c`](../../edge/src/receiver.c) | what is done with each datagram (`receive_turn`): header checks, run adoption, opening, delivery, the stall alarms |
+| [`edge/src/receiver_thread.c`](../../edge/src/receiver_thread.c) | the receive thread: the socket, the receive loop, standard output and standard error |
 | [`edge/src/block.c`](../../edge/src/block.c) | erasure-coded blocks on the way in: the reorder window and Reed-Solomon recovery |
 
 ## Concurrency and persistence

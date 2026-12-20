@@ -8,15 +8,21 @@
  * once receiver->stop_requested is set.  The rules are PROTOCOL-edge.md 4.2
  * and 5.3; the only cryptography here is one AEAD per packet and, for a run
  * of the peer not seen before, two HKDFs within a budget.  Era keys come from
- * the engine through a mailbox and are never derived here.  See
- * src/receiver.c.
+ * the engine through a mailbox and are never derived here.
+ *
+ * The code is in two files.  src/receiver.c handles each datagram and has no
+ * operating-system code in it.  src/receiver_thread.c has the socket, the
+ * clock, standard output and standard error.
  */
 
 #ifndef RECEIVER_H
 #define RECEIVER_H
 
+#include <stdarg.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>   /* ssize_t */
 
 #include "block.h"
 #include "chacha20.h"
@@ -170,5 +176,55 @@ void receiver_stop(receiver_t *receiver);
  * @return the wait in nanoseconds
  */
 int64_t receiver_silence_ns(const channel_t *channel, long peer_packets_per_second);
+
+/* ------------------------------------------------------------------------ */
+/* The per-packet code (src/receiver.c), which the receive thread calls     */
+/* (src/receiver_thread.c), and the tests' simulator in its place           */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * One turn of the receive loop: handles one datagram, or a poll timeout.
+ *
+ * @param receiver    a started receiver
+ * @param bytes       the datagram; not read if `size` is negative
+ * @param size        its size in bytes; negative for a poll timeout
+ * @param read_clock  gives the time in nanoseconds, for the silence alarm:
+ *                    now_ns in the receive thread, the simulation's clock in
+ *                    the tests
+ */
+void receive_turn(receiver_t *receiver, const uint8_t *bytes, ssize_t size, int64_t (*read_clock)(void));
+
+/* ------------------------------------------------------------------------ */
+/* What the per-packet code hands back.  cdslink implements these in        */
+/* src/receiver_thread.c, with standard output and standard error.          */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Takes application bytes of a delivered block, in order.  If they cannot be
+ * written, the failure is reported once and receiver->stop_requested is set.
+ *
+ * @param receiver  the receiver delivering
+ * @param bytes     the bytes
+ * @param length    how many; not 0
+ */
+void receiver_write_output(receiver_t *receiver, const uint8_t *bytes, size_t length);
+
+/**
+ * Called when every block that could be delivered has been: nothing more
+ * follows until the next datagram.
+ *
+ * @param receiver  the receiver delivering
+ */
+void receiver_flush_output(receiver_t *receiver);
+
+/**
+ * Reports a stall alarm (PROTOCOL-edge.md 5.6).  Called for every alarm, in
+ * every build.
+ *
+ * @param receiver  the receiver raising the alarm
+ * @param format    what happened, as a printf format
+ * @param args      the format's arguments
+ */
+void receiver_print_alarm(const receiver_t *receiver, const char *format, va_list args);
 
 #endif /* RECEIVER_H */

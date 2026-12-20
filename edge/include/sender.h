@@ -9,8 +9,11 @@
  * the stream is empty the data rows are decoys, so a packet goes out at
  * every tick regardless.  Key rows are sealed under K0, data rows and
  * repairs under the era key from the engine's snapshot (era.h), which the
- * thread reads once at each era boundary and never waits for.  See
- * src/sender.c for how the rate is held.
+ * thread reads once at each era boundary and never waits for.
+ *
+ * The code is in two files.  src/sender.c makes the packet for each counter
+ * and has no operating-system code in it.  src/sender_thread.c has the
+ * socket, the clock and the thread, and says how the rate is held.
  */
 
 #ifndef SENDER_H
@@ -125,6 +128,42 @@ void sender_stop(sender_t *sender);
  * @return whole nanoseconds per packet interval, rounded down
  */
 long whole_interval_ns(const sender_t *sender);
+
+/* ------------------------------------------------------------------------ */
+/* The per-packet code (src/sender.c), which the transmit thread calls      */
+/* (src/sender_thread.c), and the tests' simulator in its place             */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Gives the length of the next packet interval, so that packets_per_second
+ * intervals always add up to exactly one second (see src/sender.c).
+ *
+ * @param sender   a started sender
+ * @param carried  leftover fraction of a nanosecond, in units of
+ *                 1/packets_per_second ns; start at 0 and pass the same
+ *                 variable to every call
+ * @return the interval, in nanoseconds
+ */
+long next_interval_ns(const sender_t *sender, long *carried);
+
+/**
+ * Prepares the packet for one counter into sender->packet: builds the block
+ * if this counter starts a new one, and seals the symbol at the counter's
+ * index.  Transmit thread only.
+ *
+ * @param sender   a started sender
+ * @param counter  the counter of the packet; counters are prepared in rising order
+ */
+void prepare(sender_t *sender, uint64_t counter);
+
+/**
+ * Counts, in sender->stats, the packet about to be sent.  Call after
+ * prepare() for the same counter and before preparing the next.
+ *
+ * @param sender   a started sender
+ * @param counter  the counter of the packet
+ */
+void count_sent_symbol(sender_t *sender, uint64_t counter);
 
 /**
  * Sleeps for one packet interval.

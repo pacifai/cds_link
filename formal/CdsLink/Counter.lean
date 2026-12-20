@@ -2,7 +2,7 @@ import CdsLink.Position
 
 /-!
 # The persisted counter (PROTOCOL-edge.md 5.1; `peer.c` `choose_first_counter`,
-`keep_counter_reserved`; `sender.c` `sender_thread`, which sends only below `counter_limit`)
+`keep_counter_reserved`; `sender_thread.c` `sender_thread`, which sends only below `counter_limit`)
 
 The model is a state machine of one sender across any number of runs and crashes.  The
 counter file holds the first counter not yet reserved.  The transmit thread sends only below

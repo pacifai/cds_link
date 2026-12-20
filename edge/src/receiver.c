@@ -1,74 +1,41 @@
 /*
- * receiver.c -- the receive thread (PROTOCOL-edge.md 4.2 and 5.3).
+ * receiver.c -- the receive side's per-packet code (PROTOCOL-edge.md 4.2 and 5.3):
+ * what is done with each datagram.
  *
- *   UDP --> check header --> run and counter rules --> choose key by row and era -->
- *           open (AEAD) --> reorder window --> deliver blocks in order --> stdout
- *                                          \--> key rows --> reassemble --> engine
+ *   datagram --> check header --> run and counter rules --> choose key by row and era -->
+ *                open (AEAD) --> reorder window --> deliver blocks in order --> output
+ *                                               \--> key rows --> reassemble --> engine
  *
- * There is no user-space queue beyond the reorder window: the operating
- * system's socket buffer (SOCKET_BUFFER_BYTES) is where packets wait while
- * this thread is busy.  Nothing here waits for another thread: era keys are
- * taken from the engine's mailbox between packets, and completed key objects
- * are handed over the same way.
+ * There is no queue here beyond the reorder window.  Nothing here waits for
+ * another thread: era keys are taken from the engine's mailbox between
+ * packets, and completed key objects are handed over the same way.
  *
  * An unauthenticated packet changes only the count of datagrams seen (used
  * by the trial budgets and the stall alarm by count) and, if it was tried as
  * a new run, when the next trial may be.  The silence clock restarts only
  * for a new authenticated packet of the current run.
+ *
+ * Nothing here opens a socket, writes a file or prints, and the time comes
+ * from the function receive_turn() is given.  The receive thread
+ * (receiver_thread.c) receives the datagrams and calls receive_turn() for
+ * each one, and this file hands the delivered bytes and the alarms back to
+ * it (receiver_write_output, receiver_flush_output, receiver_print_alarm; see
+ * include/receiver.h).  The tests' simulator (tests/link_sim.h) calls
+ * receive_turn() directly, with no socket.
  */
 
-#define _DEFAULT_SOURCE   /* struct timeval and the socket declarations under -std=c11 on Linux */
-
-#include <arpa/inet.h>
-#include <errno.h>
-#include <netinet/in.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <sys/types.h>
-#include <unistd.h>
 
 #include "block.h"
 #include "bytes.h"
 #include "constants.h"
-#include "platform.h"
 #include "receiver.h"
 #include "session.h"
 #include "wire.h"
-
-/* ------------------------------------------------------------------------ */
-/* Socket                                                                   */
-/* ------------------------------------------------------------------------ */
-
-static int open_receiving_socket(uint16_t port)
-{
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0) {
-        perror("socket");
-        return -1;
-    }
-    int buffer_bytes = SOCKET_BUFFER_BYTES;   /* best effort: the system may grant less */
-    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buffer_bytes, sizeof buffer_bytes);
-    /* A short receive timeout, so the loop notices a stop request, takes era keys while the link is
-     * quiet, and looks at the time while nothing arrives (the silence alarm). */
-    struct timeval timeout = {0, RECEIVE_POLL_US};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
-
-    struct sockaddr_in local = {0};
-    local.sin_family      = AF_INET;
-    local.sin_port        = htons(port);
-    local.sin_addr.s_addr = htonl(INADDR_ANY);
-    if (bind(fd, (struct sockaddr *)&local, sizeof local) != 0) {
-        perror("bind");
-        close(fd);
-        return -1;
-    }
-    return fd;
-}
 
 /* ------------------------------------------------------------------------ */
 /* Keys                                                                     */
@@ -233,24 +200,12 @@ static void key_frame(receiver_t *receiver, const uint8_t *symbol)
 /* Delivery                                                                 */
 /* ------------------------------------------------------------------------ */
 
-/**
- * Standard output could not be written: reports it once and stops the receiver, which ends the run
- * through peer_stop (the final high-water mark, the keys wiped).  main() ignores SIGPIPE so that a
- * reader that has gone shows up here, as EPIPE, rather than killing the process.
- */
-static void stop_on_output_error(receiver_t *receiver, int err)
-{
-    if (!receiver->output_failed) {
-        receiver->output_failed = true;
-        fprintf(stderr, "cannot write the received data to standard output: %s; ending the run\n", strerror(err));
-        atomic_store(&receiver->stop_requested, true);
-    }
-}
 
 /**
- * Writes the application data of one delivered block's source symbols to
- * standard output, in order; key rows rebuilt by the erasure code are fed to
- * the reassembler (the ones that arrived were fed already).
+ * Hands the application data of one delivered block's source symbols to
+ * the output, in order (receiver_write_output: standard output in cdslink);
+ * key rows rebuilt by the erasure code are fed to the reassembler (the ones
+ * that arrived were fed already).
  *
  * Data is delivered only from a block whose every data row and repair
  * opened under an era key (PROTOCOL-edge.md 4.2).  Rows under K0 can be read
@@ -274,9 +229,7 @@ static void deliver_block(receiver_t *receiver, const uint8_t *sources[K_MAX], b
         if (type == T_APP && (key_row || !era_keyed)) {
             receiver->stats.k0_data_dropped++;     /* data in a K0 block, or in a key row: not delivered */
         } else if (type == T_APP && length > 0) {
-            if (fwrite(body, 1, length, stdout) != length) {
-                stop_on_output_error(receiver, errno);
-            }
+            receiver_write_output(receiver, body, length);
             receiver->stats.data_symbols++;
             receiver->stats.delivered_bytes += length;
         } else if (type == T_KEY && key_row) {
@@ -312,9 +265,7 @@ static void drain(receiver_t *receiver)
             break;   /* a block from before this run was joined: expected, not a loss */
         case RX_NOTHING:
             secure_zero(receiver->window.delivered, sizeof receiver->window.delivered);
-            if (fflush(stdout) != 0 || ferror(stdout)) {
-                stop_on_output_error(receiver, errno);
-            }
+            receiver_flush_output(receiver);
             return;
         }
     }
@@ -344,19 +295,17 @@ static void drain(receiver_t *receiver)
  * The count and silence alarms also wipe the era keys, which the peer's
  * counter cannot age while its packets are missing (the count alarm only if
  * no new packet of the run came meanwhile).  One alarm per STALL_ERAS eras
- * while the stall lasts.  It is printed in every build: it reveals nothing
- * about the traffic's content.
+ * while the stall lasts.  It is reported in every build (receiver_print_alarm):
+ * it reveals nothing about the traffic's content.
  */
 static void stall_alarm(receiver_t *receiver, const char *format, ...)
 {
-    char    what[160];
     va_list args;
-    va_start(args, format);
-    vsnprintf(what, sizeof what, format, args);
-    va_end(args);
     receiver->stats.stall_alarms++;
     receiver->stall_seen = receiver->seen;
-    fprintf(stderr, "ALARM stall: %s%s\n", what, receiver->have_run ? "" : " (no run of the peer adopted yet)");
+    va_start(args, format);
+    receiver_print_alarm(receiver, format, args);
+    va_end(args);
 }
 
 /** By count: called for every datagram, before anything else is done with it. */
@@ -578,11 +527,11 @@ static bool process_packet(receiver_t *receiver, const uint8_t *bytes, size_t si
 
 /**
  * One turn of the receive loop: a datagram of `size` bytes, or a poll timeout
- * if `size` is negative.  `read_clock` gives the time: now_ns in the loop,
- * the simulation's clock in the tests.  The time is read after the packet is
- * handled, which needs none.
+ * if `size` is negative.  `read_clock` gives the time: now_ns in the receive
+ * thread, the simulation's clock in the tests.  The time is read after the
+ * packet is handled, which needs none.
  */
-static void receive_turn(receiver_t *receiver, const uint8_t *bytes, ssize_t size, int64_t (*read_clock)(void))
+void receive_turn(receiver_t *receiver, const uint8_t *bytes, ssize_t size, int64_t (*read_clock)(void))
 {
     drain_keys(receiver);
     bool    fresh = size >= 0 && process_packet(receiver, bytes, (size_t)size);
@@ -594,30 +543,8 @@ static void receive_turn(receiver_t *receiver, const uint8_t *bytes, ssize_t siz
     }
 }
 
-int receiver_run(receiver_t *receiver)
-{
-    uint8_t bytes[RECEIVE_BYTES_MAX];
-
-    while (!atomic_load(&receiver->stop_requested)) {
-        ssize_t size = recv(receiver->socket_fd, bytes, sizeof bytes, 0);
-        if (size < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-            if (errno == EINTR) {
-                continue;   /* a signal: the loop condition decides */
-            }
-            if (atomic_load(&receiver->stop_requested)) {
-                break;
-            }
-            perror("recv");
-            return 1;
-        }
-        receive_turn(receiver, bytes, size, now_ns);  /* size < 0: the poll timed out */
-    }
-    secure_zero(bytes, sizeof bytes);
-    return receiver->output_failed ? 1 : 0;
-}
-
 /* ------------------------------------------------------------------------ */
-/* Starting and stopping                                                    */
+/* The silence alarm's wait                                                 */
 /* ------------------------------------------------------------------------ */
 
 int64_t receiver_silence_ns(const channel_t *channel, long peer_packets_per_second)
@@ -625,55 +552,4 @@ int64_t receiver_silence_ns(const channel_t *channel, long peer_packets_per_seco
     uint64_t pps = (uint64_t)(peer_packets_per_second > 0 ? peer_packets_per_second : preset_pps(channel));
     /* At most 3 x 255 x 65,535 x 10^9, about 5 x 10^16: no overflow. */
     return (int64_t)((uint64_t)STALL_ERAS * era_packets(channel) * NANOSECONDS_PER_SECOND / pps);
-}
-
-/** Wipes the long-term secrets the receiver was configured with. */
-static void wipe_config_secrets(receiver_t *receiver)
-{
-    secure_zero(receiver->config.psk, sizeof receiver->config.psk);
-    secure_zero(receiver->config.static_ss, sizeof receiver->config.static_ss);
-    secure_zero(receiver->config.trial_key, sizeof receiver->config.trial_key);
-}
-
-void receiver_stop(receiver_t *receiver)
-{
-    atomic_store(&receiver->stop_requested, true);   /* receiver_run() must have returned (or be about to) */
-    close(receiver->socket_fd);
-    wipe_config_secrets(receiver);
-    secure_zero(receiver->trial_stream, sizeof receiver->trial_stream);
-    secure_zero(&receiver->keys, sizeof receiver->keys);
-    secure_zero(receiver->era_keys, sizeof receiver->era_keys);
-    secure_zero(&receiver->reasm, sizeof receiver->reasm);
-    secure_zero(&receiver->window, sizeof receiver->window);   /* slots and scratch held decrypted data */
-    secure_zero(receiver->symbol, sizeof receiver->symbol);
-    secure_zero(receiver->object, sizeof receiver->object);
-}
-
-int receiver_start(receiver_t *receiver, const receiver_config_t *config)
-{
-    memset(receiver, 0, sizeof *receiver);
-    receiver->config  = *config;
-    receiver->channel = config->channel;
-    if (!rs_init(&receiver->rs, receiver->channel->k, receiver->channel->m)) {
-        fprintf(stderr, "internal error: bad erasure-code parameters\n");
-        wipe_config_secrets(receiver);   /* the copied config holds the PSK, static secret and trial key */
-        return -1;
-    }
-    atomic_init(&receiver->high, config->high);
-    atomic_init(&receiver->have_high, config->have_high);
-    atomic_init(&receiver->adoptions, 0);
-    receiver->next_trial[0] = receiver->next_trial[1] = 0;    /* the first packet of either kind may be tried */
-    receiver->trial_used    = sizeof receiver->trial_stream;  /* no keystream drawn yet */
-    receiver->alarmed_era   = UINT64_MAX;
-    receiver->stall_seen    = receiver->seen;
-    receiver->fresh_seen    = receiver->seen;
-    receiver->fresh_ns      = now_ns();                       /* the silence clock starts with the receiver */
-    receiver->silence_ns    = receiver_silence_ns(receiver->channel, config->peer_packets_per_second);
-
-    receiver->socket_fd = open_receiving_socket(config->port);
-    if (receiver->socket_fd < 0) {
-        wipe_config_secrets(receiver);
-        return -1;
-    }
-    return 0;
 }
