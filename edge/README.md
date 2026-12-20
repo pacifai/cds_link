@@ -62,6 +62,7 @@ edge/
 |---|---|
 | [`main.c`](main.c) | the command line, the feeder thread from standard input, the engine loop, the `DEBUG` statistics |
 | [`src/peer.c`](src/peer.c) | one end of the link: starts the two threads, runs the engine, owns the mailboxes and the counter files |
+| [`include/engine_io.h`](include/engine_io.h), [`src/engine_io_threads.c`](src/engine_io_threads.c) | the engine's only access to the transmit and receive sides: eight functions, one group per side, implemented with the mailboxes and atomic variables |
 | [`src/sender.c`](src/sender.c) | the transmit side's per-packet code: one sealed packet per counter, key rows from the era snapshot. No operating-system code |
 | [`src/sender_thread.c`](src/sender_thread.c) | the transmit thread: the socket and the clock, one packet sent per tick, missed ticks dropped |
 | [`src/receiver.c`](src/receiver.c) | the receive side's per-packet code: header checks, key by position and era, run adoption and the trial budgets, open, reorder window, delivery, key-frame reassembly, the stall alarms. No operating-system code |

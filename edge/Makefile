@@ -31,8 +31,9 @@ CORE     = ../core/src/exchange.c ../core/src/session.c ../core/src/session_file
 # All three platform files are always compiled; the one for the other OS is empty.
 PLATFORM = src/platform/common.c src/platform/sender_linux.c src/platform/sender_mac.c
 
-SOURCES  = main.c src/peer.c src/sender.c src/sender_thread.c src/receiver.c src/receiver_thread.c src/era.c \
-           src/channel.c src/keyframe.c src/persist.c src/stream.c src/wire.c src/block.c $(CORE) $(PLATFORM)
+SOURCES  = main.c src/peer.c src/engine_io_threads.c src/sender.c src/sender_thread.c src/receiver.c \
+           src/receiver_thread.c src/era.c src/channel.c src/keyframe.c src/persist.c src/stream.c src/wire.c \
+           src/block.c $(CORE) $(PLATFORM)
 
 all: cdslink
 

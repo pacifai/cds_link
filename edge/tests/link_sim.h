@@ -302,6 +302,8 @@ static inline node_t *node_new(role_t role, link_mode_t mode, uint64_t clock_ns,
     ring_init(&p->objects, p->object_slots, OBJECT_RING_SLOTS, sizeof(key_object_t));
     ring_init(&p->keys_ring, p->key_slots, KEY_RING_SLOTS, sizeof(era_key_t));
     snapshot_box_init(&p->box);
+    engine_io_threads_tx_init(&p->tx_io, &p->box, &p->sender);
+    engine_io_threads_rx_init(&p->rx_io, &p->keys_ring, &p->objects, &p->receiver);
 
     if (!session_identity((const uint8_t *)PASSPHRASE, strlen(PASSPHRASE), role, mode, &p->id)) {
         fprintf(stderr, "cannot derive the identity keys\n");

@@ -89,21 +89,22 @@ MODS_exchange = exchange
 MODS_era      = era exchange schedule channel keyframe session
 MODS_persist  = persist
 # test_receiver.c, like test_threats.c, #includes peer.c and the sender's and receiver's sources (link_sim.h).
-MODS_receiver = era exchange schedule channel keyframe session session_file block stream wire persist \
-                platform/common platform/sender_linux platform/sender_mac
+MODS_receiver = engine_io_threads era exchange schedule channel keyframe session session_file block stream wire \
+                persist platform/common platform/sender_linux platform/sender_mac
 # test_golden.c likewise.
 MODS_golden   = $(MODS_receiver)
 # test_modes.c #includes main.c itself (to reach its command-line parser), so it links the rest of the program.
-MODS_modes    = peer sender sender_thread receiver receiver_thread era channel keyframe persist stream wire block \
-                exchange session session_file schedule platform/common platform/sender_linux platform/sender_mac
+MODS_modes    = peer engine_io_threads sender sender_thread receiver receiver_thread era channel keyframe persist \
+                stream wire block exchange session session_file schedule \
+                platform/common platform/sender_linux platform/sender_mac
 # (the platform files let it check for real-time priority, as the peer will, before the tests that need it)
 MODS_link     = wire session exchange schedule channel block stream keyframe era persist \
                 platform/common platform/sender_linux platform/sender_mac
 MODS_scale    =
 # test_threats.c #includes peer.c and the sender's and receiver's sources itself (to reach their per-packet
 # functions): SIM_SOURCES, the files link_sim.h #includes.
-MODS_threats  = era exchange schedule channel keyframe session session_file block stream wire persist \
-                platform/common platform/sender_linux platform/sender_mac
+MODS_threats  = engine_io_threads era exchange schedule channel keyframe session session_file block stream wire \
+                persist platform/common platform/sender_linux platform/sender_mac
 SIM_SOURCES   = $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/sender_thread.c $(SRC)/src/receiver.c \
                 $(SRC)/src/receiver_thread.c
 
@@ -192,8 +193,8 @@ test_modes_on: test_modes.c $(call modpath,$(MODS_modes)) $(HEADERS) $(LIBCRYPTO
 	$(CC) $(CFLAGS) $(CLASSICAL_ON) -DEXPECT_CLASSICAL_MODE=1 $(LDFLAGS) $< $(call modpath,$(MODS_modes)) $(LIBCRYPTO) -o $@ -lm
 
 # The program under test (one end of the link), built here from its sources.
-LINK_SOURCES = $(SRC)/main.c $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/sender_thread.c \
-               $(SRC)/src/receiver.c $(SRC)/src/receiver_thread.c $(SRC)/src/era.c \
+LINK_SOURCES = $(SRC)/main.c $(SRC)/src/peer.c $(SRC)/src/engine_io_threads.c $(SRC)/src/sender.c \
+               $(SRC)/src/sender_thread.c $(SRC)/src/receiver.c $(SRC)/src/receiver_thread.c $(SRC)/src/era.c \
                $(SRC)/src/channel.c $(SRC)/src/keyframe.c $(SRC)/src/persist.c $(SRC)/src/stream.c \
                $(SRC)/src/wire.c $(SRC)/src/block.c \
                $(CORE)/src/exchange.c $(CORE)/src/session.c $(CORE)/src/session_file.c $(CORE)/src/schedule.c \

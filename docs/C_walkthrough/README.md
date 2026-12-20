@@ -49,6 +49,7 @@
 | File | What it holds |
 |---|---|
 | [`edge/include/ring.h`](../../edge/include/ring.h) | the SPSC ring and the triple-buffered snapshot box between the threads |
+| [`edge/include/engine_io.h`](../../edge/include/engine_io.h) | the eight functions that are the engine's only access to the other two threads |
 | [`edge/src/stream.c`](../../edge/src/stream.c) | the lock-free byte ring from the feeder to the transmit thread |
 | [`edge/src/persist.c`](../../edge/src/persist.c) | the counter and high-water files, written atomically |
 

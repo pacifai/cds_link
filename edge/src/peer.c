@@ -2,6 +2,10 @@
  * peer.c -- see peer.h.  The engine of PROTOCOL-edge.md section 6, and the
  * glue that starts and stops the two other threads.
  *
+ * peer_step and the functions it calls reach the transmit and receive
+ * sides only through engine_io.h, never through a mailbox or a field of
+ * the sender or receiver.
+ *
  * Ordered for a reader: the public functions first, then what the engine
  * does each step, then the steps of starting up, small utilities last.
  */
@@ -13,6 +17,7 @@
 
 #include "bytes.h"
 #include "constants.h"
+#include "engine_io.h"
 #include "peer.h"
 #include "persist.h"
 #include "platform.h"
@@ -55,7 +60,8 @@ static uint64_t wall_clock_ns(void);
  *                           check they can work together (no secrets yet,
  *                           so a failure here has nothing to clean up)
  *   2. init_shared_state    the stop flags, the two mailboxes between the
- *                           engine and the receive thread, the snapshot box
+ *                           engine and the receive thread, the snapshot box,
+ *                           and the engine's two handles on them (engine_io.h)
  *   3. load_identity        the long-term secrets (PSK, ML-KEM identities)
  *   4. start_run_keys       a fresh run id, this run's root and K0, the engine
  *   5. prepare_first_era    the first counter (counter file reserved ahead,
@@ -115,9 +121,9 @@ int peer_start(peer_t *peer, const peer_config_t *config)
  */
 void peer_step(peer_t *peer)
 {
-    engine_retire(&peer->engine, atomic_load(&peer->sender.tx_era));
-    follow_peer_run(peer, atomic_load(&peer->receiver.adoptions));   /* before preparing: no era to a dead run's EK */
-    engine_set_clock(&peer->engine, prepare_clock(peer, atomic_load(&peer->sender.tx_counter)));
+    engine_retire(&peer->engine, engine_io_tx_era(&peer->tx_io));
+    follow_peer_run(peer, engine_io_rx_adoptions(&peer->rx_io));   /* before preparing: no era to a dead run's EK */
+    engine_set_clock(&peer->engine, prepare_clock(peer, engine_io_tx_counter(&peer->tx_io)));
     take_objects(peer);
     prepare_ahead(peer);
     keep_counter_reserved(peer);
@@ -196,7 +202,7 @@ void peer_stop(peer_t *peer)
 static void take_objects(peer_t *peer)
 {
     key_object_t obj;
-    while (ring_take(&peer->objects, &obj)) {
+    while (engine_io_take_key_object(&peer->rx_io, &obj)) {
         peer->stats.objects++;
         follow_peer_run(peer, obj.run_epoch);
         if (obj.run_epoch < peer->engine_epoch) {
@@ -213,7 +219,7 @@ static void take_objects(peer_t *peer)
             memcpy(key.run_id, obj.run_id, RUN_ID_BYTES);
             key.era = obj.num;
             if (engine_on_peer_ct(&peer->engine, obj.bytes, obj.length, obj.peer_root, key.key)) {
-                if (ring_put(&peer->keys_ring, &key)) {
+                if (engine_io_put_era_key(&peer->rx_io, &key)) {
                     peer->stats.keys_delivered++;
                 } else {
                     /* The key is lost: the receive thread, which empties this mailbox between packets, has
@@ -236,8 +242,8 @@ static void take_objects(peer_t *peer)
  */
 static void prepare_ahead(peer_t *peer)
 {
-    uint64_t tx_era      = atomic_load(&peer->sender.tx_era);
-    uint64_t tx_counter  = atomic_load(&peer->sender.tx_counter);
+    uint64_t tx_era      = engine_io_tx_era(&peer->tx_io);
+    uint64_t tx_counter  = engine_io_tx_counter(&peer->tx_io);
     uint64_t boundary    = (peer->prepared_era + 1) * era_packets(peer->send_channel);   /* where the next era starts */
     bool     behind      = tx_era > peer->prepared_era;
     bool     soon        = tx_counter + (uint64_t)PREPARE_AHEAD_BLOCKS * peer->send_channel->m >= boundary;
@@ -270,7 +276,7 @@ static bool publish_era(peer_t *peer, uint64_t era)
     } else if (!engine_prepare(&peer->engine, era, keygen_seeds, encaps_seeds, &snapshot)) {
         peer->stats.prepare_failed++;       /* ML-KEM rejected the seeds: the next step tries again */
     } else {
-        snapshot_box_write(&peer->box, &snapshot);
+        engine_io_publish_snapshot(&peer->tx_io, &snapshot);
         peer->prepared_era = era;
         peer->stats.eras_prepared++;
         ok = true;
@@ -301,7 +307,7 @@ static void keep_counter_reserved(peer_t *peer)
     if (peer->config.counter_file == NULL) {
         return;
     }
-    uint64_t next = atomic_load(&peer->sender.tx_counter);
+    uint64_t next = engine_io_tx_counter(&peer->tx_io);
     /* Written as a sum, not reserved_to - next: if writes keep failing, next can pass
      * reserved_to (the transmit thread then stops sending), and the difference would wrap. */
     if (next + COUNTER_RESERVE / 2 >= peer->reserved_to) {
@@ -312,7 +318,7 @@ static void keep_counter_reserved(peer_t *peer)
                                " (the transmit thread sends nothing past the reserve until it can be written)");
         } else {
             peer->reserved_to = to;
-            atomic_store(&peer->sender.counter_limit, to);   /* only now may transmit use these counters */
+            engine_io_raise_counter_limit(&peer->tx_io);   /* by one reserve: only now may transmit use these counters */
             peer->stats.counter_reservations++;
         }
     }
@@ -324,11 +330,11 @@ static void keep_counter_reserved(peer_t *peer)
  */
 static void persist_high_water(peer_t *peer, bool force)
 {
-    if (peer->config.high_water_file == NULL || !atomic_load(&peer->receiver.have_high)) {
+    uint64_t high;
+    if (peer->config.high_water_file == NULL || !engine_io_rx_high(&peer->rx_io, &high)) {
         return;
     }
-    uint64_t high      = atomic_load(&peer->receiver.high);
-    uint64_t adoptions = atomic_load(&peer->receiver.adoptions);
+    uint64_t adoptions = engine_io_rx_adoptions(&peer->rx_io);
     uint64_t era       = high / era_packets(peer->recv_channel);
     bool     due       = force || adoptions != peer->adoptions_seen || !peer->have_high_persisted
                          || era != peer->high_persisted_era;
@@ -632,7 +638,10 @@ static void *receive_thread(void *arg)
     return NULL;
 }
 
-/** Sets up the engine-side state shared with the other threads: stop flags, mailboxes, the snapshot box. */
+/**
+ * Sets up the engine-side state shared with the other threads: stop flags, mailboxes, the snapshot box,
+ * and the engine's two handles on them (engine_io.h).
+ */
 static void init_shared_state(peer_t *peer)
 {
     atomic_init(&peer->stop_requested, false);
@@ -641,6 +650,8 @@ static void init_shared_state(peer_t *peer)
     ring_init(&peer->objects, peer->object_slots, OBJECT_RING_SLOTS, sizeof(key_object_t));
     ring_init(&peer->keys_ring, peer->key_slots, KEY_RING_SLOTS, sizeof(era_key_t));
     snapshot_box_init(&peer->box);
+    engine_io_threads_tx_init(&peer->tx_io, &peer->box, &peer->sender);
+    engine_io_threads_rx_init(&peer->rx_io, &peer->keys_ring, &peer->objects, &peer->receiver);
 }
 
 /** Prints the running configuration, and a warning for each testing-only option in use. */

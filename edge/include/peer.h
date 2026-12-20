@@ -14,7 +14,8 @@
  *
  * The transmit thread never waits; the receive thread does one AEAD per
  * packet (and two HKDFs within a budget); the engine does all other key work
- * and talks to both through lock-free mailboxes.  See src/peer.c.
+ * and talks to both through lock-free mailboxes, using only the functions
+ * of engine_io.h.  See src/peer.c.
  */
 
 #ifndef PEER_H
@@ -25,6 +26,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "engine_io.h"
+#include "engine_io_threads.h"
 #include "era.h"
 #include "receiver.h"
 #include "ring.h"
@@ -96,6 +99,8 @@ typedef struct {
     era_key_t        key_slots[KEY_RING_SLOTS];
     ring_t           objects;          /* receive thread -> engine                                 */
     ring_t           keys_ring;        /* engine -> receive thread                                 */
+    engine_io_tx_t   tx_io;            /* the engine's handle on the transmit thread (engine_io.h)  */
+    engine_io_rx_t   rx_io;            /* the engine's handle on the receive thread                */
     sender_t         sender;
     bool             sender_started;   /* sender_start() succeeded and sender_stop() is still due  */
     receiver_t       receiver;

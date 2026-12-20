@@ -33,7 +33,7 @@ Eighteen of the twenty decisions are taken, including the board (an AMD ZCU106) 
 
 | Phase | Work | Complete when | Status |
 | --- | --- | --- | --- |
-| **0. Prepare the C** | Changes to the C, the spec and the Lean models that change no packet ([steps below](#phase-0-step-by-step)) | All existing tests pass and no packet has changed | In progress: 5 of 8 steps done (step 5 not yet committed) |
+| **0. Prepare the C** | Changes to the C, the spec and the Lean models that change no packet ([steps below](#phase-0-step-by-step)) | All existing tests pass and no packet has changed | In progress: 6 of 8 steps done |
 | **1. Primitives** | ChaCha20, Poly1305, the AEAD, GF(2^8), Reed-Solomon encode and decode, SHA-256, HKDF. A check in Vivado of the transceiver clocks (decision 19) | Level 1 passes. Cycle counts are measured and this plan's estimates updated. The clocks are confirmed or decision 19 changed | Not started |
 | **2. Wire, blocks, key frames, Ethernet** | Header and symbol, seal and open, the transmit block, the reorder window, key-frame reassembly, the fixed-rate links, the application FIFOs, the two Ethernet halves, the receive queue | Level 2 passes | Not started |
 | **3. The two diodes** | `tick_timer`, `sender`, `receiver`, `rx_era_keys`, `rx_stall`, `rx_flood`, `rx_trial`, the two register blocks, and the top-level modules `tx_diode` and `rx_diode` | Level 3 passes in all three pairings, and the isolation check passes | Not started |
@@ -60,8 +60,8 @@ Phase 0 changes the C, the spec and the Lean models, and no packet. The steps ar
 | 2 | **Name the HKDF labels in `kdf.h`.** They were string literals inside `kdf.c`, where `gen_pkg.c` could not use them | Done |
 | 3 | **Separate reading key files from parsing them.** `session_file.c` now does all the file access, and `session.c` only parses. The firmware has no file system | Done |
 | 4 | **Estimate the engine's time per era on an Arm core** ([Time per era](#time-per-era-in-the-engine)). The estimate fits the enclave end, and the FPGA part was chosen on that basis (decision 1). It must still be measured on a real Cortex-A53, such as a Raspberry Pi 3 or the board itself, before Phase 5 builds the external end | Done (estimate) |
-| 5 | **Split `sender.c` and `receiver.c`.** They now hold only the per-packet code, with no operating-system code, and that is what each diode copies. `sender_thread.c` and `receiver_thread.c` hold the sockets, threads, clock and printing. The receive path hands its delivered bytes and its alarms to three functions that `receiver_thread.c` implements with standard output and standard error | Done (uncommitted) |
-| 6 | **Add `engine_io.h`**, with a threads implementation, and change `peer_step` to use it. Its functions are in two groups, one per diode. After this step the engine reaches the transmit and receive code only through this header | To do |
+| 5 | **Split `sender.c` and `receiver.c`.** They now hold only the per-packet code, with no operating-system code, and that is what each diode copies. `sender_thread.c` and `receiver_thread.c` hold the sockets, threads, clock and printing. The receive path hands its delivered bytes and its alarms to three functions that `receiver_thread.c` implements with standard output and standard error | Done |
+| 6 | **Add `engine_io.h`**, with a threads implementation (`engine_io_threads.c`). Its eight functions are in two groups, one per diode, and each is one register or port of the register map. `peer_step` and the functions it calls now reach the transmit and receive code only through them. The counter limit can only be raised by one reserve at a time, as decision 14 requires. Start-up (`peer_start`) still sets up the two sides directly | Done |
 | 7 | **Specify and model the fixed-rate links.** Add the rules to PROTOCOL-edge.md 6.3. Write the Lean model `formal/CdsLink/Links.lean`. Then write the C model that the link simulator uses behind `engine_io.h`, which also dates key objects by slot count as the FPGA does. The simulator can then run with the mailboxes (as `cdslink` does, and as `test_golden` does) or with the model. Finally, choose the queue lengths by running the hold-up scenario on the model | To do |
 | 8 | **Write `gen_pkg.c` and `SPEC/REGISTERS-edge.md`** | To do |
 
@@ -682,9 +682,8 @@ edge/fpga/
 
 New files and changes outside `edge/fpga/`:
 
-- `edge/include/engine_io.h` and `edge/src/engine_io_threads.c`
 - the rules of the fixed-rate links in PROTOCOL-edge.md 6.3, and their C model next to `edge/tests/link_sim.h`
 - `SPEC/REGISTERS-edge.md`
 - `.hex` output from `core/primitives/tests/gen_vectors.py`
 - `formal/CdsLink/Links.lean` and `Store.lean`, each with a section in `formal/README.md`
-- done: `core/src/session_file.c`, the `KDF_LABEL_` names in `kdf.h`, `edge/tests/test_golden.c`, and `edge/src/sender_thread.c` and `receiver_thread.c`
+- done: `core/src/session_file.c`, the `KDF_LABEL_` names in `kdf.h`, `edge/tests/test_golden.c`, `edge/src/sender_thread.c` and `receiver_thread.c`, and `edge/include/engine_io.h` with `engine_io_threads.h` and `edge/src/engine_io_threads.c`
