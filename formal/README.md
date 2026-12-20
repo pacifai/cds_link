@@ -10,10 +10,10 @@ Machine-checked proofs, in Lean 4, of the properties claimed by [SPEC/PROTOCOL-e
 ```
 cd formal
 ~/.elan/bin/lake build                          # Lean 4.36.0, pinned in lean-toolchain; about 10 s
-~/.elan/bin/lake env lean scripts/axioms.lean   # the axioms behind each of the 153 main theorems
+~/.elan/bin/lake env lean scripts/axioms.lean   # the axioms behind each of the 161 main theorems
 ```
 
-or `make proofs` from the repository's top directory.  Of the 153 main theorems, 108 are the edge link's and 45 the guard's.
+or `make proofs` from the repository's top directory.  Of the 161 main theorems, 116 are the edge link's and 45 the guard's.
 
 What the modeling found ([Findings](#findings) has the full list):
 
@@ -27,8 +27,8 @@ What the modeling found ([Findings](#findings) has the full list):
 formal/
 ├── README.md               this file
 ├── CdsLink.lean            the library's root: imports every file below
-├── CdsLink/                the edge link: Carousel, Counter, Delivery, Exfil, KeySchedule, Params,
-│   │                       Position, Replay, Symbolic, Window (one section each below)
+├── CdsLink/                the edge link: Carousel, Counter, Delivery, Exfil, KeySchedule, Links,
+│   │                       Params, Position, Replay, Symbolic, Window (one section each below)
 │   └── Guard/              the guard: Governor, Inbound, KeySwitch, Nonce, Params, Tunnel
 ├── scripts/
 │   ├── axioms.lean         prints the axioms behind every main theorem; fails on any but the standard three
@@ -82,6 +82,19 @@ PROTOCOL-edge.md 2, 4.1, 4.2.
 - The era-key table returns only the requested era's key.  After a packet of era `e` it **holds nothing from an era `≤ e - 4`** (`eraKey_retired`).
 - **The receiver's key choice is exact**, except for the `not_ready` case (`key_choice_exact`).
 - The sender puts **no application data in a key row or under `K0`** (`no_app_under_K0`).
+
+### [`Links.lean`](CdsLink/Links.lean)
+
+PROTOCOL-edge.md 6.3, the fixed-rate links that join the engine to each diode on the FPGA.  A link has a queue on each side and carries one message or one decoy per slot of 1 ms.  The model takes any interleaving of puts by the sending side, slots, and takes by the receiving side.
+
+- **Messages arrive in order, and none arrives twice** (`in_order`).
+- **Every message put is taken, waiting or lost, exactly once** (`accounted`).  A message is lost only at a full queue, and the one lost is the oldest waiting there (`lost_only_when_full`).  When the sending side puts at most one message per slot, its own queue never fills, so the only losses are at the receiving queue (`paced_loses_only_at_receiver`).
+- **A message waits at most one slot, plus one slot for each message ahead of it** (`waits_at_most`).
+- **The sending side sees nothing of the receiving side** (`takes_invisible`): its queue, what each slot carried and what it dropped are the same wherever the takes fall, and whatever the receiving queue's length.
+- **A key object dated by slot count is dated to within two slots** (`dated_within_two_slots`): less than two slots before, and less than one after, the moment `cdslink` reads the transmit counter, whatever the phase of the receive diode's slot clock.
+- **The links fit in the room `KEEP_DK` leaves** (`keep_dk_margin_with_links`): the inequality of 4.1 holds at both presets with 400 slots (0.4 s) added to its right side.
+
+Not modeled: the snapshot's pieces (a snapshot is one message here), the sampling of the status values, and the slot clocks themselves.  `dated_within_two_slots` takes as given that the transmit counter the engine reads is less than one slot old.  That a date two slots off costs at most the two slots that `keep_dk_margin_with_links` allows for is the same real-time argument as for `keep_dk_margin` (see the assumptions below).
 
 ### [`Params.lean`](CdsLink/Params.lean)
 

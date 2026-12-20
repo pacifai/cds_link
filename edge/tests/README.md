@@ -36,6 +36,10 @@ tests/
 ├── bench_link.c    processor time per packet and per era's key exchange (a measurement)
 ├── demo_record.c   records the scenarios of the edge replay demo (demos/edge/data)
 ├── link_sim.h      both ends of the link in one process, for test_threats, bench_link and demo_record
+├── engine_io_links.h, engine_io_links.c
+│                   the model of the FPGA's fixed-rate links: engine_io.h implemented with a queue on
+│                   each side of each link and one message per 1 ms slot (PROTOCOL-edge.md 6.3)
+├── links_holdup.c  what a held-up engine costs for each length of the links' queues (a measurement)
 └── interop.sh      the C peer against the Python reference in ../../ref_python
 ```
 
@@ -178,7 +182,11 @@ make threats
 make threats THREATS_ARGS="--offline"        # without the live scenarios
 THREATS_VERBOSE=1 make threats               # also the receivers' alarms and the peers' reports
 make CLASSICAL=1 threats                     # classical mode: two more documented gaps
+make threats-links                           # the offline scenarios on the model of the fixed-rate links
+make links-holdup                            # what a held-up engine costs, by queue length
 ```
+
+**On the link model.**  `make threats-links` builds the same `test_threats.c` with `-DENGINE_IO_LINKS`, so the engine reaches the two diodes through [`engine_io_links.c`](engine_io_links.c) in place of the mailboxes: one message per 1 ms slot on each link, a queue on each side, the oldest message dropped when a queue is full, status values sampled once per slot, and key objects dated by the receive diode's slot count.  `LINKS_OBJECT_QUEUE` and `LINKS_KEY_QUEUE` in the environment set the two queue lengths.  The verdicts are the same as on the mailboxes.  Where a scenario steps an engine by hand while the simulated time stands still, the simulator lets a slot of that end's links pass around the step, so that what the step is meant to pick up or hand on can cross.
 
 ## Per-packet benchmark (`make bench-link`)
 

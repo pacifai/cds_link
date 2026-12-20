@@ -145,6 +145,15 @@ open CdsLink
 #audit Exfil.gate_bound
 #audit Exfil.gate_rate
 
+#audit Links.in_order
+#audit Links.accounted
+#audit Links.lost_only_when_full
+#audit Links.paced_loses_only_at_receiver
+#audit Links.waits_at_most
+#audit Links.takes_invisible
+#audit Links.dated_within_two_slots
+#audit Links.keep_dk_margin_with_links
+
 -- The guard (protocol version 10)
 open CdsLink.Guard
 #audit Params.cell_layout

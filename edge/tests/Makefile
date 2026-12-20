@@ -13,6 +13,11 @@
 #                     per adversary capability; 27 simulate both ends in this process (link_sim.h), 2 run
 #                     two real peers (cdslink_dbg) over loopback.  Not part of `make test`.
 #                     THREATS_ARGS passes options, e.g. THREATS_ARGS="--offline"
+#   make threats-links  the threat suite's 27 simulated scenarios again, with the engine joined to the two
+#                     diodes by the model of the FPGA's fixed-rate links (engine_io_links.c) in place of
+#                     the mailboxes.  Not part of `make test`; part of the top directory's `make tests`
+#   make links-holdup what an end loses when its engine is held up, for each length of the links' queues,
+#                     and with the mailboxes for comparison (links_holdup.c): a measurement
 #   make bench-link   processor time per packet (send, receive, receive with 10 % loss) and per era's key
 #                     exchange, both ends in this process: Table 3 of Overview.pptx for the C (Table 1
 #                     with CLASSICAL=1), the counterpart of ref_python/link_tests.py bench
@@ -147,6 +152,30 @@ threats: test_threats $(PEER_DBG)
 
 test_threats test_receiver test_receiver_asan test_golden test_golden_asan: $(SIM_SOURCES)
 
+# The threat suite again, with the engine joined to the two diodes by the model of the FPGA's fixed-rate links
+# (engine_io_links.c) in place of the mailboxes.  Offline only: the live scenarios run cdslink itself.
+MODS_threats_links = $(filter-out engine_io_threads,$(MODS_threats))
+threats-links: test_threats_links $(PEER_DBG)
+	./test_threats_links ./$(PEER_DBG) --offline $(MODE_ARG) $(THREATS_ARGS)
+
+# What a held-up engine costs for each queue length, on the link model, and on the mailboxes for comparison.
+links-holdup: links_holdup links_holdup_mailboxes
+	./links_holdup_mailboxes $(MODE_ARG)
+	./links_holdup $(MODE_ARG)
+
+links_holdup: links_holdup.c engine_io_links.c engine_io_links.h $(SIM_SOURCES) \
+              $(call modpath,$(MODS_threats_links)) $(HEADERS) $(LIBCRYPTO)
+	$(CC) $(CFLAGS) -DENGINE_IO_LINKS $(LDFLAGS) $< engine_io_links.c $(call modpath,$(MODS_threats_links)) \
+	    $(LIBCRYPTO) -o $@ -lm
+
+links_holdup_mailboxes: links_holdup.c $(SIM_SOURCES) $(call modpath,$(MODS_threats)) $(HEADERS) $(LIBCRYPTO)
+	$(CC) $(CFLAGS) $(LDFLAGS) $< $(call modpath,$(MODS_threats)) $(LIBCRYPTO) -o $@ -lm
+
+test_threats_links: test_threats.c engine_io_links.c engine_io_links.h $(SIM_SOURCES) \
+                    $(call modpath,$(MODS_threats_links)) $(HEADERS) $(LIBCRYPTO)
+	$(CC) $(CFLAGS) -DENGINE_IO_LINKS $(LDFLAGS) $< engine_io_links.c $(call modpath,$(MODS_threats_links)) \
+	    $(LIBCRYPTO) -o $@ -lm
+
 bench-link: bench_link
 	./bench_link $(MODE_ARG) $(BENCH_ARGS)
 
@@ -214,7 +243,7 @@ cdslink_classical_dbg: $(LINK_SOURCES) $(HEADERS) $(LIBCRYPTO)
 	$(CC) $(CFLAGS) $(CLASSICAL_ON) -DDEBUG $(LDFLAGS) $(LINK_SOURCES) $(LIBCRYPTO) -o $@
 
 clean:
-	rm -rf $(UNIT_BINS) $(ASAN_BINS) $(TSAN_BINS) test_link test_scale test_threats bench_link demo_record \
+	rm -rf $(UNIT_BINS) $(ASAN_BINS) $(TSAN_BINS) test_link test_scale test_threats test_threats_links links_holdup links_holdup_mailboxes bench_link demo_record \
 	       cdslink cdslink_dbg cdslink_classical cdslink_classical_dbg *.dSYM
 
-.PHONY: all test unit link interop scale threats bench-link demo-data asan tsan clean force $(UNIT_TESTS)
+.PHONY: all test unit link interop scale threats threats-links links-holdup bench-link demo-data asan tsan clean force $(UNIT_TESTS)

@@ -17,6 +17,9 @@
  *   cdslink    engine_io_threads.h, src/engine_io_threads.c: the mailboxes
  *              of ring.h and atomic variables, shared with the transmit
  *              and receive threads
+ *   the tests  tests/engine_io_links.h, tests/engine_io_links.c: a model
+ *              of the FPGA's fixed-rate links (PROTOCOL-edge.md 6.3), which
+ *              peer.h selects when ENGINE_IO_LINKS is defined
  *   the FPGA   (not yet written) memory-mapped registers, one block per
  *              diode; to test the RTL, a bridge to its simulation
  *              (docs/FPGA-PLAN-edge.md)

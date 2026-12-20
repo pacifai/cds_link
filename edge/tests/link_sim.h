@@ -12,6 +12,11 @@
  * reads the clock (the silence alarm); the real loop's poll timeouts happen
  * only where a scenario calls node_idle().
  *
+ * The engine reaches the other two parts through engine_io.h.  By default
+ * that is cdslink's implementation, the mailboxes (engine_io_threads.c).
+ * Built with -DENGINE_IO_LINKS it is the model of the FPGA's fixed-rate
+ * links (engine_io_links.c), whose slots node_links() keeps up to date.
+ *
  * Shared by the threat suite (test_threats.c), the per-packet benchmark
  * (bench_link.c), the demo recorder (demo_record.c) and the receive path's
  * unit test (test_receiver.c).  Include it once per program, after the system
@@ -259,6 +264,12 @@ typedef struct {
     ct_record_t     cts[CT_RECORDS];   /* the CT(g) objects it sent, by era g                      */
     const uint64_t *clock;             /* the simulated time its receive path reads (sim_new and
                                           sim_replace set it); NULL: always 0, so no silence alarm */
+#ifdef ENGINE_IO_LINKS
+    uint64_t        links_ahead_ns;    /* how far its links' time is ahead of the simulated time   */
+    uint64_t        stepped_ns;        /* the simulated time of its engine's last step              */
+    bool            stepped;           /* its engine has stepped                                    */
+    bool            slot_after_step;   /* a slot has passed since that step                         */
+#endif
 } node_t;
 
 /**
@@ -302,8 +313,14 @@ static inline node_t *node_new(role_t role, link_mode_t mode, uint64_t clock_ns,
     ring_init(&p->objects, p->object_slots, OBJECT_RING_SLOTS, sizeof(key_object_t));
     ring_init(&p->keys_ring, p->key_slots, KEY_RING_SLOTS, sizeof(era_key_t));
     snapshot_box_init(&p->box);
+#ifdef ENGINE_IO_LINKS
+    engine_io_links_tx_init(&p->tx_io, &p->box, &p->sender, clock_ns);
+    engine_io_links_rx_init(&p->rx_io, &p->keys_ring, &p->objects, &p->receiver, &p->tx_io,
+                            preset_pps(send_preset), clock_ns);
+#else
     engine_io_threads_tx_init(&p->tx_io, &p->box, &p->sender);
     engine_io_threads_rx_init(&p->rx_io, &p->keys_ring, &p->objects, &p->receiver);
+#endif
 
     if (!session_identity((const uint8_t *)PASSPHRASE, strlen(PASSPHRASE), role, mode, &p->id)) {
         fprintf(stderr, "cannot derive the identity keys\n");
@@ -345,7 +362,11 @@ static inline node_t *node_new(role_t role, link_mode_t mode, uint64_t clock_ns,
     atomic_init(&rx->adoptions, 0);
     atomic_init(&rx->stop_requested, false);
     rx->config.peer_packets_per_second = preset_pps(recv_preset);
+#ifdef ENGINE_IO_LINKS
+    rx->config.own_counter             = &p->rx_io.slot;       /* the receive diode stamps its own slot count */
+#else
     rx->config.own_counter             = &p->sender.tx_counter;
+#endif
     /* The key of the trials' spacing, deterministic: from the run id, so the simulator's random stream,
      * and with it every scenario's key material, is what it was before the spacing was random. */
     memcpy(rx->config.trial_key, p->keys.run_id, RUN_ID_BYTES);
@@ -381,6 +402,9 @@ static inline node_t *node_new(role_t role, link_mode_t mode, uint64_t clock_ns,
         fprintf(stderr, "internal error: bad erasure-code parameters\n");
         exit(2);
     }
+#ifdef ENGINE_IO_LINKS
+    engine_io_links_tx_start(&p->tx_io);                      /* the first snapshot crosses before the first packet */
+#endif
     prepare(s, p->first_counter);
     return n;
 }
@@ -422,6 +446,24 @@ static inline bool node_drained(node_t *n)
 }
 
 /**
+ * With the link model, handles every slot boundary of the end's two diodes
+ * up to its simulated time.  Called before anything reads or changes either
+ * side of a link.  With the mailboxes, does nothing.
+ *
+ * @param n  the end
+ */
+static inline void node_links(node_t *n)
+{
+#ifdef ENGINE_IO_LINKS
+    uint64_t now_ns = (n->clock != NULL ? *n->clock : 0) + n->links_ahead_ns;
+    engine_io_links_tx_tick(&n->peer.tx_io, now_ns);
+    engine_io_links_rx_tick(&n->peer.rx_io, now_ns);
+#else
+    (void)n;
+#endif
+}
+
+/**
  * One tick of the transmit thread: the packet prepared for this counter goes
  * out, the stream is topped up from what was fed, and the next packet is
  * prepared.
@@ -431,6 +473,7 @@ static inline bool node_drained(node_t *n)
  */
 static inline void node_send(node_t *n, uint8_t *out)
 {
+    node_links(n);
     sender_t *s = &n->peer.sender;
     uint64_t  c = atomic_load(&s->tx_counter);
     memcpy(out, s->packet, s->channel->packet_bytes);
@@ -465,6 +508,7 @@ static inline int64_t sim_now_ns(void)
  */
 static inline void node_receive(node_t *n, const uint8_t *packet, size_t size)
 {
+    node_links(n);
     sim_sink = &n->got;
     sim_time = n->clock;
     receive_turn(&n->peer.receiver, packet, (ssize_t)size, sim_now_ns);
@@ -479,6 +523,7 @@ static inline void node_receive(node_t *n, const uint8_t *packet, size_t size)
  */
 static inline void node_idle(node_t *n)
 {
+    node_links(n);
     sim_sink = &n->got;
     sim_time = n->clock;
     receive_turn(&n->peer.receiver, NULL, -1, sim_now_ns);
@@ -489,11 +534,33 @@ static inline void node_idle(node_t *n)
  * One pass of an end's engine; also remembers the CT object it prepared for
  * the next era, for the scenarios that attack it (see ct_record()).
  *
+ * With the link model, a step taken while the simulated time stands still
+ * (a scenario stepping the engine by hand) still takes a slot of the end's
+ * links: one slot passes before the first such step and one after each, so
+ * that what the step is meant to pick up or hand on can cross.
+ *
  * @param n  the end
  */
 static inline void node_step(node_t *n)
 {
+#ifdef ENGINE_IO_LINKS
+    uint64_t sim_ns = n->clock != NULL ? *n->clock : 0;
+    bool     still  = n->stepped && n->stepped_ns == sim_ns;
+    if (still && !n->slot_after_step) {
+        n->links_ahead_ns += LINKS_SLOT_NS;
+    }
+    node_links(n);
     peer_step(&n->peer);
+    n->slot_after_step = still;
+    if (still) {
+        n->links_ahead_ns += LINKS_SLOT_NS;
+        node_links(n);
+    }
+    n->stepped    = true;
+    n->stepped_ns = sim_ns;
+#else
+    peer_step(&n->peer);
+#endif
     engine_t *e = &n->peer.engine;
     if (e->sch.have_next) {
         ct_record_t *r = &n->cts[e->sch.next_era % CT_RECORDS];
@@ -614,7 +681,8 @@ static inline size_t current_ek(node_t *n, uint8_t ek[EX_EK_PQ_BYTES], uint64_t 
 /**
  * Puts a key object in an end's mailbox to its engine, as if its reassembler
  * had just completed it under the current peer run.  Dropped if the mailbox
- * is full.
+ * is full.  With the link model it goes straight into the engine's queue,
+ * whose oldest object is dropped if the queue is full.
  *
  * @param n       the end
  * @param kind    K_EK or K_CT
@@ -630,12 +698,20 @@ static inline void inject_object(node_t *n, uint8_t kind, uint64_t num, const ui
     memcpy(obj.run_id, rx->keys.run_id, RUN_ID_BYTES);
     memcpy(obj.peer_root, rx->keys.root, 32);
     obj.run_epoch     = atomic_load(&rx->adoptions);
+#ifdef ENGINE_IO_LINKS
+    obj.heard_counter = atomic_load(&n->peer.rx_io.slot);
+#else
     obj.heard_counter = atomic_load(&n->peer.sender.tx_counter);
+#endif
     obj.kind          = kind;
     obj.num       = num;
     obj.length    = (uint16_t)length;
     memcpy(obj.bytes, bytes, length);
+#ifdef ENGINE_IO_LINKS
+    engine_io_links_hand_object(&n->peer.rx_io, &obj);       /* straight to the engine: no slot to wait for */
+#else
     ring_put(&n->peer.objects, &obj);
+#endif
 }
 
 /* ------------------------------------------------------------------------ */

@@ -27,7 +27,11 @@
 #include <stdint.h>
 
 #include "engine_io.h"
+#ifdef ENGINE_IO_LINKS
+#include "engine_io_links.h"     /* tests only: the model of the FPGA's fixed-rate links (tests/) */
+#else
 #include "engine_io_threads.h"
+#endif
 #include "era.h"
 #include "receiver.h"
 #include "ring.h"

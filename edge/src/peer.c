@@ -650,8 +650,10 @@ static void init_shared_state(peer_t *peer)
     ring_init(&peer->objects, peer->object_slots, OBJECT_RING_SLOTS, sizeof(key_object_t));
     ring_init(&peer->keys_ring, peer->key_slots, KEY_RING_SLOTS, sizeof(era_key_t));
     snapshot_box_init(&peer->box);
+#ifndef ENGINE_IO_LINKS          /* the link model's handles are set up by the simulator (tests/link_sim.h) */
     engine_io_threads_tx_init(&peer->tx_io, &peer->box, &peer->sender);
     engine_io_threads_rx_init(&peer->rx_io, &peer->keys_ring, &peer->objects, &peer->receiver);
+#endif
 }
 
 /** Prints the running configuration, and a warning for each testing-only option in use. */
