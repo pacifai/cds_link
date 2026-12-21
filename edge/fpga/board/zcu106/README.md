@@ -10,6 +10,7 @@ Linux computer, and write reports.
 | `clock_check.tcl` | Two GTH channels at 1.25 Gb/s, one per diode: one with only its transmitter powered, one with only its receiver. A stand-in for the transmit diode runs on the transmitter's clock; a stand-in for the receive diode runs on a free-running clock and takes one bit from the recovered clock through a synchronizer. Two variants: both channels on the SFP cages (quad 225), or the receive channel in quad 226 |
 | `synth_prims.tcl` | Each primitive synthesized, placed and routed on its own, with its clock at 62.5 MHz: the resources it uses and the clock rate it reaches |
 | `run.sh` | Runs the two clock checks and then the primitives, and packs the reports into `phase1_reports.tgz` |
+| `runpod.sh` | Steps 2, 3 and 5 below in three commands: `setup`, `install FILE.bin` and `run` (in `tmux`); `status` shows progress |
 
 ## What the check answers
 
@@ -31,6 +32,18 @@ The pins and sites come from UG1244 as published ZCU106 designs use them: SFP0 i
 at 156.25 MHz on quad 226's `MGTREFCLK1` (pins U10 and U9).
 
 ## Running it on RunPod
+
+In short, with `runpod.sh` (the tarball `cds_link_phase1.tgz` holds this folder, the RTL, and a copy of
+`runpod.sh` at its top):
+
+```sh
+bash runpod.sh setup                    # after every start of the pod
+bash runpod.sh install /workspace/FPGAs_AdaptiveSoCs_Unified_*_Lin64.bin   # once: AMD sign-in, then
+                                        # choose Vivado and Vivado ML Standard; the rest is automatic
+bash runpod.sh run                      # in tmux; bash runpod.sh status to follow it
+```
+
+The steps below explain what these do, and how to do each by hand.
 
 This takes about two hours, most of it installing Vivado. The checks themselves take 30 to 90 minutes.
 

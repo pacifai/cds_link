@@ -55,3 +55,4 @@ __pycache__/
 /edge/fpga/board/*/reports/
 /edge/fpga/board/*/phase1_reports.tgz
 /edge/fpga/board/*/.Xil/
+/edge/fpga/board/*/runpod_run.log
