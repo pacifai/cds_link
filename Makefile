@@ -7,10 +7,11 @@
 # Both links
 #   make tests       every test, check and measurement below, one after another: short-tests,
 #                    long-tests, crosscheck, srctest, asan, tsan, interop, threats, threats-links,
-#                    fpga-pkg-check, scale, bench, bench-link, guard-threats, guard-demo, guard-bench,
+#                    fpga-pkg-check, fpga-sim, scale, bench, bench-link, guard-threats, guard-demo, guard-bench,
 #                    demo-check.  Takes as long as all of them together, and needs what each one needs:
 #                    real-time priority for the edge link's, a Python with numpy, cryptography and kyber-py
-#                    for interop (PY=...) and guard-demo's last step (PYTHON=...).  Not the proofs (make proofs).
+#                    for interop (PY=...) and guard-demo's last step (PYTHON=...), Verilator for fpga-sim.
+#                    Not the proofs (make proofs).
 #                    Each one's output is kept in test-logs/ (TEST_LOGS=...), and a summary report
 #                    ends the run: per target, ok or failed, and the tests, threat scenarios and
 #                    checks it ran, passed, failed, skipped or reported as documented gaps.
@@ -52,6 +53,12 @@
 #                    a held-up engine costs for each length of the links' queues
 #   make fpga-pkg    regenerate the FPGA's RTL package (edge/fpga/rtl/pkg/cds_edge_pkg.sv) from the C headers;
 #                    `make fpga-pkg-check` fails if the committed package is out of date
+#   make fpga-sim    the FPGA's checks and Verilator tests (edge/fpga/README.md): the package check,
+#                    lint, then each RTL module of edge/fpga/rtl/prim against the C it copies, and a
+#                    summary report like `make tests`'.  Needs Verilator, on PATH or in ~/homebrew/bin
+#                    (VERILATOR=...); part of `make tests`
+#   make fpga-sync   each RTL module whose copied C file has changed since the module was last checked
+#                    against it (edge/fpga/SYNC)
 #   make scale       throughput and latency of two C peers over loopback as the forward rate steps up
 #                    (a measurement, not part of `make short-tests`; SCALE_ARGS="--pps-list 1000,2000" passes options)
 #   make bench-link  processor time per packet on the link's own paths and per era's key exchange:
@@ -120,7 +127,7 @@ help:
 	@sed -n '2,/^$$/p' Makefile | sed 's/^# \{0,1\}//'
 
 # Every test target, in this order; each runs even when one before it failed.
-ALL_TESTS = short-tests long-tests crosscheck srctest asan tsan interop threats threats-links fpga-pkg-check scale bench bench-link \
+ALL_TESTS = short-tests long-tests crosscheck srctest asan tsan interop threats threats-links fpga-pkg-check fpga-sim scale bench bench-link \
             guard-threats guard-demo guard-bench demo-check
 
 # RUN_TESTS selects some of them (`make tests RUN_TESTS="short-tests asan"`); TEST_LOGS is where each one's
@@ -189,6 +196,12 @@ fpga-pkg:
 fpga-pkg-check:
 	$(MAKE) -C edge/fpga pkg-check
 
+fpga-sim:
+	$(MAKE) -C edge/fpga sim
+
+fpga-sync:
+	$(MAKE) -C edge/fpga sync
+
 guard:
 	$(MAKE) -C $(GUARD) test
 
@@ -237,5 +250,5 @@ clean:
 	$(MAKE) -C edge/fpga clean
 	$(MAKE) -C $(GUARD) clean
 
-.PHONY: all help tests test-summary short-tests unit link long-tests crosscheck srctest asan tsan interop scale threats threats-links links-holdup fpga-pkg fpga-pkg-check guard guard-threats \
+.PHONY: all help tests test-summary short-tests unit link long-tests crosscheck srctest asan tsan interop scale threats threats-links links-holdup fpga-pkg fpga-pkg-check fpga-sim fpga-sync guard guard-threats \
         guard-demo guard-bench rcalc proofs demo-data demo-check demos bench bench-link budget vectors clean

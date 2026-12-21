@@ -1,0 +1,25 @@
+# SYNC -- what each RTL module copies, and the version of the C it was last checked against.
+#
+# One line per RTL module and C file it copies, with fields separated by spaces: the RTL file and
+# the C file (both from the repository root), the functions copied (free text), and last the git
+# blob hash of the C file (`git hash-object`) when the module was last checked against it.
+#
+# `make fpga-sync` lists every module whose C file has changed since.  After bringing a module up
+# to date with its C, `edge/fpga/sync.sh record <rtl-file>` stores the current hashes.
+#
+# A module is listed once it is written.  ram.sv copies no C and is not listed.
+
+edge/fpga/rtl/prim/gf256_pkg.sv  core/primitives/src/gf256.c  gf256_init, gf_mul_bitwise, gf_mul_add_row, gf_inv  b82315ea0ce1e588a518cb47c98790e200fd05bb
+edge/fpga/rtl/prim/gf256_pkg.sv  core/primitives/src/rs.c  rs_init (the Cauchy entry)  85ebaadc6c89ce82d2b2827ca9638541c97c153c
+edge/fpga/rtl/prim/gf256_mul.sv  core/primitives/src/gf256.c  gf_mul_bitwise  b82315ea0ce1e588a518cb47c98790e200fd05bb
+edge/fpga/rtl/prim/chacha20_block.sv  core/primitives/src/chacha20.c  chacha20_block  acbdd90a4f5aaec14f2b3b6cd86b1f1fbfd8fa7f
+edge/fpga/rtl/prim/poly1305.sv  core/primitives/src/poly1305.c  poly1305_init, absorb, poly1305_update, poly1305_final  4204f59a2234a15e695e41c803a9dce565fb5af3
+edge/fpga/rtl/prim/aead_chacha20poly1305.sv  core/primitives/src/chacha20poly1305.c  compute_tag, chacha20poly1305_seal, chacha20poly1305_open  3e95d4064b8ab574f698c34035c1f6098e438ff5
+edge/fpga/rtl/prim/aead_chacha20poly1305.sv  core/primitives/src/chacha20.c  chacha20_xor  acbdd90a4f5aaec14f2b3b6cd86b1f1fbfd8fa7f
+edge/fpga/rtl/prim/sha256.sv  core/primitives/src/sha256.c  compress, sha256_init, sha256_update, sha256_final  2195edf0ce799b3a1041b3b04ecc1eb493d2ed6d
+edge/fpga/rtl/prim/hkdf_sha256.sv  core/primitives/src/hmac_sha256.c  hmac_sha256_init, hmac_sha256_update, hmac_sha256_final  3155855d9dbbea1444d359152cb5202af54b5da3
+edge/fpga/rtl/prim/hkdf_sha256.sv  core/primitives/src/hkdf_sha256.c  hkdf_sha256  b18cf1398520c54aea17289c874ad34951172738
+edge/fpga/rtl/prim/rs_encode_add.sv  core/primitives/src/rs.c  rs_init, rs_encode_add  85ebaadc6c89ce82d2b2827ca9638541c97c153c
+edge/fpga/rtl/prim/rs_encode_add.sv  core/primitives/src/gf256.c  gf_mul_add_row  b82315ea0ce1e588a518cb47c98790e200fd05bb
+edge/fpga/rtl/prim/rs_decode.sv  core/primitives/src/rs.c  rs_init, rs_decode, invert, copy_source  85ebaadc6c89ce82d2b2827ca9638541c97c153c
+edge/fpga/rtl/prim/rs_decode.sv  core/primitives/src/gf256.c  gf_mul_add_row, gf_inv  b82315ea0ce1e588a518cb47c98790e200fd05bb

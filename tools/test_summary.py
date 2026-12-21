@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """test_summary.py -- the summary report at the end of `make tests`.
 
-    python3 tools/test_summary.py LOG_DIR TARGET...
+    python3 tools/test_summary.py [--title TITLE] LOG_DIR TARGET...
 
+TITLE names the run in the report, "make tests" unless given (`make fpga-sim` gives "make sim").
 `make tests` runs each target with its output saved to LOG_DIR/TARGET.log, its exit status to
 LOG_DIR/TARGET.status and its wall-clock time in seconds to LOG_DIR/TARGET.seconds.  This script
 reads them back and prints, for each target, whether it passed, and what it ran, counted from the
@@ -91,6 +92,10 @@ def duration(seconds: str | None) -> str:
 
 
 def main(argv: list[str]) -> int:
+    title = "make tests"
+    if len(argv) >= 3 and argv[1] == "--title":
+        title = argv[2]
+        argv = argv[:1] + argv[3:]
     if len(argv) < 3:
         print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
         return 2
@@ -139,12 +144,16 @@ def main(argv: list[str]) -> int:
                  cell(total["s_pass"], total["s_fail"], total["s_gap"], "documented gaps"),
                  cell(total["c_ok"], total["c_fail"], total["c_skip"], "skipped"),
                  duration(str(seconds_total))))
+    # A count column empty in every row (as threat scenarios and checks are for `make sim`) is left out.
+    keep = [i for i in range(len(header)) if i not in (2, 3, 4) or any(r[i] != "-" for r in rows)]
+    header = tuple(header[i] for i in keep)
+    rows = [tuple(r[i] for i in keep) for r in rows]
     widths = [max(len(r[i]) for r in [header] + rows) for i in range(len(header))]
 
     def fmt(r):
         return "| " + " | ".join(v.ljust(w) for v, w in zip(r, widths)) + " |"
 
-    out = ["", "======== make tests: summary (logs in " + log_dir + ")", "", fmt(header),
+    out = ["", f"======== {title}: summary (logs in {log_dir})", "", fmt(header),
            "|" + "|".join("-" * (w + 2) for w in widths) + "|"]
     out += [fmt(r) for r in rows[:-1]]
     out.append("|" + "|".join("-" * (w + 2) for w in widths) + "|")
@@ -152,8 +161,8 @@ def main(argv: list[str]) -> int:
     if details:
         out += ["", "Failures and documented gaps:"] + details
     out.append("")
-    out.append("make tests: all targets passed" if not bad_targets
-               else "make tests: failed: " + " ".join(bad_targets))
+    out.append(f"{title}: all targets passed" if not bad_targets
+               else f"{title}: failed: " + " ".join(bad_targets))
     report = "\n".join(out) + "\n"
     sys.stdout.write(report)
     try:

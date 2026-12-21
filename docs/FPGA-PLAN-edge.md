@@ -82,7 +82,7 @@ Eighteen of the twenty decisions are taken, including the board (an AMD ZCU106) 
 | Phase | Work | Complete when | Status |
 | --- | --- | --- | --- |
 | **0. Prepare the C** | Changes to the C, the spec and the Lean models that change no packet ([steps below](#phase-0-step-by-step)) | All existing tests pass and no packet has changed | Done: all 8 steps |
-| **1. Primitives** | ChaCha20, Poly1305, the AEAD, GF(2^8), Reed-Solomon encode and decode, SHA-256, HKDF. A check in Vivado of the transceiver clocks (decision 19) | Level 1 passes. Cycle counts are measured and this plan's estimates updated. The clocks are confirmed or decision 19 changed | Not started |
+| **1. Primitives** | ChaCha20, Poly1305, the AEAD, GF(2^8), Reed-Solomon encode and decode, SHA-256, HKDF. A check in Vivado of the transceiver clocks (decision 19) | Level 1 passes. Cycle counts are measured and this plan's estimates updated. The clocks are confirmed or decision 19 changed | Written and measured: every module passes level 1 (`make fpga-sim`), and the estimates below are updated. Not done: the Vivado clock check |
 | **2. Wire, blocks, key frames, Ethernet** | Header and symbol, seal and open, the transmit block, the reorder window, key-frame reassembly, the fixed-rate links, the application FIFOs, the two Ethernet halves, the receive queue | Level 2 passes | Not started |
 | **3. The two diodes** | `tick_timer`, `sender`, `receiver`, `rx_era_keys`, `rx_stall`, `rx_flood`, `rx_trial`, the two register blocks, and the top-level modules `tx_diode` and `rx_diode` | Level 3 passes in all three pairings, and the isolation check passes | Not started |
 | **4. Formal proofs** | The assertions of Phases 1 to 3, proved with SymbiYosys. The two-copy proofs. `Store.lean`. The checks that tie the RTL to the Lean | Level 4 passes: every property is proved for a run of any length (or the README states the bound reached), each old rule gives its counterexample, and `make proofs` passes with the new files | Not started |
@@ -388,7 +388,7 @@ The FPGA replaces behaviour that exists only because the C runs on an operating 
 
 ### Sizing
 
-The readable design fits in the on-chip memory of a mid-size FPGA, and at the default rates the datapath is idle most of the time. These figures are estimates, from the C's buffer sizes and from counting the steps of the planned modules. Phase 1 replaces them with measurements.
+The readable design fits in the on-chip memory of a mid-size FPGA, and at the default rates the datapath is idle most of the time. The memory figures are estimates from the C's buffer sizes. The cycle counts are measured in simulation of the Phase 1 modules (`make fpga-sim` prints them), except the framing, which is still an estimate.
 
 #### Memory
 
@@ -415,18 +415,19 @@ Clock cycles to seal one 1,024-byte forward packet, one operation at a time. Tim
 
 | Work | Cycles |
 | --- | --- |
-| ChaCha20: 17 blocks, one quarter round per cycle, about 100 cycles each | \~1,700 |
-| Poly1305: 64 blocks of 16 bytes, one 32-bit multiply per cycle, about 35 cycles each | \~2,200 |
-| Reed-Solomon: one source symbol added into 6 repairs, 4 bytes per cycle | \~1,500 |
-| Symbol, header and framing | \~300 |
-| **Total** | **\~5,700, about 57 µs** |
+| ChaCha20: 17 blocks, one quarter round per cycle, 82 cycles each; then the XOR, one 32-bit word every 2 cycles | \~1,900 |
+| Poly1305: 64 blocks of 16 bytes, one 32-bit multiply per cycle, 34 cycles each | \~2,200 |
+| The two together, measured: `aead_chacha20poly1305` sealing 32 + 976 bytes | 4,126 |
+| Reed-Solomon, measured: one source symbol added into 6 repairs, one 32-bit word every 2 cycles | 2,943 |
+| Symbol, header and framing (estimate) | \~300 |
+| **Total** | **\~7,400, about 74 µs** |
 
-- **Sending the forward channel** at 2,000 packets a second: 57 µs of work every 500 µs. Without wider datapaths the transmit diode could reach about 17,000 packets a second.
-- **Sending the backward channel** at 500 packets a second: about 1,400 cycles (14 µs) every 2 ms.
-- **Receiving** a packet costs about as much as sealing it. In addition:
-  - A packet from an unknown run adds two HKDF computations, about 1,200 cycles. The trial budget of 5.3 limits how often this happens.
-  - Rebuilding a forward block that lost 6 source packets costs about 32,000 cycles (0.3 ms). A forward block lasts 11 ms.
-  - Refusing a forged forward packet costs about 2,600 cycles (26 µs), and refusing a replayed one about 4,200 cycles (42 µs), described next.
+- **Sending the forward channel** at 2,000 packets a second: 74 µs of work every 500 µs. Without wider datapaths the transmit diode could reach about 13,000 packets a second.
+- **Sending the backward channel** at 500 packets a second: about 1,800 cycles (18 µs) every 2 ms: 1,102 to seal, 427 for Reed-Solomon, and the framing.
+- **Receiving** a forward packet costs about 4,400 cycles (44 µs): 4,127 to open it, and the framing. In addition:
+  - A packet from an unknown run adds two HKDF computations, 1,398 cycles. The trial budget of 5.3 limits how often this happens.
+  - Rebuilding a forward block that lost 6 source packets costs 76,754 cycles (0.8 ms): for each word it adds, the decoder reads two words and writes one, a cycle each. A forward block lasts 11 ms.
+  - Refusing a forged forward packet costs about 2,600 cycles (26 µs: 2,293 measured, and the framing), and refusing a replayed one about 4,400 cycles (44 µs), described next.
 
 **Unwanted packets (decisions 18 and 20).** Someone on the path can send two kinds of packet that the receive diode must work on before it can refuse them:
 
@@ -435,7 +436,7 @@ Clock cycles to seal one 1,024-byte forward packet, one operation at a time. Tim
 
 What follows from the two costs:
 
-- Beside the genuine traffic, the receive diode can turn away about 33,000 forged forward packets a second, or about 20,000 replayed ones. A gigabit fibre can deliver about 115,000.
+- Beside the genuine traffic, the receive diode can turn away about 35,000 forged forward packets a second, or about 20,000 replayed ones. A gigabit fibre can deliver about 115,000.
 - Above that limit the receive queue fills and drops genuine packets along with the others: at the fibre's full rate, about two in three under forged packets and four in five under replayed ones. That is more than the repairs can make up, so blocks are lost while the flood lasts. The flood alarm reports it (decision 20).
 - The backward channel's 256-byte packets cost less to refuse, but the fibre carries about three times as many, so the shortfall is no smaller.
 - For comparison, `cdslink` on a laptop refuses a forged forward packet in about 4 µs (`test_link`) and receives a genuine one in about 5 µs (`bench-link`). A gigabit link delivers at most one every 8.7 µs, so it cannot fill the C's queue this way.
@@ -470,7 +471,7 @@ Each level reuses tests the repository already has, so the FPGA must pass the sa
 
 | Level | What is tested | Expected values from | Runs on |
 | --- | --- | --- | --- |
-| 1. Primitives | ChaCha20-Poly1305 seal and open, GF(2^8) multiply, Reed-Solomon encode and decode, SHA-256, HKDF | RFC 8439. Vectors from the Python (`gen_vectors.py` writes `.hex` files as well as C headers). Random inputs, compared with the C | Verilator |
+| 1. Primitives | ChaCha20-Poly1305 seal and open, GF(2^8) multiply, Reed-Solomon encode and decode, SHA-256, HKDF | RFC 8439. Vectors from the Python (the C headers `gen_vectors.py` writes, which the testbenches include). Random inputs, compared with the C | Verilator |
 | 2. Modules | Header checks, symbols, the transmit block, the reorder window, key-frame reassembly, the fixed-rate links, the Ethernet halves, the receive queue | The cases of `test_wire`, `test_block`, `test_keyframe`, `test_stream` and the link model, with every call compared with the C function. Ethernet halves: frames with known check sequences, and the code tables of IEEE 802.3 clause 36. Receive queue: the packets put in, in order, less those it counts as dropped | Verilator |
 | 3. Diodes | Each whole diode, simulated alone as its own top-level module | The link simulator `link_sim.h`, with the RTL replacing `prepare()` and `receive_turn()`, in three pairings: RTL to C, C to RTL, RTL to RTL | Verilator with the C link simulator |
 | 4. Proofs | The properties from `formal/`, on the RTL, for every input and any run length. The new Lean models | The Lean theorems, rewritten as RTL assertions ([Formal verification](#formal-verification)) | SymbiYosys; Lean |
@@ -647,7 +648,7 @@ All dates are in December 2026. The reasons follow the table.
 15. **The date of a key object.** The engine works out a key object's age from two slot counts of the same diode, and counts back from the transmit counter. It never compares the two diodes' counts, so they need no common start or clock, and the diodes can still go on separate chips (decision 12). The cost is a date that can be two slots off, where a shared count would give one.
 16. **Alarms.** Anyone on the path can raise the stall and silence alarms without a key, by cutting or flooding the link. A register would make them an unauthenticated input to the engine. An alarm must also reach an operator in every build: a lock-out is acceptable only because an alarm reports it (`formal/README.md`). The stall and silence alarms have two pins, and decision 20 adds a third for floods.
 17. **Random source.** The run id, each era's one-time keys and the spacing of the trials all come from it. The ZU7EV's security unit appears to have no random-number generator (to confirm), so the board needs its own source. The firmware tests it at start-up and while running, and conditions its output. A failed test makes the firmware's random call fail, as the C's does when the OS source fails: at start-up the end does not start; later, no snapshot is published, the transmit diode falls back as for a late snapshot (4.1), and the engine tries again. Until the source is assessed, the board runs with test keys only. Which source is open.
-18. **A flood of forged or replayed packets.** Someone who can watch the link and add packets to the receive fibre can make the readable receive diode lose blocks: it can turn away about 33,000 forged forward packets a second, or 20,000 replayed ones, and the fibre can deliver about 115,000 (see [Time per packet](#time-per-packet)). `cdslink` on a laptop should withstand the same flood. PROTOCOL-edge.md 5.6 already counts a flood that fills the receiver's queue as a denial of service, to be shed before it reaches the receiver; the FPGA only reaches that point sooner. The harm is to delivery alone: nothing is exposed, and someone who can drop packets on the path can stop delivery anyway. The stall alarm need not fire, because the genuine packets that still arrive restart its clocks, so the receive diode has a flood alarm (decision 20). Keeping up with the fibre needs ChaCha20 and Poly1305 about nine times faster, which breaks the one-operation-at-a-time rule for those modules. Levels 3 and 6 test the limit, and the board injects fewer forged packets than `test_link` does. If the first board is to sit on a network others share, the faster modules move into Phase 3.
+18. **A flood of forged or replayed packets.** Someone who can watch the link and add packets to the receive fibre can make the readable receive diode lose blocks: it can turn away about 35,000 forged forward packets a second, or 20,000 replayed ones, and the fibre can deliver about 115,000 (see [Time per packet](#time-per-packet)). `cdslink` on a laptop should withstand the same flood. PROTOCOL-edge.md 5.6 already counts a flood that fills the receiver's queue as a denial of service, to be shed before it reaches the receiver; the FPGA only reaches that point sooner. The harm is to delivery alone: nothing is exposed, and someone who can drop packets on the path can stop delivery anyway. The stall alarm need not fire, because the genuine packets that still arrive restart its clocks, so the receive diode has a flood alarm (decision 20). Keeping up with the fibre needs ChaCha20 and Poly1305 about nine times faster, which breaks the one-operation-at-a-time rule for those modules. Levels 3 and 6 test the limit, and the board injects fewer forged packets than `test_link` does. If the first board is to sit on a network others share, the faster modules move into Phase 3.
 19. **Clocks.** A transceiver's transmitter takes data on a clock it gives out, made by its PLL from the reference clock. A diode on any other clock would need a clock crossing for every outgoing packet, in exactly the path where the proofs say on which cycle a packet starts. With the whole transmit diode on the transmitter's clock there is no crossing. The receive diode cannot use the recovered clock, which is not dependable without light, so it gets a free-running clock and the one crossing in `pcs_rx.sv`. The diodes are then on different clocks, which decision 15 allows. A single bus to register blocks on two clocks would need a crossing block connected to both diodes, but the CPU has more than one bus port into the fabric. Phase 1 confirms the arrangement by configuring one channel as a transmitter alone and another as a receiver alone. That check also shows what the two channels share within their quad, which the fencing question depends on, and sets the clock rate: probably 62.5 MHz for gigabit Ethernet, where this plan's estimates assume 100 MHz.
 20. **Detecting a flood.** A flood can stop delivery without raising the stall alarm (decision 18), so it needs an alarm of its own. The peer sends at a fixed rate and the fibre is meant to carry nothing else, so the receive diode knows how many frames to expect. The alarm rises when more than twice that many arrive in one era's time, whatever the frames are. That is well below the rate that overloads the diode, so the alarm comes before any loss. It also rises when the receive queue drops a packet, which a short burst can cause without reaching that count. It needs no key, and no choice of packet avoids it. On a network others share, their broadcast frames count too, and the factor may need to be higher there. The alarm reports a flood and sheds nothing: PROTOCOL-edge.md 5.6 leaves shedding to a filter in front of the receiver (Phase 7). It is a pin for the reasons of decision 16: anyone on the path can raise it, so the engine must not read it. `cdslink` has no flood alarm, so this is one more difference from the C, and it changes no packet.
 
@@ -712,40 +713,28 @@ The FPGA code is in `edge/fpga/`, next to the C it copies, using the same folder
 
 ```
 edge/fpga/
-├── Makefile           builds gen_pkg and the package; `make fpga-pkg` and `make fpga-pkg-check` run it
+├── Makefile           builds the package, lints the RTL and runs the testbenches (`make fpga-pkg`, `fpga-pkg-check`, `fpga-sim`, `fpga-sync`)
 ├── README.md          the C-to-RTL map, the differences from the C, how to build and test
 ├── SYNC               per RTL module: the C files and functions it copies, the Lean files it asserts, and their git blob hashes
-├── gen/
-│   └── gen_pkg.c      includes the C headers, prints rtl/pkg/cds_edge_pkg.sv
-├── rtl/
-│   ├── pkg/           cds_edge_pkg.sv (generated, committed)
-│   ├── prim/          chacha20_block, poly1305, aead_chacha20poly1305, gf256_mul,
-│   │                  rs_encode_add, rs_decode, sha256, hkdf_sha256, ram
-│   ├── wire/          wire_header, symbol, wire_seal, wire_open
-│   ├── tx/            tick_timer, tx_block, tx_build, tx_era, sender, tx_regs      (transmit diode only)
-│   ├── rx/            rx_window, kf_reasm, rx_era_keys, rx_stall, rx_flood, rx_trial, receiver, rx_regs   (receive diode only)
-│   ├── mbox/          fixed_rate_link, snapshot_link, app_fifo
-│   ├── net/           udp_tx, mac_tx, pcs_tx (transmit diode only); pcs_rx, mac_rx, udp_rx, rx_queue (receive diode only)
-│   └── top/           tx_diode, rx_diode; one top per board, which places them and the application's transport halves, and holds no logic
-├── fw/
-│   ├── Makefile       builds core/ and edge/src/{era,keyframe}.c unchanged for the Arm core (BACKEND=lib)
-│   ├── engine_main.c  the engine loop: peer_step over engine_io
-│   ├── engine_io_fpga.c
-│   └── platform_fpga.c  TRNG, timer, FRAM, key provisioning
-├── sim/
-│   ├── tb_*.cpp       per-module Verilator testbenches, which link the C as the reference
-│   ├── engine_io_sim.c  the engine run on the host against the RTL
-│   └── link_sim_rtl.h   link_sim.h with the RTL diodes in place of the C's
-├── formal/
-│   ├── README.md      each Lean theorem beside the assertion that restates it; what is removed from the proofs; bounds reached
-│   ├── *.sby          one SymbiYosys task per module: bounded search, then induction
-│   ├── two_copy_*.sv  the two-copy proofs: ticks, registers, links, cycle counts
-│   └── old_rules/     each module with its replaced rule, which the checker must reject
+├── sync.sh            the script behind `make fpga-sync`
+├── gen/               the program that includes the C headers and prints the RTL package
+├── rtl/               the RTL of the two diodes
+│   ├── pkg/           the package of constants (generated, committed)
+│   ├── prim/          the primitives: ChaCha20-Poly1305, GF(2^8) and Reed-Solomon, SHA-256 and HKDF; and a RAM
+│   ├── wire/          the packet format: header, symbol, seal and open
+│   ├── tx/            the sending side: the sender, its tick timer and its register block (transmit diode only)
+│   ├── rx/            the receiving side: the receiver, its window, era keys and alarms, and its register block (receive diode only)
+│   ├── mbox/          the fixed-rate links to the engine, and the application FIFOs
+│   ├── net/           the Ethernet halves: transmit (transmit diode only); receive, with its queue (receive diode only)
+│   └── top/           the two diodes; one top per board, which places them and the application's transport halves, and holds no logic
+├── ref/               RTL by others, used only in simulation to check this project's RTL; no part of a diode
+├── fw/                the engine firmware: the unchanged C for the Arm core, with `engine_io` over the registers and the platform layer
+├── sim/               the Verilator testbenches, which link the C as the reference: per module, per diode and for the whole peer
+├── formal/            the proofs on the RTL: SymbiYosys tasks, the two-copy proofs, the old rules the checker must reject, and the table of theorems
 └── board/<name>/      constraints, the fences of the two diodes, vendor IP (transceivers, CPU), build scripts
 ```
 
 New files and changes outside `edge/fpga/`:
 
-- `.hex` output from `core/primitives/tests/gen_vectors.py`
 - `formal/CdsLink/Store.lean`, with a section in `formal/README.md`
 - done: `core/src/session_file.c`, the `KDF_LABEL_` names in `kdf.h`, `edge/tests/test_golden.c`, `edge/src/sender_thread.c` and `receiver_thread.c`, `edge/include/engine_io.h` with `engine_io_threads.h` and `edge/src/engine_io_threads.c`, the rules of the fixed-rate links in PROTOCOL-edge.md 6.3, `formal/CdsLink/Links.lean`, the links' C model `edge/tests/engine_io_links.h` and `engine_io_links.c`, `SPEC/REGISTERS-edge.md`, and `edge/fpga/gen/gen_pkg.c` with the package it prints

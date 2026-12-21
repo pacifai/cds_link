@@ -5,7 +5,7 @@
  * A package is for one end of the link at one pair of packet rates.  TX_
  * constants describe the channel that end sends, RX_ constants the channel it
  * receives, worked out as peer_start() does.  The rest come from constants.h,
- * exchange.h, schedule.h and kdf.h.  Compiling this file also checks every
+ * exchange.h, schedule.h, kdf.h and the primitives' headers.  Compiling this file also checks every
  * _Static_assert in those headers.
  *
  * It refuses (exit status 1) any configuration that peer_start() refuses, and
@@ -23,12 +23,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "chacha20.h"
+#include "chacha20poly1305.h"
 #include "channel.h"
 #include "constants.h"
 #include "era.h"
 #include "exchange.h"
+#include "gf256.h"
+#include "hkdf_sha256.h"
 #include "kdf.h"
+#include "poly1305.h"
 #include "rs.h"
+#include "sha256.h"
 #include "schedule.h"
 #include "session.h"
 
@@ -262,6 +268,26 @@ int main(int argc, char **argv)
     put_label("KDF_LABEL_ERA_SECRET", KDF_LABEL_ERA_SECRET, "kdf_era_secret");
     put_label("KDF_LABEL_PQ_STATIC", KDF_LABEL_PQ_STATIC, "kdf_pq_static_secret");
     put_label("KDF_LABEL_PSK", KDF_LABEL_PSK, "kdf_psk_from_shares");
+
+    section("Primitives (core/primitives/include)");
+    put("CHACHA20_KEY_BYTES", CHACHA20_KEY_BYTES, "");
+    put("CHACHA20_NONCE_BYTES", CHACHA20_NONCE_BYTES, "");
+    put("CHACHA20_BLOCK_BYTES", CHACHA20_BLOCK_BYTES, "one block of key stream");
+    put("POLY1305_KEY_BYTES", POLY1305_KEY_BYTES, "r (16 bytes, clamped) then s (16 bytes)");
+    put("POLY1305_TAG_BYTES", POLY1305_TAG_BYTES, "");
+    put("POLY1305_BLOCK_BYTES", POLY1305_BLOCK_BYTES, "");
+    put("AEAD_KEY_BYTES", AEAD_KEY_BYTES, "");
+    put("AEAD_NONCE_BYTES", AEAD_NONCE_BYTES, "");
+    put("AEAD_TAG_BYTES", AEAD_TAG_BYTES, "");
+    put("GF_PRIMITIVE_POLYNOMIAL", GF_PRIMITIVE_POLYNOMIAL, "0x11D: x^8 + x^4 + x^3 + x^2 + 1");
+    put("GF_ORDER", GF_ORDER, "elements in the field");
+    put("GF_MULTIPLICATIVE_ORDER", GF_MULTIPLICATIVE_ORDER, "non-zero elements");
+    put("RS_K_MAX", RS_K_MAX, "the most source symbols per block");
+    put("RS_R_MAX", RS_R_MAX, "the most repair symbols per block");
+    put("RS_M_MAX", RS_M_MAX, "RS_K_MAX + RS_R_MAX");
+    put("SHA256_BLOCK_BYTES", SHA256_BLOCK_BYTES, "");
+    put("SHA256_DIGEST_BYTES", SHA256_DIGEST_BYTES, "");
+    put("HKDF_OUTPUT_BYTES_MAX", HKDF_OUTPUT_BYTES_MAX, "the most bytes one call derives");
 
     printf("\nendpackage\n");
     return 0;

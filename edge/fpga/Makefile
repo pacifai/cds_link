@@ -1,11 +1,24 @@
-# Makefile -- the edge link's FPGA code.  So far only the generated RTL package.
+# Makefile -- the edge link's FPGA code: the generated RTL package, lint, and the Verilator testbenches.
 #
 #   make pkg        regenerate rtl/pkg/cds_edge_pkg.sv from the C (gen/gen_pkg.c)
 #   make pkg-check  fail if the committed package differs from a fresh one
+#   make lint       verilator --lint-only -Wall on each written module of rtl/prim, one at a time
+#   make format     check the formatting of rtl/prim/*.sv with Verible; skipped if it is not installed
+#   make sim        pkg-check, lint and format, then build and run every testbench, each even when one
+#                   before it failed; ends with a summary report like `make tests`' (logs in sim/obj/logs)
+#   make sim-NAME   build and run one testbench, sim/tb_NAME.cpp (e.g. make sim-gf256_mul)
+#   make sync       list each module whose copied C file has changed since it was checked (SYNC)
 #   make clean      remove what make built
 #
 # The committed package is the enclave end at the preset rates.  PKG_ARGS picks another end or other
 # rates for `make pkg`, e.g. PKG_ARGS="--role external --pps 2000 --peer-pps 500".
+#
+# Verilator is the one on PATH, else $(HOME)/homebrew/bin/verilator; VERILATOR=... names another.
+# Each testbench is built under sim/obj/NAME from its RTL (RTL_NAME, under rtl/), the C files it
+# compares with (C_NAME, under core/primitives/src, compiled as C) and sim/tb_NAME.cpp.  A
+# testbench not yet written is skipped, as is the lint of a module whose file says "Not yet written".
+# rs_encode_add_rx and rs_decode_tx build the Reed-Solomon modules a second time, at the block size
+# of the other channel, as the other end of the link uses them.
 
 CC      = cc
 CFLAGS  = -std=c11 -O2 -Wall -Wextra -I../include -I../../core/include -I../../core/primitives/include
@@ -37,7 +50,163 @@ $(LIBCRYPTO): force
 	$(MAKE) -C ../../core/primitives BACKEND=$(BACKEND)
 force:
 
+# ---------------------------------------------------------------------------------------------------
+# Testbenches.  Each NAME is a module of rtl/prim and a testbench sim/tb_NAME.cpp.  RTL_NAME lists its
+# SystemVerilog files in compile order (packages first), C_NAME the C files of core/primitives/src it
+# calls, VFLAGS_NAME extra Verilator options (also used by lint) and TBFLAGS_NAME extra C++ flags.
+# TOP_NAME, when set, is the module (and sim/tb_MODULE.cpp) of a NAME that is another build of it.
+
+VERILATOR ?= $(shell command -v verilator 2>/dev/null || echo $(HOME)/homebrew/bin/verilator)
+
+PRIM    = ../../core/primitives
+OBJ     = sim/obj
+PKG_SV  = pkg/cds_edge_pkg.sv
+
+TESTBENCHES = gf256_mul ram chacha20_block poly1305 aead_chacha20poly1305 sha256 sha256_ref hkdf_sha256 \
+              rs_encode_add rs_decode rs_encode_add_rx rs_decode_tx
+
+# The value of a constant of the generated package, e.g. $(call pkg_value,RX_K).
+pkg_value = $(or $(shell sed -n 's/^ *localparam int unsigned *$(1) *= *\([0-9][0-9]*\);.*/\1/p' $(PKG)), \
+                 $(error fpga: $(1) not found in $(PKG)))
+
+RTL_gf256_mul             = $(PKG_SV) prim/gf256_pkg.sv prim/gf256_mul.sv
+C_gf256_mul               = gf256.c
+
+RAM_WORDS                 = 48
+RTL_ram                   = prim/ram.sv
+C_ram                     =
+VFLAGS_ram                = -GWORDS=$(RAM_WORDS)
+TBFLAGS_ram               = -DRAM_WORDS=$(RAM_WORDS)
+
+RTL_chacha20_block        = $(PKG_SV) prim/chacha20_block.sv
+C_chacha20_block          = chacha20.c
+
+RTL_poly1305              = $(PKG_SV) prim/poly1305.sv
+C_poly1305                = poly1305.c
+
+RTL_aead_chacha20poly1305 = $(PKG_SV) prim/chacha20_block.sv prim/poly1305.sv prim/aead_chacha20poly1305.sv
+C_aead_chacha20poly1305   = chacha20.c poly1305.c chacha20poly1305.c
+
+RTL_sha256                = $(PKG_SV) prim/sha256.sv
+C_sha256                  = sha256.c
+
+# sha256.sv beside an independent core, secworks/sha256 (ref/README.md), in the wrapper ref/sha256_ref.sv.
+# Paths are from rtl/, and ref/ is simulation only: no diode lists it.
+REF_SECWORKS_SHA256       = $(addprefix ../ref/secworks_sha256/rtl/,sha256_k_constants.v sha256_w_mem.v sha256_core.v)
+RTL_sha256_ref            = $(PKG_SV) prim/sha256.sv $(REF_SECWORKS_SHA256) ../ref/sha256_ref.sv
+C_sha256_ref              = sha256.c
+
+# kdf.c also derives the demonstration identities, so it needs X25519 and ML-KEM (and their Keccak).
+RTL_hkdf_sha256           = $(PKG_SV) prim/sha256.sv prim/hkdf_sha256.sv
+C_hkdf_sha256             = sha256.c hmac_sha256.c hkdf_sha256.c kdf.c x25519.c mlkem768.c mlkem1024.c keccak.c
+
+RTL_rs_encode_add         = $(PKG_SV) prim/gf256_pkg.sv prim/rs_encode_add.sv
+C_rs_encode_add           = gf256.c rs.c
+
+RTL_rs_decode             = $(PKG_SV) prim/gf256_pkg.sv prim/rs_decode.sv
+C_rs_decode               = gf256.c rs.c
+
+# The defaults are this end's: rs_encode_add at TX_K and TX_R, rs_decode at RX_K and RX_R.  The other
+# end has the roles reversed, so each is also built at the other channel's block size.
+TOP_rs_encode_add_rx      = rs_encode_add
+RTL_rs_encode_add_rx      = $(RTL_rs_encode_add)
+C_rs_encode_add_rx        = $(C_rs_encode_add)
+VFLAGS_rs_encode_add_rx   = -GK=$(call pkg_value,RX_K) -GR=$(call pkg_value,RX_R)
+
+TOP_rs_decode_tx          = rs_decode
+RTL_rs_decode_tx          = $(RTL_rs_decode)
+C_rs_decode_tx            = $(C_rs_decode)
+VFLAGS_rs_decode_tx       = -GK=$(call pkg_value,TX_K) -GR=$(call pkg_value,TX_R)
+
+# The generated package holds every constant and each module uses a few, so its unused parameters are
+# not warned about.  The vendored reference cores of ref/ (ref/README.md) are not linted at all: they
+# are others' code, used only in simulation.  This Verilator configuration file is the only waiver.
+VLT = $(OBJ)/cds_edge_pkg.vlt
+
+# A C++ testbench includes the C headers, tb_common.h and the vectors (vectors/NAME_vectors.h).
+TB_CXXFLAGS = -I$(CURDIR)/sim -I$(CURDIR)/$(PRIM)/include -I$(CURDIR)/$(PRIM)/tests
+C_CFLAGS    = -std=c11 -O2 -Wall -Wextra -I$(PRIM)/include -I$(PRIM)/tests
+PRIM_HEADERS = $(wildcard $(PRIM)/include/*.h)
+PRIM_VECTORS = $(wildcard $(PRIM)/tests/vectors/*.h)
+
+verilator-check:
+	@test -x "$(VERILATOR)" || { echo "fpga: Verilator not found on PATH or at $(HOME)/homebrew/bin/verilator;" \
+	    "install it or set VERILATOR=..."; exit 1; }
+
+$(VLT): Makefile
+	@mkdir -p $(OBJ)
+	@printf '%s\n' '`verilator_config' 'lint_off -rule UNUSEDPARAM -file "*cds_edge_pkg.sv"' \
+	    'lint_off -file "*/ref/secworks_*"' > $@
+
+# One testbench's module: skipped while its file says "Not yet written", else linted with the files
+# and parameters of that build.
+define lint_one
+	if grep -qs "Not yet written" rtl/prim/$(or $(TOP_$(1)),$(1)).sv; then echo "lint $(1): skipped, not yet written"; \
+	elif "$(VERILATOR)" --lint-only -Wall --quiet --top-module $(or $(TOP_$(1)),$(1)) $(VFLAGS_$(1)) $(VLT) \
+	    $(addprefix rtl/,$(RTL_$(1))); \
+	then echo "lint $(1): ok"; else echo "lint $(1): FAILED"; status=1; fi;
+endef
+
+lint: verilator-check $(VLT)
+	@status=0; $(foreach m,$(TESTBENCHES),$(call lint_one,$(m))) exit $$status
+
+# Verible is the one on PATH, else $(HOME)/homebrew/bin/verible-verilog-format; VERIBLE=... names another.
+# It checks one file at a time: with --verify it refuses more than one.  The written wrappers of ref/ are
+# checked too; the vendored cores are not.
+VERIBLE      ?= $(shell command -v verible-verilog-format 2>/dev/null || echo $(HOME)/homebrew/bin/verible-verilog-format)
+VERIBLE_FLAGS = --indentation_spaces=4 --column_limit=110
+FORMAT_FILES  = $(wildcard rtl/prim/*.sv ref/*.sv)
+
+format:
+	@if [ -x "$(VERIBLE)" ]; then status=0; \
+	    for f in $(FORMAT_FILES); do "$(VERIBLE)" --verify $(VERIBLE_FLAGS) "$$f" >/dev/null 2>&1 || \
+	        { echo "format: $$f is not formatted (see: $(VERIBLE) $(VERIBLE_FLAGS) $$f | diff $$f -)"; status=1; }; \
+	    done; [ $$status -eq 0 ] && echo "format: rtl/prim and ref are formatted"; exit $$status; \
+	else echo "format: skipped, Verible (verible-verilog-format) is not installed"; fi
+
+# Each step of `make sim` runs even when one before it failed, with its output, exit status and time
+# kept in SIM_LOGS; then tools/test_summary.py reports, per step, ok or failed and the tests it ran,
+# as at the end of `make tests`.
+PYTHON    ?= python3
+SIM_LOGS  ?= $(OBJ)/logs
+SIM_STEPS  = pkg-check lint format $(addprefix sim-,$(TESTBENCHES))
+
+sim:
+	@mkdir -p "$(SIM_LOGS)"; rm -f "$(SIM_LOGS)"/*.log "$(SIM_LOGS)"/*.status "$(SIM_LOGS)"/*.seconds \
+	"$(SIM_LOGS)"/summary.txt; \
+	for t in $(SIM_STEPS); do start=$$(date +%s); \
+	{ $(MAKE) --no-print-directory $$t; echo $$? > "$(SIM_LOGS)/$$t.status"; } 2>&1 | tee "$(SIM_LOGS)/$$t.log"; \
+	echo $$(( $$(date +%s) - start )) > "$(SIM_LOGS)/$$t.seconds"; done; \
+	$(PYTHON) ../../tools/test_summary.py --title "make sim" "$(SIM_LOGS)" $(SIM_STEPS)
+
+sim-%: verilator-check
+	@if [ -f sim/tb_$(or $(TOP_$*),$*).cpp ]; then \
+	    $(MAKE) --no-print-directory $(OBJ)/$*/tb && echo "#### sim-$*" && ./$(OBJ)/$*/tb; \
+	else echo "sim-$*: skipped, sim/tb_$(or $(TOP_$*),$*).cpp not yet written"; fi
+
+# The C under test, compiled as C, shared by every testbench.  c_objects NAME lists those of one.
+c_objects = $(addprefix $(OBJ)/c/,$(patsubst %.c,%.o,$(C_$(1))))
+$(OBJ)/c/%.o: $(PRIM)/src/%.c $(PRIM_HEADERS)
+	@mkdir -p $(OBJ)/c
+	$(CC) $(C_CFLAGS) -c $< -o $@
+
+.SECONDEXPANSION:
+$(OBJ)/%/tb: $$(addprefix rtl/,$$(RTL_$$*)) sim/tb_$$(or $$(TOP_$$*),$$*).cpp sim/tb_common.h \
+             $$(call c_objects,$$*) $(PRIM_HEADERS) $(PRIM_VECTORS) $(VLT) Makefile
+	"$(VERILATOR)" --cc --exe --build -j 0 -Wall --assert --quiet -MAKEFLAGS -s \
+	    --top-module $(or $(TOP_$*),$*) $(VFLAGS_$*) -Mdir $(OBJ)/$* -o tb \
+	    -CFLAGS "$(TB_CXXFLAGS) $(TBFLAGS_$*)" $(VLT) $(addprefix rtl/,$(RTL_$*)) \
+	    $(CURDIR)/sim/tb_$(or $(TOP_$*),$*).cpp \
+	    $(addprefix $(CURDIR)/,$(call c_objects,$*))
+
+# Kept between runs, so that only what changed is rebuilt.
+.PRECIOUS: $(OBJ)/c/%.o $(OBJ)/%/tb
+
+sync:
+	@sh ./sync.sh check
+
 clean:
 	rm -f gen/gen_pkg $(PKG).new
+	rm -rf $(OBJ)
 
-.PHONY: pkg pkg-check clean force
+.PHONY: pkg pkg-check lint format sim sync clean force verilator-check

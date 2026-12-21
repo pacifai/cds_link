@@ -109,4 +109,24 @@ package cds_edge_pkg;
     localparam logic [119:0]    KDF_LABEL_PSK              = "udp-link/v9 psk";  // kdf_psk_from_shares
     localparam int unsigned     KDF_LABEL_PSK_BYTES        = 15;
 
+    // Primitives (core/primitives/include)
+    localparam int unsigned     CHACHA20_KEY_BYTES         = 32;
+    localparam int unsigned     CHACHA20_NONCE_BYTES       = 12;
+    localparam int unsigned     CHACHA20_BLOCK_BYTES       = 64;  // one block of key stream
+    localparam int unsigned     POLY1305_KEY_BYTES         = 32;  // r (16 bytes, clamped) then s (16 bytes)
+    localparam int unsigned     POLY1305_TAG_BYTES         = 16;
+    localparam int unsigned     POLY1305_BLOCK_BYTES       = 16;
+    localparam int unsigned     AEAD_KEY_BYTES             = 32;
+    localparam int unsigned     AEAD_NONCE_BYTES           = 12;
+    localparam int unsigned     AEAD_TAG_BYTES             = 16;
+    localparam int unsigned     GF_PRIMITIVE_POLYNOMIAL    = 285;  // 0x11D: x^8 + x^4 + x^3 + x^2 + 1
+    localparam int unsigned     GF_ORDER                   = 256;  // elements in the field
+    localparam int unsigned     GF_MULTIPLICATIVE_ORDER    = 255;  // non-zero elements
+    localparam int unsigned     RS_K_MAX                   = 32;  // the most source symbols per block
+    localparam int unsigned     RS_R_MAX                   = 16;  // the most repair symbols per block
+    localparam int unsigned     RS_M_MAX                   = 48;  // RS_K_MAX + RS_R_MAX
+    localparam int unsigned     SHA256_BLOCK_BYTES         = 64;
+    localparam int unsigned     SHA256_DIGEST_BYTES        = 32;
+    localparam int unsigned     HKDF_OUTPUT_BYTES_MAX      = 32;  // the most bytes one call derives
+
 endpackage
