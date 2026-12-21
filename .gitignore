@@ -51,3 +51,7 @@ __pycache__/
 
 # macOS
 .DS_Store
+/edge/fpga/board/*/build/
+/edge/fpga/board/*/reports/
+/edge/fpga/board/*/phase1_reports.tgz
+/edge/fpga/board/*/.Xil/

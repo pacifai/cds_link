@@ -27,7 +27,7 @@ The plan has four goals:
 
 Tests cover only the inputs they try, so the plan also proves properties of the RTL for every input. These are the properties that `formal/` already proves in Lean about models of the protocol, such as "the receiver never delivers a block twice". The two parts that are new to the protocol, the fixed-rate links and the counter store, each get a new Lean model.
 
-Eighteen of the twenty decisions are taken, including the board (an AMD ZCU106) and the two diodes. Two are proposed: the formal tools (decision 8) and the clocks (decision 19). Ten questions are open ([Decisions](#decisions)).
+Eighteen of the twenty decisions are taken, including the board (an AMD ZCU106) and the two diodes. Two are proposed: the formal tools (decision 8) and the clocks (decision 19). Eight questions are open ([Decisions](#decisions)).
 
 ---
 
@@ -82,7 +82,7 @@ Eighteen of the twenty decisions are taken, including the board (an AMD ZCU106) 
 | Phase | Work | Complete when | Status |
 | --- | --- | --- | --- |
 | **0. Prepare the C** | Changes to the C, the spec and the Lean models that change no packet ([steps below](#phase-0-step-by-step)) | All existing tests pass and no packet has changed | Done: all 8 steps |
-| **1. Primitives** | ChaCha20, Poly1305, the AEAD, GF(2^8), Reed-Solomon encode and decode, SHA-256, HKDF. A check in Vivado of the transceiver clocks (decision 19) | Level 1 passes. Cycle counts are measured and this plan's estimates updated. The clocks are confirmed or decision 19 changed | Written and measured: every module passes level 1 (`make fpga-sim`), and the estimates below are updated. Not done: the Vivado clock check |
+| **1. Primitives** | ChaCha20, Poly1305, the AEAD, GF(2^8), Reed-Solomon encode and decode, SHA-256, HKDF. A check in Vivado of the transceiver clocks (decision 19) | Level 1 passes. Cycle counts are measured and this plan's estimates updated. The clocks are confirmed or decision 19 changed | Written and measured: every module passes level 1 (`make fpga-sim`), and the estimates below are updated. Not done: the Vivado clock check, whose scripts are written (`edge/fpga/board/zcu106/`, run on any Linux computer with Vivado) |
 | **2. Wire, blocks, key frames, Ethernet** | Header and symbol, seal and open, the transmit block, the reorder window, key-frame reassembly, the fixed-rate links, the application FIFOs, the two Ethernet halves, the receive queue | Level 2 passes | Not started |
 | **3. The two diodes** | `tick_timer`, `sender`, `receiver`, `rx_era_keys`, `rx_stall`, `rx_flood`, `rx_trial`, the two register blocks, and the top-level modules `tx_diode` and `rx_diode` | Level 3 passes in all three pairings, and the isolation check passes | Not started |
 | **4. Formal proofs** | The assertions of Phases 1 to 3, proved with SymbiYosys. The two-copy proofs. `Store.lean`. The checks that tie the RTL to the Lean | Level 4 passes: every property is proved for a run of any length (or the README states the bound reached), each old rule gives its counterexample, and `make proofs` passes with the new files | Not started |
@@ -638,7 +638,7 @@ All dates are in December 2026. The reasons follow the table.
 5. **Non-volatile store.** The high-water mark is written once per era, about 32 million times a year. NOR flash typically endures about 100,000 erase cycles per sector.
 6. **A slow application.** Waiting, as the C does, would let enclave software delay key objects by not reading, and so change what the transmit diode sends, which assumption A1 does not allow. The cost is that a slow application loses data at the output FIFO, where the C loses packets at the receive queue. A delivery takes the same number of cycles whether its bytes are stored or discarded, so the application's reading cannot change when later packets are handled.
 7. **Network addresses.** Under assumption A1 the IP and UDP headers belong to the trusted hardware, so the MAC address, IP addresses and ports are fixed. Neither diode can use ARP, so the next hop holds a static entry for the FPGA. Both diodes use the same MAC and IP address, so the peer sees one interface.
-8. **Formal tools.** SymbiYosys with Yosys proves the RTL with its bounded and induction engines. It is open source, like Verilator, and reads the assertions the simulation already checks. A commercial checker would accept more SystemVerilog, but immediate assertions do not need that. Lean 4 is for the new models, as `formal/` uses now.
+8. **Formal tools.** SymbiYosys with Yosys proves the RTL with its bounded and induction engines. It is open source, like Verilator, and reads the assertions the simulation already checks. A commercial checker would accept more SystemVerilog, but immediate assertions do not need that. Lean 4 is for the new models, as `formal/` uses now. Yosys reads the RTL through the `yosys-slang` plug-in (settled in Phase 1): it read and synthesized every Phase 1 primitive unchanged, while Yosys's own reader refused six of the nine (package imports in a module's header, and the functions of `gf256_pkg.sv`), and `sv2v` would add a translation step to trust.
 9. **A full link queue.** The newest message is the most useful one.
 10. **Where the links are built.** The RTL times the 1 ms slots, so the firmware never sees the slot clock, and the simulator uses the C model. `cdslink` keeps its mailboxes, which are internal to it. The cost is one more difference from the C: what is lost when the engine is held up.
 11. **Snapshot piece.** The largest snapshot, 35 KB, arrives in 9 ms, within the deadline at both default rates.
@@ -664,7 +664,6 @@ All dates are in December 2026. The reasons follow the table.
 | **What else the engine's CPU can reach** (decision 1). Its peripherals include an Ethernet port; it can reload the fabric while running; the JTAG port reaches both it and the fabric. The build must leave the peripherals off, take no clock or reset for the diodes from the CPU, and fence the CPU. Compromised firmware could still try to switch peripherals on or load other logic. A board made for this design would not wire the peripherals, and might not use a hard core | Phase 7: how much secure boot and the chip's protection can lock |
 | **Which random source** (decision 17): a device on a Pmod header, or ring oscillators in their own fenced region. A separate device is easier to assess but adds a bus the engine must trust; ring oscillators need no extra part but are harder to assess | Before Phase 5 |
 | **Whether the UDP checksum is zero or computed.** IPv4 allows zero, which keeps every header byte fixed | Phase 6 |
-| **How Yosys reads the RTL**: its own reader (a small subset of SystemVerilog), the `yosys-slang` plug-in (packages, structures, enumerations), or `sv2v` translation to Verilog first | Phase 1, by trying the first primitive, `gf256_mul`, before the coding style is fixed |
 
 ### Risks
 

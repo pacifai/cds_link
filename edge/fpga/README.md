@@ -19,6 +19,7 @@ Two other documents go with this one:
 | `rtl/` | The RTL. `rtl/pkg` holds the generated package of constants, and `rtl/prim` the primitives: the cipher, the hashes and the Reed-Solomon code. The other folders hold the rest of the design. |
 | `gen/` | `gen_pkg.c`, the C program that prints the package of constants from the C headers. |
 | `sim/` | The testbenches, `tb_NAME.cpp`, and `tb_common.h`, which they share. Builds go to `sim/obj/`. |
+| `board/zcu106/` | The Phase 1 Vivado checks: the transceiver clocks (decision 19), and each primitive built on the ZCU106's part ([board/zcu106/README.md](board/zcu106/README.md)). |
 | `ref/` | RTL written by others, used only in simulation as a second check ([ref/README.md](ref/README.md)). |
 | `SYNC`, `sync.sh` | The record of which C each module copies, and the script that compares that record with the current C. |
 | `Makefile` | The commands described below. |
@@ -219,8 +220,9 @@ module works" describes the steps in plain words before the code that takes them
    C tells its caller to wipe an output, the module has a `wipe` input: a one-cycle pulse on it
    clears that output.
 
-9. **Language subset.** The RTL is synthesizable SystemVerilog that both Verilator and the
-   open-source Yosys front end read.
+9. **Language subset.** The RTL is synthesizable SystemVerilog that Verilator, Vivado and Yosys,
+   through its `yosys-slang` plug-in, all read. Yosys's own reader is not enough: it refuses package
+   imports in a module's header.
    - Used: `logic`, `always_ff`, `always_comb`, `typedef enum`, packed arrays, functions,
      packages, `localparam`.
    - Not used: interfaces, classes, SVA properties, unpacked-array ports, streaming operators,
