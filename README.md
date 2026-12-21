@@ -39,7 +39,8 @@ cds_link/
 ├── SPEC/
 │   ├── PROTOCOL-edge.md      the edge link's protocol (version 9)
 │   ├── PROTOCOL-guard.md     the guard's protocol (version 10)
-│   └── REGISTERS.md          the guard's register map: all that its firmware may do to its datapath
+│   ├── REGISTERS.md          the guard's register map: all that its firmware may do to its datapath
+│   └── REGISTERS-edge.md     the FPGA edge link's register map: all that the engine's firmware may do to the two diodes
 ├── core/                     shared by both links: C11, no allocation
 │   ├── primitives/           cryptography (by default mostly from vendored libraries), erasure code, key derivations
 │   └── include/, src/        the per-era key exchange, long-term identities, the key schedule

@@ -1,0 +1,268 @@
+/*
+ * gen_pkg.c -- prints the RTL package cds_edge_pkg.sv, the FPGA's copy of the
+ * C constants, so that no number is typed into the RTL by hand.
+ *
+ * A package is for one end of the link at one pair of packet rates.  TX_
+ * constants describe the channel that end sends, RX_ constants the channel it
+ * receives, worked out as peer_start() does.  The rest come from constants.h,
+ * exchange.h, schedule.h and kdf.h.  Compiling this file also checks every
+ * _Static_assert in those headers.
+ *
+ * It refuses (exit status 1) any configuration that peer_start() refuses, and
+ * any packet rate at which the largest snapshot could not cross its link in
+ * the time the engine prepares an era ahead.  Quantum-safe mode only: the
+ * FPGA does not build classical mode.
+ *
+ * Usage: gen_pkg --role enclave|external [--pps N] [--peer-pps N] > cds_edge_pkg.sv
+ *        A rate not given is the channel's preset.
+ */
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "channel.h"
+#include "constants.h"
+#include "era.h"
+#include "exchange.h"
+#include "kdf.h"
+#include "rs.h"
+#include "schedule.h"
+#include "session.h"
+
+/* Prints one line of the package: type, name, value, and a comment if there is one. */
+static void line(const char *type, const char *name, const char *value, const char *comment)
+{
+    printf("    localparam %-16s %-26s = %s;%s%s\n", type, name, value, *comment ? "  // " : "", comment);
+}
+
+/* A number that fits 32 bits. */
+static void put(const char *name, unsigned long value, const char *comment)
+{
+    char text[32];
+    snprintf(text, sizeof text, "%lu", value);
+    line("int unsigned", name, text, comment);
+}
+
+/* A number that may need 64 bits. */
+static void put64(const char *name, unsigned long long value, const char *comment)
+{
+    char text[32];
+    snprintf(text, sizeof text, "%llu", value);
+    line("longint unsigned", name, text, comment);
+}
+
+/* An HKDF label as a string (its first character in the top byte), then its length as NAME_BYTES. */
+static void put_label(const char *name, const char *label, const char *comment)
+{
+    char type[32], text[64], length_name[64];
+    snprintf(type, sizeof type, "logic [%zu:0]", 8 * strlen(label) - 1);
+    snprintf(text, sizeof text, "\"%s\"", label);
+    line(type, name, text, comment);
+    snprintf(length_name, sizeof length_name, "%s_BYTES", name);
+    put(length_name, (unsigned long)strlen(label), "");
+}
+
+static void section(const char *title)
+{
+    printf("\n    // %s\n", title);
+}
+
+/* The time `packets` packets take at `pps`: the sender averages exactly 10^9 / pps ns per packet. */
+static unsigned long long packets_ns(unsigned long long packets, long pps)
+{
+    return packets * NANOSECONDS_PER_SECOND / (unsigned long long)pps;
+}
+
+/* One channel's constants, each name prefixed "TX_" or "RX_". */
+static void put_channel(const char *prefix, const channel_t *channel, long pps, unsigned key_rows, unsigned cycle)
+{
+    struct {
+        const char   *name;
+        unsigned long value;
+        const char   *comment;
+    } rows[] = {
+        {"PACKET_BYTES", channel->packet_bytes, "every packet's length"},
+        {"PAYLOAD_BYTES", channel->payload_bytes, "the symbol: the packet less header and tag"},
+        {"APP_PER_SYMBOL", channel->app_per_symbol, "data bytes a symbol can carry"},
+        {"FRAG_PER_SYMBOL", channel->frag_per_symbol, "key-frame bytes a symbol can carry"},
+        {"K", channel->k, "source symbols per block"},
+        {"R", channel->r, "repair symbols per block"},
+        {"M", channel->m, "packets per block: k + r"},
+        {"KEY_ROWS", key_rows, "source rows of each block that carry key frames"},
+        {"ERA_BLOCKS", channel->era_blocks, "blocks per era at this rate"},
+        {"CAROUSEL_FRAGS", cycle, "key frames in one pass of the carousel: an EK and two CTs"},
+        {"PPS", (unsigned long)pps, "packets per second"},
+    };
+    char name[64];
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        snprintf(name, sizeof name, "%s_%s", prefix, rows[i].name);
+        put(name, rows[i].value, rows[i].comment);
+    }
+    snprintf(name, sizeof name, "%s_ERA_PACKETS", prefix);
+    put64(name, era_packets(channel), "packets per era: m * era_blocks");
+    snprintf(name, sizeof name, "%s_ERA_NS", prefix);
+    put64(name, packets_ns(era_packets(channel), pps), "one era's time");
+}
+
+/* A packet rate from the command line; exits if it is not a whole number in range. */
+static long rate_from(const char *option, const char *text)
+{
+    char *end;
+    long  value = strtol(text, &end, 10);
+    if (*text == '\0' || *end != '\0' || value < PACKETS_PER_SECOND_MIN || value > PACKETS_PER_SECOND_MAX) {
+        fprintf(stderr, "gen_pkg: %s must be a number from %d to %d\n", option, PACKETS_PER_SECOND_MIN,
+                PACKETS_PER_SECOND_MAX);
+        exit(2);
+    }
+    return value;
+}
+
+int main(int argc, char **argv)
+{
+    const link_mode_t mode      = MODE_PQ;
+    const char       *role_name = NULL;
+    long              pps = 0, peer_pps = 0;
+    bool              usage_error = false;
+    for (int i = 1; i < argc && !usage_error; i++) {
+        bool has_value = i + 1 < argc;
+        if (strcmp(argv[i], "--role") == 0 && has_value) {
+            role_name = argv[++i];
+        } else if (strcmp(argv[i], "--pps") == 0 && has_value) {
+            pps = rate_from("--pps", argv[++i]);
+        } else if (strcmp(argv[i], "--peer-pps") == 0 && has_value) {
+            peer_pps = rate_from("--peer-pps", argv[++i]);
+        } else {
+            usage_error = true;
+        }
+    }
+    bool enclave  = role_name != NULL && strcmp(role_name, "enclave") == 0;
+    bool external = role_name != NULL && strcmp(role_name, "external") == 0;
+    if (usage_error || !(enclave || external)) {
+        fprintf(stderr, "usage: gen_pkg --role enclave|external [--pps N] [--peer-pps N] > cds_edge_pkg.sv\n");
+        return 2;
+    }
+    role_t role = enclave ? ROLE_ENCLAVE : ROLE_EXTERNAL;
+
+    /* The two channels at their rates, with the checks of configure_channels() in src/peer.c. */
+    const channel_t *send_preset = channel_for(role, true), *recv_preset = channel_for(role, false);
+    channel_t        tx, rx;
+    pps      = pps != 0 ? pps : preset_pps(send_preset);
+    peer_pps = peer_pps != 0 ? peer_pps : preset_pps(recv_preset);
+    if (!era_channel_at_rate(send_preset, pps, &tx) || !era_channel_at_rate(recv_preset, peer_pps, &rx)) {
+        fprintf(stderr, "gen_pkg: a packet rate is too high: an era would need more than %u blocks\n", UINT16_MAX);
+        return 1;
+    }
+    if (tx.packet_bytes == rx.packet_bytes) {
+        fprintf(stderr, "gen_pkg: both channels have %u-byte packets; their sizes must differ\n",
+                (unsigned)tx.packet_bytes);
+        return 1;
+    }
+    unsigned tx_rows = channel_key_rows(&tx, mode), rx_rows = channel_key_rows(&rx, mode);
+    unsigned tx_cycle = era_carousel_fragments(&tx, mode), rx_cycle = era_carousel_fragments(&rx, mode);
+    if (tx.era_blocks * tx_rows < 2 * tx_cycle || rx.era_blocks * rx_rows < 2 * rx_cycle) {
+        fprintf(stderr, "gen_pkg: an era has too few key rows for two passes of the carousel\n");
+        return 1;
+    }
+
+    /* The largest snapshot (as era_snapshot_t: era, two keys, then each fragment's length and bytes) must
+     * cross its link, one piece per slot, between the engine preparing an era and the era starting. */
+    unsigned long      snapshot_bytes = 8 + 32 + 32 + (unsigned long)CAROUSEL_FRAGS_MAX * (2 + FRAG_BODY_BYTES_MAX);
+    unsigned long      snapshot_slots = (snapshot_bytes + LINK_PIECE_BYTES - 1) / LINK_PIECE_BYTES;
+    unsigned long long ahead_ns       = packets_ns((unsigned long long)PREPARE_AHEAD_BLOCKS * tx.m, pps);
+    if (ahead_ns < (unsigned long long)snapshot_slots * LINK_SLOT_NS) {
+        fprintf(stderr, "gen_pkg: at %ld packets a second the engine prepares an era %llu us ahead, but the largest "
+                        "snapshot takes %lu slots of %d us to cross\n", pps, ahead_ns / 1000, snapshot_slots,
+                LINK_SLOT_NS / 1000);
+        return 1;
+    }
+
+    printf("// cds_edge_pkg.sv -- the constants of the edge link's RTL.\n"
+           "//\n"
+           "// GENERATED by edge/fpga/gen/gen_pkg.c from the C.  Do not edit: change the C, then run `make fpga-pkg`.\n"
+           "//\n"
+           "// The %s end, sending %ld and receiving %ld packets a second, quantum-safe mode.\n"
+           "// TX_ is the channel this end sends, RX_ the channel it receives.\n"
+           "\n"
+           "package cds_edge_pkg;\n",
+           enclave ? "enclave" : "external", pps, peer_pps);
+
+    section("This end (PROTOCOL-edge.md 3.1)");
+    put("ROLE_ENCLAVE", ROLE_ENCLAVE, "");
+    put("ROLE_EXTERNAL", ROLE_EXTERNAL, "");
+    put("ROLE", role, "this end");
+
+    section("The packet (PROTOCOL-edge.md 1)");
+    put("WIRE_VERSION", WIRE_VERSION, "");
+    put("RUN_ID_BYTES", RUN_ID_BYTES, "");
+    put("COUNTER_BYTES", COUNTER_BYTES, "");
+    put("TAG_BYTES", TAG_BYTES, "the AEAD's tag");
+    put("OFFSET_VERSION", OFFSET_VERSION, "");
+    put("OFFSET_RESERVED", OFFSET_RESERVED, "3 bytes, always 0");
+    put("OFFSET_RUN_ID", OFFSET_RUN_ID, "");
+    put("OFFSET_COUNTER", OFFSET_COUNTER, "");
+    put("OFFSET_RESERVED2", OFFSET_RESERVED2, "4 bytes, always 0");
+    put("HEADER_BYTES", HEADER_BYTES, "also the AEAD's associated data");
+    put("OVERHEAD_BYTES", OVERHEAD_BYTES, "header and tag");
+
+    section("The symbol (PROTOCOL-edge.md 1)");
+    put("SYMBOL_HEADER_BYTES", SYMBOL_HEADER_BYTES, "length (2), type (1)");
+    put("T_APP", T_APP, "type: application data");
+    put("T_KEY", T_KEY, "type: a key frame");
+    put("T_DUMMY", T_DUMMY, "type: a decoy");
+
+    section("The channel this end sends");
+    put_channel("TX", &tx, pps, tx_rows, tx_cycle);
+    put("STREAM_BYTES", STREAM_BYTES, "application bytes waiting to be sent");
+    put("PREPARE_AHEAD_BLOCKS", PREPARE_AHEAD_BLOCKS, "the engine prepares an era this many blocks early");
+    put("COUNTER_RESERVE_LOG2", COUNTER_RESERVE_LOG2, "one raise of the counter limit: 2^22 counters");
+
+    section("The channel this end receives");
+    put_channel("RX", &rx, peer_pps, rx_rows, rx_cycle);
+    put("REORDER_WINDOW", REORDER_WINDOW, "blocks held beyond the one awaited");
+    put("WINDOW_BLOCKS", WINDOW_BLOCKS, "REORDER_WINDOW + 1");
+    put("LOSS_TIMEOUT_BLOCKS", LOSS_TIMEOUT_BLOCKS, "blocks of later packets before a block is given up");
+    put("REJOIN_BLOCKS", REJOIN_BLOCKS, "a counter jump beyond this restarts the window");
+    put("KEEP_ERAS", KEEP_ERAS, "peer era keys kept");
+    put("STALL_ERAS", STALL_ERAS, "eras without a new era key before the stall alarm");
+    put("FLOOD_FACTOR", FLOOD_FACTOR, "");
+    put64("RX_FLOOD_FRAMES", (unsigned long long)FLOOD_FACTOR * era_packets(&rx),
+          "the flood alarm rises above this many frames in RX_ERA_NS");
+
+    section("Key frames (PROTOCOL-edge.md 3)");
+    put("K_EK", K_EK, "kind");
+    put("K_CT", K_CT, "kind");
+    put("KF_HEADER_BYTES", KF_HEADER_BYTES, "kind, num, idx, total");
+    put("KF_TOTAL_MAX", KF_TOTAL_MAX, "the most fragments of one object");
+    put("KEY_OBJ_MAX_BYTES", KEY_OBJ_MAX_BYTES, "the largest key object");
+    put("EX_EK_BYTES", exchange_ek_bytes(mode), "an EK");
+    put("EX_CT_OBJ_BYTES", 8 + exchange_ct_bytes(mode), "a CT object: the answered EK's era (8), then the CT");
+    put("CAROUSEL_FRAGS_MAX", CAROUSEL_FRAGS_MAX, "the most key frames in one carousel pass, any channel");
+    put("FRAG_BODY_BYTES_MAX", FRAG_BODY_BYTES_MAX, "the largest key frame, any channel");
+    put("REASM_SLOTS", REASM_SLOTS, "objects reassembled at once");
+    put("REASM_PARTS_MAX", REASM_PARTS_MAX, "fragments per object");
+    put("REASM_BYTES", REASM_BYTES, "bytes per object being reassembled");
+    put("KEEP_DK", SCH_KEEP_DK, "own eras a decapsulation key is kept (firmware)");
+
+    section("The fixed-rate links (PROTOCOL-edge.md 6.3)");
+    put("LINK_SLOT_NS", LINK_SLOT_NS, "");
+    put("LINK_PIECE_BYTES", LINK_PIECE_BYTES, "snapshot bytes per slot");
+    put("LINK_OBJECT_QUEUE", LINK_OBJECT_QUEUE, "key objects the engine's queue holds");
+    put("LINK_KEY_QUEUE", LINK_KEY_QUEUE, "era keys the receive diode's queue holds");
+    put("SNAPSHOT_BYTES_MAX", snapshot_bytes, "the largest snapshot");
+    put("SNAPSHOT_SLOTS_MAX", snapshot_slots, "slots it takes to cross");
+
+    section("Key derivation (kdf.h)");
+    put("KDF_KEY_BYTES", KDF_KEY_BYTES, "every key and secret");
+    put("KDF_NONCE_BYTES", KDF_NONCE_BYTES, "4 zero bytes, then the counter");
+    put_label("KDF_LABEL_ROOT", KDF_LABEL_ROOT, "kdf_root");
+    put_label("KDF_LABEL_PACKET_KEY", KDF_LABEL_PACKET_KEY, "kdf_packet_key");
+    put_label("KDF_LABEL_ERA_SECRET", KDF_LABEL_ERA_SECRET, "kdf_era_secret");
+    put_label("KDF_LABEL_PQ_STATIC", KDF_LABEL_PQ_STATIC, "kdf_pq_static_secret");
+    put_label("KDF_LABEL_PSK", KDF_LABEL_PSK, "kdf_psk_from_shares");
+
+    printf("\nendpackage\n");
+    return 0;
+}

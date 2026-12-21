@@ -440,4 +440,77 @@ _Static_assert(SCH_KEEP_DK == 3, "the schedule constants of PROTOCOL-edge.md 4.1
 #endif
 
 _Static_assert(CLASSICAL_MODE == 0 || CLASSICAL_MODE == 1, "CLASSICAL_MODE is a switch: 0 (off) or 1 (on)");
+
+/* ------------------------------------------------------------------------ */
+/* 9. The FPGA's fixed-rate links (PROTOCOL-edge.md section 6.3).           */
+/*                                                                          */
+/*      On an FPGA the engine is joined to the transmit side and to the     */
+/*      receive side by one-way links in place of cdslink's mailboxes.      */
+/*      Time on a link is cut into slots.  In every slot the link carries   */
+/*      one message, or a decoy if there is none, from a queue at its       */
+/*      sending side to a queue at its receiving side.                      */
+/*                                                                          */
+/*      cdslink does not use these constants.  They are here so that the    */
+/*      model of the links in the tests (tests/engine_io_links.c) and the   */
+/*      FPGA's generated constants (fpga/gen/gen_pkg.c) share one copy.     */
+/* ------------------------------------------------------------------------ */
+
+enum {
+    /*
+     * LINK_SLOT_NS   The length of one slot.  Each message waits a slot or
+     *   more to cross, and a key object's date can be two slots off.
+     *   Range:   small next to an era (about a second).  Links.lean proves
+     *            the key schedule still has room for 400 slots of delay at
+     *            1 ms (keep_dk_margin_with_links).
+     *   Present: 1 ms, the engine's step (ENGINE_STEP_NS).
+     */
+    LINK_SLOT_NS = ENGINE_STEP_NS,
+
+    /*
+     * LINK_PIECE_BYTES   An era's snapshot is too large for one slot, so it
+     *   crosses in pieces of this many bytes, one piece per slot.
+     *   Range:   large enough that the largest snapshot (35 KB) crosses
+     *            within the time the engine prepares an era ahead
+     *            (PREPARE_AHEAD_BLOCKS); gen_pkg.c refuses a packet rate
+     *            at which it would not.
+     *   Present: 4096: the largest snapshot takes 9 slots, a typical one
+     *            (7 KB) takes 2.
+     */
+    LINK_PIECE_BYTES = 4096,
+
+    /*
+     * LINK_OBJECT_QUEUE   How many key objects (an EK or a CT received from
+     *   the peer) wait at the engine for it to take them.  When one more
+     *   arrives at a full queue, the oldest is dropped.
+     *   Range:   3 upward.  One era brings 3 (an EK and two CTs).  With
+     *            fewer, an engine held up for a few eras loses more than
+     *            cdslink's does (measured by tests/links_holdup.c).
+     *   Present: 4: one era's set and one spare.
+     */
+    LINK_OBJECT_QUEUE = 4,
+
+    /*
+     * LINK_KEY_QUEUE   How many era keys from the engine wait at the receive
+     *   side for it to take them.  When one more arrives at a full queue,
+     *   the oldest is dropped.
+     *   Range:   1 upward.  Lengths 1 to 8 gave the same results in
+     *            tests/links_holdup.c.
+     *   Present: 4, as LINK_OBJECT_QUEUE.
+     */
+    LINK_KEY_QUEUE = 4,
+
+    /*
+     * FLOOD_FACTOR   The FPGA's flood alarm, which cdslink does not have.
+     *   The peer sends at a fixed rate, so the receive side knows how many
+     *   frames to expect in one era's time.  The alarm rises when more than
+     *   FLOOD_FACTOR times that many arrive.
+     *   Range:   2 upward, to leave room for jitter in the peer's rate.
+     *   Present: 2 (docs/FPGA-PLAN-edge.md, decision 20).
+     */
+    FLOOD_FACTOR = 2
+};
+
+_Static_assert(LINK_OBJECT_QUEUE >= 3, "the engine's queue must hold one era's key objects: an EK and two CTs");
+_Static_assert(LINK_KEY_QUEUE >= 1, "the era-key queue must hold a key");
+_Static_assert(FLOOD_FACTOR >= 2, "the flood alarm needs room for jitter in the peer's rate");
 #endif /* CONSTANTS_H */

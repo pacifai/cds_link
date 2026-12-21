@@ -107,7 +107,7 @@ int main(int argc, char **argv)
     for (unsigned k = 0; k < 2; k++) {
         for (unsigned i = 0; i < sizeof lengths / sizeof lengths[0]; i++) {
             char text[8];
-            unsigned objects = k == 0 ? lengths[i] : LINKS_OBJECT_QUEUE, keys = k == 0 ? LINKS_KEY_QUEUE : lengths[i];
+            unsigned objects = k == 0 ? lengths[i] : LINK_OBJECT_QUEUE, keys = k == 0 ? LINK_KEY_QUEUE : lengths[i];
             if (keys > KEY_RING_SLOTS) {
                 continue;
             }

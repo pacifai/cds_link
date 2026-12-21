@@ -6,11 +6,11 @@
 #
 # Both links
 #   make tests       every test, check and measurement below, one after another: short-tests,
-#                    long-tests, crosscheck, srctest, asan, tsan, interop, threats, threats-links, scale,
-#                    bench, bench-link, guard-threats, guard-demo, guard-bench, demo-check.  Takes as long as
-#                    all of them together, and needs what each one needs: real-time priority for
-#                    the edge link's, a Python with numpy, cryptography and kyber-py for interop
-#                    (PY=...) and guard-demo's last step (PYTHON=...).  Not the proofs (make proofs).
+#                    long-tests, crosscheck, srctest, asan, tsan, interop, threats, threats-links,
+#                    fpga-pkg-check, scale, bench, bench-link, guard-threats, guard-demo, guard-bench,
+#                    demo-check.  Takes as long as all of them together, and needs what each one needs:
+#                    real-time priority for the edge link's, a Python with numpy, cryptography and kyber-py
+#                    for interop (PY=...) and guard-demo's last step (PYTHON=...).  Not the proofs (make proofs).
 #                    Each one's output is kept in test-logs/ (TEST_LOGS=...), and a summary report
 #                    ends the run: per target, ok or failed, and the tests, threat scenarios and
 #                    checks it ran, passed, failed, skipped or reported as documented gaps.
@@ -50,6 +50,8 @@
 #   make threats-links  the simulated scenarios of that suite on the model of the FPGA's fixed-rate links
 #                    (PROTOCOL-edge.md 6.3) in place of the mailboxes; `make links-holdup` measures what
 #                    a held-up engine costs for each length of the links' queues
+#   make fpga-pkg    regenerate the FPGA's RTL package (edge/fpga/rtl/pkg/cds_edge_pkg.sv) from the C headers;
+#                    `make fpga-pkg-check` fails if the committed package is out of date
 #   make scale       throughput and latency of two C peers over loopback as the forward rate steps up
 #                    (a measurement, not part of `make short-tests`; SCALE_ARGS="--pps-list 1000,2000" passes options)
 #   make bench-link  processor time per packet on the link's own paths and per era's key exchange:
@@ -118,7 +120,7 @@ help:
 	@sed -n '2,/^$$/p' Makefile | sed 's/^# \{0,1\}//'
 
 # Every test target, in this order; each runs even when one before it failed.
-ALL_TESTS = short-tests long-tests crosscheck srctest asan tsan interop threats threats-links scale bench bench-link \
+ALL_TESTS = short-tests long-tests crosscheck srctest asan tsan interop threats threats-links fpga-pkg-check scale bench bench-link \
             guard-threats guard-demo guard-bench demo-check
 
 # RUN_TESTS selects some of them (`make tests RUN_TESTS="short-tests asan"`); TEST_LOGS is where each one's
@@ -181,6 +183,12 @@ threats-links:
 links-holdup:
 	$(MAKE) -C $(LINK_TESTS) links-holdup
 
+fpga-pkg:
+	$(MAKE) -C edge/fpga pkg
+
+fpga-pkg-check:
+	$(MAKE) -C edge/fpga pkg-check
+
 guard:
 	$(MAKE) -C $(GUARD) test
 
@@ -226,7 +234,8 @@ vectors:
 clean:
 	$(MAKE) -C $(PRIM) clean
 	$(MAKE) -C $(LINK) clean
+	$(MAKE) -C edge/fpga clean
 	$(MAKE) -C $(GUARD) clean
 
-.PHONY: all help tests test-summary short-tests unit link long-tests crosscheck srctest asan tsan interop scale threats threats-links links-holdup guard guard-threats \
+.PHONY: all help tests test-summary short-tests unit link long-tests crosscheck srctest asan tsan interop scale threats threats-links links-holdup fpga-pkg fpga-pkg-check guard guard-threats \
         guard-demo guard-bench rcalc proofs demo-data demo-check demos bench bench-link budget vectors clean

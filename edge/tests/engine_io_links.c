@@ -20,7 +20,7 @@ static unsigned snapshot_pieces(const era_snapshot_t *snapshot)
     for (unsigned i = 0; i < snapshot->frag_count; i++) {
         bytes += sizeof snapshot->frag_len[i] + snapshot->frag_len[i];
     }
-    return (unsigned)((bytes + LINKS_PIECE_BYTES - 1) / LINKS_PIECE_BYTES);
+    return (unsigned)((bytes + LINK_PIECE_BYTES - 1) / LINK_PIECE_BYTES);
 }
 
 /* The transmit diode takes the snapshot that has crossed. */
@@ -60,7 +60,7 @@ void engine_io_links_tx_init(engine_io_tx_t *tx, era_box_t *box, sender_t *sende
     tx->tx_counter    = &sender->tx_counter;
     tx->tx_era        = &sender->tx_era;
     tx->counter_limit = &sender->counter_limit;
-    tx->slot          = now_ns / LINKS_SLOT_NS;
+    tx->slot          = now_ns / LINK_SLOT_NS;
 }
 
 void engine_io_links_rx_init(engine_io_rx_t *rx, ring_t *keys, ring_t *objects, receiver_t *receiver,
@@ -74,9 +74,9 @@ void engine_io_links_rx_init(engine_io_rx_t *rx, ring_t *keys, ring_t *objects, 
     rx->adoptions          = &receiver->adoptions;
     rx->tx                 = tx;
     rx->packets_per_second = packets_per_second;
-    rx->key_cap            = queue_length("LINKS_KEY_QUEUE", LINKS_KEY_QUEUE, keys->slots);
-    rx->object_cap         = queue_length("LINKS_OBJECT_QUEUE", LINKS_OBJECT_QUEUE, LINKS_QUEUE_MAX);
-    atomic_init(&rx->slot, (now_ns + LINKS_RX_PHASE_NS) / LINKS_SLOT_NS);
+    rx->key_cap            = queue_length("LINKS_KEY_QUEUE", LINK_KEY_QUEUE, keys->slots);
+    rx->object_cap         = queue_length("LINKS_OBJECT_QUEUE", LINK_OBJECT_QUEUE, LINKS_QUEUE_MAX);
+    atomic_init(&rx->slot, (now_ns + LINKS_RX_PHASE_NS) / LINK_SLOT_NS);
 }
 
 void engine_io_links_tx_start(engine_io_tx_t *tx)
@@ -114,7 +114,7 @@ static void tx_slot(engine_io_tx_t *tx)
 
 void engine_io_links_tx_tick(engine_io_tx_t *tx, uint64_t now_ns)
 {
-    while (tx->slot < now_ns / LINKS_SLOT_NS) {
+    while (tx->slot < now_ns / LINK_SLOT_NS) {
         tx_slot(tx);
     }
 }
@@ -160,7 +160,7 @@ static void rx_slot(engine_io_rx_t *rx)
 
 void engine_io_links_rx_tick(engine_io_rx_t *rx, uint64_t now_ns)
 {
-    while (atomic_load(&rx->slot) < (now_ns + LINKS_RX_PHASE_NS) / LINKS_SLOT_NS) {
+    while (atomic_load(&rx->slot) < (now_ns + LINKS_RX_PHASE_NS) / LINK_SLOT_NS) {
         rx_slot(rx);
     }
 }
@@ -222,7 +222,7 @@ bool engine_io_take_key_object(engine_io_rx_t *rx, key_object_t *object)
     if (object->heard_counter != UINT64_MAX) {
         uint64_t now     = atomic_load(&rx->slot);
         uint64_t age     = now > object->heard_counter ? now - object->heard_counter : 0;
-        uint64_t packets = age * LINKS_SLOT_NS * (uint64_t)rx->packets_per_second / NANOSECONDS_PER_SECOND;
+        uint64_t packets = age * LINK_SLOT_NS * (uint64_t)rx->packets_per_second / NANOSECONDS_PER_SECOND;
         uint64_t counter = rx->tx->seen_counter;
         object->heard_counter = counter > packets ? counter - packets : 0;
     }

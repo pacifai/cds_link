@@ -2184,14 +2184,38 @@ static void *feed_thread(void *arg)
     return NULL;
 }
 
-/* 27. The send rate does not depend on the data: a lone external peer, idle and then busy. */
+/* The ticks a DEBUG peer reported missing at exit, from its standard error in `fd`; -1 if not found. */
+static long long missed_ticks(int fd)
+{
+    buf_t     err    = {0};
+    long long missed = -1;
+    read_file(fd, &err);
+    buf_add(&err, "", 1);
+    const char *line = strstr((const char *)err.b, "missed ticks ");
+    if (line == NULL || sscanf(line, "missed ticks %lld", &missed) != 1) {
+        missed = -1;
+    }
+    if (verbose) {
+        fprintf(stderr, "%s", (const char *)err.b);    /* as when the peer wrote to this terminal */
+    }
+    buf_free(&err);
+    return missed;
+}
+
+/*
+ * 27. The send rate does not depend on the data: a lone external peer, idle and then busy.  For each half it
+ * also reports the peer's missed ticks and the longest the reading loop went without a packet, so a short
+ * count can be traced to the sender (missed ticks) or to this process (a long wait with none missed).
+ */
 static void live_rate(link_mode_t mode)
 {
     const channel_t *ch = &CHANNEL_FORWARD;
     identity_t       id;
     session_identity((const uint8_t *)PASSPHRASE, strlen(PASSPHRASE), ROLE_ENCLAVE, mode, &id);
-    long counts[2] = {0, 0}, data[2] = {0, 0};
-    bool started   = true;
+    long      counts[2] = {0, 0}, data[2] = {0, 0};
+    long long missed[2] = {-1, -1};
+    double    wait_ms[2] = {0, 0};
+    bool      started   = true;
     for (int busy = 0; busy < 2; busy++) {
         uint16_t port;
         int      fd = bound_socket(&port, 100);
@@ -2200,8 +2224,9 @@ static void live_rate(link_mode_t mode)
             started = false;
             break;
         }
+        int err_fd = temp_file();
         /* With no partner the peer stays under K0; --insecure-k0-data lets it send its data there. */
-        spawn_t spec = {ROLE_EXTERNAL, mode, free_port(), port, in[0], -1, -1, true};
+        spawn_t spec = {ROLE_EXTERNAL, mode, free_port(), port, in[0], -1, err_fd, true};
         pid_t   pid  = spawn_peer(&spec);
         close(in[0]);
         atomic_bool stop = false;
@@ -2216,12 +2241,17 @@ static void live_rate(link_mode_t mode)
         bool       have_run = false;
         while (recv(fd, p, sizeof p, MSG_DONTWAIT) > 0) {           /* what queued while it started */
         }
-        double end = seconds_now() + LIVE_RATE_MS / 1000.0;
+        double end = seconds_now() + LIVE_RATE_MS / 1000.0, last = seconds_now();
         while (seconds_now() < end) {
             ssize_t n = recv(fd, p, sizeof p, 0);
             if (n != ch->packet_bytes) {
                 continue;
             }
+            double now = seconds_now();
+            if ((now - last) * 1000.0 > wait_ms[busy]) {
+                wait_ms[busy] = (now - last) * 1000.0;
+            }
+            last = now;
             counts[busy]++;
             if (!have_run) {
                 run_keys_derive(id.psk, id.static_ss, p + OFFSET_RUN_ID, &keys);
@@ -2237,6 +2267,8 @@ static void live_rate(link_mode_t mode)
         }
         int status;
         stop_peer(pid, &status);
+        missed[busy] = missed_ticks(err_fd);
+        close(err_fd);
         atomic_store(&stop, true);
         if (busy) {
             pthread_join(feeder, NULL);
@@ -2248,8 +2280,10 @@ static void live_rate(link_mode_t mode)
     }
     double ratio = counts[0] > 0 ? (double)counts[1] / (double)counts[0] : 0.0;
     pass_fail("Send rate independent of data", started && ratio >= 0.97 && ratio <= 1.03 && data[0] == 0 && data[1] > 0,
-              "idle %ld packets vs busy %ld (%ld carrying data) in %.1f s (ratio %.3f)%s", counts[0], counts[1], data[1],
-              LIVE_RATE_MS / 1000.0, ratio, started ? "" : "; a peer did not start (real-time priority?)");
+              "idle %ld packets vs busy %ld (%ld carrying data) in %.1f s (ratio %.3f); peer's missed ticks %lld and "
+              "%lld, longest wait for a packet %.1f and %.1f ms%s",
+              counts[0], counts[1], data[1], LIVE_RATE_MS / 1000.0, ratio, missed[0], missed[1], wait_ms[0], wait_ms[1],
+              started ? "" : "; a peer did not start (real-time priority?)");
 }
 
 typedef struct {

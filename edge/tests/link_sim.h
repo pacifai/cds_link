@@ -547,13 +547,13 @@ static inline void node_step(node_t *n)
     uint64_t sim_ns = n->clock != NULL ? *n->clock : 0;
     bool     still  = n->stepped && n->stepped_ns == sim_ns;
     if (still && !n->slot_after_step) {
-        n->links_ahead_ns += LINKS_SLOT_NS;
+        n->links_ahead_ns += LINK_SLOT_NS;
     }
     node_links(n);
     peer_step(&n->peer);
     n->slot_after_step = still;
     if (still) {
-        n->links_ahead_ns += LINKS_SLOT_NS;
+        n->links_ahead_ns += LINK_SLOT_NS;
         node_links(n);
     }
     n->stepped    = true;

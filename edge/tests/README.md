@@ -174,7 +174,7 @@ Two scenarios test what the C does where it differs from the Python.  The C rece
 
 **Live scenarios (2).**  These run real peers over loopback, so they need real-time priority and locked memory as `make link` does.  They use `cdslink_dbg`, the build that reports its statistics at exit:
 
-- **send rate independent of data**: a lone external peer (with `--insecure-k0-data`, so that its data goes out under `K0` with no partner) sends the same number of packets in 1.5 s idle as busy, within 3 %, and only the busy run carries data;
+- **send rate independent of data**: a lone external peer (with `--insecure-k0-data`, so that its data goes out under `K0` with no partner) sends the same number of packets in 1.5 s idle as busy, within 3 %, and only the busy run carries data.  It also reports the peer's missed ticks and the test's longest wait for a packet, so a short count can be blamed on the sender or on the test;
 - **live attack, both directions**: two peers, each fed data, with a relay on each channel that drops and corrupts packets (never more than `r - 1` of a block) and injects random packets, far-future counters of the real run, unknown run ids and replays, for 8 s.  Both streams must arrive intact; since data travels only under era keys, that shows both directions keyed, and the peers' reports give the eras keyed and the blocks lost.
 
 ```sh

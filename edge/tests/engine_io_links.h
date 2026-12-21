@@ -8,11 +8,11 @@
  * formal/CdsLink/Links.lean), which join the engine to each diode in place
  * of cdslink's mailboxes:
  *
- *   - Time is cut into slots of LINKS_SLOT_NS.  Each diode counts its own.
+ *   - Time is cut into slots of LINK_SLOT_NS.  Each diode counts its own.
  *   - In each slot a link moves one message from its sending side's queue
  *     to its receiving side's queue.  A full receiving queue drops its
  *     oldest message.  The sending side learns nothing of it.
- *   - A snapshot crosses in pieces of LINKS_PIECE_BYTES, one per slot.
+ *   - A snapshot crosses in pieces of LINK_PIECE_BYTES, one per slot.
  *   - The engine sees the status values as sampled at the last slot.
  *   - A raise of the counter limit takes effect at the next slot, one per
  *     slot.
@@ -41,13 +41,9 @@
 #include "sender.h"
 
 enum {
-    LINKS_SLOT_NS         = ENGINE_STEP_NS,   /* one slot: the engine's step, 1 ms                  */
-    LINKS_PIECE_BYTES     = 4096,             /* of a snapshot, carried per slot                    */
-    LINKS_OBJECT_QUEUE    = 4,                /* key objects the engine's queue holds, by default   */
-    LINKS_KEY_QUEUE       = 4,                /* era keys the receive diode's queue holds, by default */
-    LINKS_QUEUE_MAX       = 16,               /* the most either queue can be set to hold           */
-    LINKS_RX_PHASE_NS     = 300 * 1000        /* the receive diode's slots start this much before the
-                                                 transmit diode's: the two clocks are not aligned   */
+    LINKS_QUEUE_MAX   = 16,           /* the most either queue can be set to hold                      */
+    LINKS_RX_PHASE_NS = 300 * 1000    /* the receive diode's slots start this much before the transmit
+                                         diode's: the two clocks are not aligned                       */
 };
 
 /* The transmit side. */
@@ -104,9 +100,10 @@ void engine_io_links_tx_init(engine_io_tx_t *tx, era_box_t *box, sender_t *sende
 
 /**
  * Points the receive handle at the two rings and the receiver, with nothing
- * on the links.  The queue lengths are LINKS_KEY_QUEUE and
- * LINKS_OBJECT_QUEUE unless the environment variables of the same names
- * give others (1 to the ring's slots, and 1 to LINKS_QUEUE_MAX).
+ * on the links.  The queues hold LINK_KEY_QUEUE and LINK_OBJECT_QUEUE
+ * messages (constants.h) unless the environment variables LINKS_KEY_QUEUE
+ * and LINKS_OBJECT_QUEUE say otherwise (1 to the ring's slots, and 1 to
+ * LINKS_QUEUE_MAX).
  *
  * @param rx                  the handle to set up
  * @param keys                the ring the receive side takes era keys from
