@@ -10,7 +10,7 @@ Linux computer, and write reports.
 | `clock_check.tcl` | Two GTH channels at 1.25 Gb/s, one per diode: one with only its transmitter powered, one with only its receiver. A stand-in for the transmit diode runs on the transmitter's clock; a stand-in for the receive diode runs on a free-running clock and takes one bit from the recovered clock through a synchronizer. Two variants: both channels on the SFP cages (quad 225), or the receive channel in quad 226 |
 | `synth_prims.tcl` | Each primitive synthesized, placed and routed on its own, with its clock at 62.5 MHz: the resources it uses and the clock rate it reaches |
 | `run.sh` | Runs the two clock checks and then the primitives, and packs the reports into `phase1_reports.tgz` |
-| `runpod.sh` | Steps 2, 3 and 5 below in three commands: `setup`, `install FILE.bin` and `run` (in `tmux`); `status` shows progress |
+| `runpod.sh` | Everything below in one command, `bash runpod.sh`: the packages, the download and install of Vivado, and the checks, carrying on from wherever things stand; `bash runpod.sh status` shows progress |
 
 ## What the check answers
 
@@ -33,17 +33,40 @@ at 156.25 MHz on quad 226's `MGTREFCLK1` (pins U10 and U9).
 
 ## Running it on RunPod
 
-In short, with `runpod.sh` (the tarball `cds_link_phase1.tgz` holds this folder, the RTL, and a copy of
-`runpod.sh` at its top):
+### In short
+
+The tarball `cds_link_phase1.tgz` holds this folder, the RTL, and a copy of `runpod.sh` at its top.
+Copy it to the pod (step 1 below creates the pod), then:
 
 ```sh
-bash runpod.sh setup                    # after every start of the pod
-bash runpod.sh install /workspace/FPGAs_AdaptiveSoCs_Unified_*_Lin64.bin   # once: AMD sign-in, then
-                                        # choose Vivado and Vivado ML Standard; the rest is automatic
-bash runpod.sh run                      # in tmux; bash runpod.sh status to follow it
+cd /workspace && tar xzf cds_link_phase1.tgz
+bash cds_link_phase1/runpod.sh
 ```
 
-The steps below explain what these do, and how to do each by hand.
+`runpod.sh` carries on from wherever things stand, so the same command serves every time:
+
+1. It installs the packages Vivado needs, if any are missing.
+2. If Vivado is not installed, it looks for AMD's web installer in `/workspace`. If there is none, it
+   asks you to paste the installer's download link (see step 3 below for where to find it), and
+   fetches it. It then asks for your AMD sign-in, and for the product: choose **Vivado**, then
+   **Vivado ML Standard**. These are the only questions.
+3. In a `tmux` session, so that a dropped connection does not stop it, it installs Vivado with only the
+   Zynq UltraScale+ MPSoC devices (about an hour), then runs the checks (30 to 90 minutes).
+4. At the end it prints the `scp` command that copies `phase1_reports.tgz` to your Mac.
+   `bash cds_link_phase1/runpod.sh status` shows how far it has got.
+
+It avoids the problems met on the first try:
+
+| Problem | What `runpod.sh` does |
+| --- | --- |
+| A download link typed into the shell is cut at its `&` | It reads the link at a prompt, where the shell does not see it |
+| The full image (`.tar`, over 100 GB) instead of the web installer | It refuses `.tar` links and any installer over 5 GB |
+| An expired link saves an error page | It checks the installer's own checksums before using it |
+| `tar` cannot give files to AMD's build account in a container ("Cannot change ownership") | It unpacks with `--no-same-owner`, through `TAR_OPTIONS`, for the installer's own `tar` too |
+| Ubuntu 24.04 has no `libtinfo5` | It links the version 6 libraries under the old names |
+| A pod with no volume loses Vivado when it stops | It warns before installing |
+
+The steps below explain what it does, and how to do each by hand.
 
 This takes about two hours, most of it installing Vivado. The checks themselves take 30 to 90 minutes.
 
@@ -96,11 +119,16 @@ df -h /workspace                   # should show about 200 GB free
    ```sh
    cd /workspace
    chmod +x FPGAs_AdaptiveSoCs_Unified_*_Lin64.bin
-   ./FPGAs_AdaptiveSoCs_Unified_*_Lin64.bin --keep --noexec --target /workspace/installer
+   TAR_OPTIONS=--no-same-owner ./FPGAs_AdaptiveSoCs_Unified_*_Lin64.bin --keep --noexec --target /workspace/installer
    cd /workspace/installer
    ./xsetup -b AuthTokenGen           # asks for your AMD e-mail and password
    ./xsetup -b ConfigGen              # choose: Vivado, then Vivado ML Standard
    ```
+   Without `TAR_OPTIONS=--no-same-owner`, unpacking in a container fails with "Extraction failed": as
+   root, `tar` tries to give the files to AMD's build account, which the container refuses.
+   To download on the pod instead of copying from the Mac, put the link in single quotes, since it
+   contains `&`: `wget -O /workspace/vivado_installer.bin 'LINK'`. Take the link of the **Linux Self
+   Extracting Web Installer** (BIN), not of the full image (TAR).
 4. `ConfigGen` writes `~/.Xilinx/install_config.txt`. Edit it, for example with `nano`:
    - `Destination=/workspace/Xilinx`
    - In the `Modules=` line, set `Zynq UltraScale+ MPSoC:1` and every other device family to `:0`.
@@ -108,11 +136,11 @@ df -h /workspace                   # should show about 200 GB free
      about 40 GB instead of more than 100.
 5. Install, which takes about an hour:
    ```sh
-   ./xsetup -b Install -a XilinxEULA,3rdPartyEULA -c ~/.Xilinx/install_config.txt
+   TAR_OPTIONS=--no-same-owner ./xsetup -b Install -a XilinxEULA,3rdPartyEULA -c ~/.Xilinx/install_config.txt
    ```
 6. Check it:
    ```sh
-   source /workspace/Xilinx/Vivado/*/settings64.sh
+   source /workspace/Xilinx/*/Vivado/settings64.sh    # 2025.1 and later; before: Xilinx/Vivado/*/
    vivado -version
    ```
 
@@ -140,7 +168,7 @@ Run them inside `tmux`, so that they keep going if the terminal disconnects:
 ```sh
 tmux new -s vivado
 export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
-source /workspace/Xilinx/Vivado/*/settings64.sh
+source /workspace/Xilinx/*/Vivado/settings64.sh    # 2025.1 and later; before: Xilinx/Vivado/*/
 cd /workspace/cds_link/edge/fpga/board/zcu106
 sh run.sh
 ```
