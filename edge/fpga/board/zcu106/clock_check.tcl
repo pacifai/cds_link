@@ -18,7 +18,8 @@
 #   simplex     the channels of same_quad, each core with the wizard's undocumented GT_DIRECTION setting:
 #               gt_tx a transmitter alone (TX), gt_rx a receiver alone (RX).  Nothing is powered down by
 #               hand.  The ports of such cores are not documented either, so the top connects whichever of
-#               them exist; the two .veo files list them.
+#               them exist; the two .veo files list them.  Vivado 2026.1 refuses it ("GT_DIRECTION must
+#               be set to BOTH"), and the run stops there, so run.sh runs this variant only when asked.
 #
 # The reference clock is the board's default for the SFP cages: the Si570 (U56) at 156.25 MHz through the
 # SI53340 (U51) on MGTREFCLK1 of quad 226, pins U10/U9; a quad-225 channel takes it from the quad above.
@@ -26,8 +27,9 @@
 # board's 125 MHz oscillator, halved (the wizard accepts at most 62.5 MHz); its pin and the LED pins are
 # left unplaced, since no bitstream is written.
 #
-# The wizard has no documented setting for a transmitter or a receiver alone, so each core is full duplex
-# and the unused half is powered down through its TXPD or RXPD port, as UG576 describes.  Every CONFIG
+# The wizard has no usable setting for a transmitter or a receiver alone (its GT_DIRECTION lists TX and RX
+# but accepts only BOTH), so each core is full duplex and the unused half is powered down through its TXPD
+# or RXPD port, as UG576 describes.  Every CONFIG
 # value of each core is written out, to show whether a simplex setting exists.  Each group of settings the
 # core refuses is logged, and the run stops unless each core ends with the line rate, PLL, reference clock,
 # widths and channel asked for: a check of another configuration would mean nothing.
