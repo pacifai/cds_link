@@ -1,13 +1,14 @@
 // tb_rs_encode_add.cpp -- rtl/prim/rs_encode_add.sv against rs_encode_add and rs_encode in
 // core/primitives/src/rs.c, and the Python's repairs in rs_vectors.h.
 //
-// The source symbol and the repairs are memories modelled here with the timing of ram.sv: read
-// data is valid the cycle after rd_en and held until the next rd_en, writes honour the strobes.
+// The source symbol and the repairs are memories modeled here with the timing of ram.sv: read
+// data is valid the cycle after rd_en and held until the next rd_en, and a write replaces only the
+// bytes that its strobes select.
 // The model fails a test if the module reads and writes the repairs in one cycle, uses a repair
 // index at or past R, or touches a word or writes a byte at or past `length`.
 //
 // The Makefile builds the module with its default K and R; the testbench learns them from the
-// module's behaviour (test_parameters), so the same file tests any build.
+// module's behavior (test_parameters), so the same file tests any build.
 
 #include <cstring>
 #include <vector>
@@ -151,8 +152,9 @@ static void clear_repairs(tb::Rng &rng, unsigned length, std::vector<uint8_t> c_
     }
 }
 
-// Every source j < K of random data added one by one, compared after each add with rs_encode_add
-// and at the end with rs_encode; the bytes past length are garbage that must not matter or change.
+// Adds K sources of random data one by one.  After each add the repairs are compared with the C's
+// rs_encode_add, and at the end with rs_encode.  The bytes past `length` hold garbage, which must
+// not affect the result and must not change.
 static void check_length(tb::Rng &rng, unsigned length)
 {
     std::vector<uint8_t> c_source[RS_K_MAX], c_repair[RS_R_MAX], c_encoded[RS_R_MAX];
@@ -242,7 +244,8 @@ static void test_j_past_k()
     }
 }
 
-// The Python's repairs, when the build's K and R are those of one of the vectors' codes.
+// Compares with the repairs that the Python computed.  They are used when the build's K and R are
+// those of one of the codes in the vectors.
 static void check_vector(unsigned k, unsigned r, unsigned length, const uint8_t *source, const uint8_t *repair)
 {
     tb::Rng              rng(4);
@@ -295,6 +298,53 @@ static void test_start_while_busy()
     }
 }
 
+// While the module is idle and `start` is low it does nothing, whatever its other inputs do: no
+// memory is read or written, and busy and done stay low.  A reset in the middle of an add returns
+// it to that state, and the adds that follow give the right repairs.
+static void test_idle_and_reset()
+{
+    tb::Rng        rng(6);
+    const unsigned length = 100;
+
+    // No operation is running, so step() fails the test on any access to a memory.
+    auto idle_cycles = [&](unsigned n) {
+        op_length = 0;
+        reads     = 0;
+        writes    = 0;
+        for (unsigned i = 0; i < n; i++) {
+            top->j      = rng.below(64);
+            top->length = rng.below(65536);
+            src_rd_data = rng.u32();
+            rep_rd_data = rng.u32();
+            step();
+            TB_CHECK(!top->busy && !top->done);
+            TB_CHECK(!top->src_rd_en && !top->rep_rd_en && !top->rep_wr_en);
+        }
+        TB_CHECK_EQ(reads + writes, 0);
+    };
+    idle_cycles(20);
+
+    // Start an add and reset the module at several points of it.
+    rng.fill(source_mem.data(), length + SLACK);
+    for (unsigned cycles_before_reset : {1u, 2u, 3u, 4u, 9u, 30u}) {
+        op_length   = length;
+        top->j      = 0;
+        top->length = length;
+        top->start  = 1;
+        step();
+        top->start = 0;
+        for (unsigned i = 1; i < cycles_before_reset; i++) {
+            step();
+        }
+        TB_CHECK(top->busy);
+        clock_->reset();
+        top->eval();
+        TB_CHECK(!top->busy && !top->done);
+        idle_cycles(5);
+    }
+    check_length(rng, length);
+}
+
 static void test_cycles()
 {
     char what[96];
@@ -324,6 +374,7 @@ int main(int argc, char **argv)
         tb::run("test_longest_symbol", test_longest_symbol);
         tb::run("test_j_past_k", test_j_past_k);
         tb::run("test_start_while_busy", test_start_while_busy);
+        tb::run("test_idle_and_reset", test_idle_and_reset);
         tb::run("test_cycles", test_cycles);
     }
     top->final();

@@ -30,8 +30,8 @@ static void set_inputs(const uint8_t key[32], uint32_t counter, const uint8_t no
     tb::set_bytes(top->nonce, nonce, CHACHA20_NONCE_BYTES);
 }
 
-// One block through the RTL; returns the cycles from the edge that takes `start` to the edge after
-// which `done` is high.
+// Computes one block with the RTL.  Returns the number of cycles from the clock edge that takes
+// `start` to the edge after which `done` is high.
 static uint64_t rtl_block(const uint8_t key[32], uint32_t counter, const uint8_t nonce[12], uint8_t block[64])
 {
     set_inputs(key, counter, nonce);
@@ -117,7 +117,7 @@ static void test_rfc8439_a4()
     }
 }
 
-// Random keys, counters and nonces against the C.
+// Compares the RTL with the C for random keys, counters and nonces.
 static void test_random_vs_c()
 {
     tb::Rng rng(11);
@@ -151,7 +151,8 @@ static void test_counter_extremes()
     }
 }
 
-// busy and done timing, start ignored while busy, block held until the next start, wipe, reset.
+// The handshake: when busy and done are high, that a start while busy is ignored, that the block is
+// held until the next start, and what wipe and reset clear.
 static void test_handshake()
 {
     tb::Rng rng(13);
@@ -161,12 +162,13 @@ static void test_handshake()
     rng.fill(other_key, sizeof other_key);
     chacha20_block(key, 7, nonce, want);
 
-    // Idle: nothing moves without start.
+    // While the module is idle, nothing changes without a start.
     clock_->ticks(3);
     TB_CHECK(!top->busy);
     TB_CHECK(!top->done);
 
-    // busy from the cycle after start; a second start while busy (with other inputs) is ignored.
+    // busy is high from the cycle after start.  A second start while busy, with other inputs, is
+    // ignored.
     set_inputs(key, 7, nonce);
     top->start = 1;
     top->eval();
@@ -193,7 +195,7 @@ static void test_handshake()
     TB_CHECK(done_cycles != 0);
     TB_CHECK(!top->busy);
 
-    // Held while idle, whatever the inputs do.
+    // The block is held while the module is idle, whatever the inputs do.
     rng.fill(key, sizeof key);
     set_inputs(key, 99, nonce);
     clock_->ticks(10);
@@ -218,6 +220,11 @@ static void test_handshake()
     tb::get_bytes(got, top->block, 64);
     TB_CHECK_BYTES(got, zeros, 64);
     check_state_cleared();
+
+    // The block after the reset is right.
+    rtl_block(key, 1, nonce, got);
+    chacha20_block(key, 1, nonce, want);
+    TB_CHECK_BYTES(got, want, 64);
 }
 
 int main(int argc, char **argv)

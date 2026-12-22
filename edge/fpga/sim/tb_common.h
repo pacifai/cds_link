@@ -32,13 +32,15 @@
 
 namespace tb {
 
-// One testbench is one program of one source file, so these are defined here.
+// Each testbench is one program built from one source file, so these counters are defined in this
+// header.
 static int                               checks_failed;   // failed checks in the current test
 static int                               tests_run;
 static int                               tests_failed;
 static std::unique_ptr<VerilatedContext> context;
 
-// Makes the Verilator context: the command line, and assertions on.  Call first in main().
+// Creates the Verilator context, gives it the command line and turns assertions on.  Call it first
+// in main().
 inline void init(int argc, char **argv)
 {
     context = std::make_unique<VerilatedContext>();
@@ -73,7 +75,8 @@ inline void report_cycles(const char *what, uint64_t cycles)
 }
 
 // ---------------------------------------------------------------------------------------------
-// Checks.  Each records a failure and carries on, so one run reports every problem.
+// Checks.  A failed check records the failure and the test carries on, so that one run reports
+// every problem.
 
 inline void fail_at(const char *file, int line)
 {
@@ -124,7 +127,8 @@ inline void check_bytes(const char *file, int line, const char *what, const uint
         }                                                                                               \
     } while (0)
 
-// TB_CHECK with a printf-style message, for conditions that say nothing on their own.
+// Like TB_CHECK, with a printf-style message.  Use it when the text of the condition would not
+// explain the failure.
 #define TB_CHECK_MSG(cond, ...)                                                                         \
     do {                                                                                                \
         if (!(cond)) {                                                                                  \
@@ -247,7 +251,7 @@ struct Rng {
 // as an integer (CData, SData, IData, QData) and a wider one as VlWide, an array of 32-bit words
 // with the lowest word first.
 
-// Signal of up to 64 bits <- bytes[0..length-1].
+// Copies bytes[0..length-1] into a signal of up to 64 bits.
 template <class T>
 inline void set_bytes(T &signal, const uint8_t *bytes, size_t length)
 {
@@ -258,7 +262,7 @@ inline void set_bytes(T &signal, const uint8_t *bytes, size_t length)
     signal = (T)value;
 }
 
-// Wide signal <- bytes[0..length-1].  Bits above 8 * length are cleared.
+// Copies bytes[0..length-1] into a wide signal, and clears the signal's bits above 8 * length.
 template <std::size_t W>
 inline void set_bytes(VlWide<W> &signal, const uint8_t *bytes, size_t length)
 {
@@ -270,7 +274,7 @@ inline void set_bytes(VlWide<W> &signal, const uint8_t *bytes, size_t length)
     }
 }
 
-// bytes[0..length-1] <- signal of up to 64 bits.
+// Copies a signal of up to 64 bits into bytes[0..length-1].
 template <class T>
 inline void get_bytes(uint8_t *bytes, const T &signal, size_t length)
 {
@@ -280,7 +284,7 @@ inline void get_bytes(uint8_t *bytes, const T &signal, size_t length)
     }
 }
 
-// bytes[0..length-1] <- wide signal.
+// Copies a wide signal into bytes[0..length-1].
 template <std::size_t W>
 inline void get_bytes(uint8_t *bytes, const VlWide<W> &signal, size_t length)
 {
@@ -289,7 +293,8 @@ inline void get_bytes(uint8_t *bytes, const VlWide<W> &signal, size_t length)
     }
 }
 
-// Word n / 4 of a memory from bytes[4w..4w+3]: byte n % 4 of the word is buffer byte n.
+// A 32-bit memory word and the four bytes it holds: bytes[0] is the word's lowest byte.  Byte n of a
+// buffer is therefore byte n % 4 of memory word n / 4.
 inline uint32_t load_word(const uint8_t *bytes)
 {
     return (uint32_t)bytes[0] | (uint32_t)bytes[1] << 8 | (uint32_t)bytes[2] << 16 | (uint32_t)bytes[3] << 24;
@@ -304,7 +309,8 @@ inline void store_word(uint8_t *bytes, uint32_t word)
 
 }  // namespace tb
 
-// Ticks until `cond` is true, at most `limit` cycles; the cycles taken, or 0 and a failure.
+// Ticks until `cond` is true, for at most `limit` cycles.  The value is the number of cycles taken;
+// on a time-out it is 0 and a failure is recorded.
 #define TB_UNTIL(clock, cond, limit) (clock).until([&] { return (bool)(cond); }, (limit), __FILE__, __LINE__)
 
 #endif  // TB_COMMON_H

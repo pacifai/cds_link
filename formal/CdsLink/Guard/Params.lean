@@ -1,24 +1,24 @@
 /-!
 # The guard's numbers (PROTOCOL-guard.md 1, 2.5, 4.3, 6.3; `guard_constants.h`, `tools/rcalc.py`)
 
-Every figure that the guard's specification and `tools/rcalc.py` state, checked by evaluation in
-the kernel.  The constants are copied from `guard/include/guard_constants.h`.
+Every figure in the guard's specification and `tools/rcalc.py`, checked by evaluation in the
+kernel.  The constants are copied from `guard/include/guard_constants.h`.
 
-* `cell_layout`, `objects_fit`, `credit_covers_a_cell`: the layout of the cell, and what a cell
-  must be able to hold.
+* `cell_layout`, `objects_fit`, `credit_covers_a_cell`: the cell's layout, and what a cell must
+  hold.
 * `r_table`, `r_at_least_099`, `r_2048_falls_short`: the throughput ratio R of a guarded link to
-  a plain one.  They check the table that `tools/rcalc.py` prints, show that R ≥ 0.99 for every
-  payload size the accelerator may use, and show why the cell is 4,096 bytes and not 2,048.
-* `cells_per_era_table`, `grace_fits_usage_limit`, `grace_is_largest`: how many cells one key
-  seals in an era at PCIe 5.0, 6.0 and 7.0 x16, and the numbers of grace eras that keep one key
-  under 2^34.5 AES blocks (the TLS 1.3 figure).  Together with
-  `KeySwitch.handover_cells_per_key_le`, they show that no key ever exceeds that figure.
+  a plain one: the table that `tools/rcalc.py` prints, R ≥ 0.99 for every payload size the
+  accelerator may use, and why the cell is 4,096 bytes and not 2,048.
+* `cells_per_era_table`, `grace_fits_usage_limit`, `grace_is_largest`: the cells one key seals in
+  an era at PCIe 5.0, 6.0 and 7.0 x16, and the grace eras that keep one key under 2^34.5 AES
+  blocks (the TLS 1.3 figure).  With `KeySwitch.handover_cells_per_key_le`, no key ever exceeds
+  that figure.
 * `k0_within_one_era`, `bringup_ms`: the bootstrap key seals at most one era's worth of cells,
   and bring-up takes 31.25 ms at one-second eras.
 * `seal_epoch_within_limit`: a seal sub-key, which seals at most 2^24 records
   (`Nonce.records_per_key_le`), stays under the same figure.
 * `charges_name_the_counts`, `default_cap_figures`: the bytes the governor charges each interval
-  are enough to name the counts they pay for, and the figures of the default cap.
+  can name the counts they pay for, and the figures of the default cap.
 * `intervals_per_era_le`: with the release interval rounded up, an era holds at most the
   declared number of release intervals, so the bucket gains at most the cap in an era.
 -/
@@ -35,14 +35,15 @@ def innerHeaderBytes : Nat := 16      -- the header of a 64-bit memory write
 def bodyBytes : Nat := sealedBytes - tagBytes - cellHeaderBytes
 def wireBytes : Nat := tlpHeaderBytes + sealedBytes
 
+/-- The layout of a cell: its body is 4,076 bytes, a whole number of 4-byte words (1,019 of them,
+under 1,023), and the cell takes 4,108 bytes on the wire with its TLP header. -/
 theorem cell_layout :
     bodyBytes = 4076 ∧ bodyBytes % 4 = 0 ∧ bodyBytes / 4 = 1019 ∧ bodyBytes / 4 < 1023 ∧ 1023 < 1024 ∧
     wireBytes = 4108 := by decide
 
-/-- The sizes of the encapsulation key (EK) and ciphertext (CT) for X25519 combined with
-ML-KEM-1024 (`exchange.h` `EX_EK_PQ1024_BYTES`, `EX_CT_PQ1024_BYTES`): 32 + `MLKEM1024_EK_BYTES` +
-`MLKEM1024_CT_BYTES` and 32 + 2 · `MLKEM1024_CT_BYTES` bytes, where both ML-KEM-1024 sizes are
-1,568 bytes. -/
+/-- The encapsulation key (EK) and ciphertext (CT) sizes for X25519 with ML-KEM-1024 (`exchange.h`
+`EX_EK_PQ1024_BYTES`, `EX_CT_PQ1024_BYTES`): 32 + `MLKEM1024_EK_BYTES` + `MLKEM1024_CT_BYTES` and
+32 + 2 · `MLKEM1024_CT_BYTES` bytes, where both ML-KEM-1024 sizes are 1,568 bytes. -/
 def ekBytes : Nat := 32 + 1568 + 1568
 def ctBytes : Nat := 32 + 1568 + 1568
 /-- `CTRL_PAYLOAD_MAX`: what is left of a cell body after the control header
@@ -54,8 +55,8 @@ def helloBytes : Nat := 8 + 4 + 2 * 16
 
 /-- Each object fits in one control message, with the sizes that `on_ctrl` checks.  An `EK`
 message holds the era (8 bytes) and the EK.  A `CT` message holds the key's number (8 bytes) and
-the CT object, which is itself 8 bytes followed by the CT (`EX_CT_OBJ_PQ1024_BYTES`).  The HELLO is
-44 bytes, so it fits in one cell. -/
+the CT object: 8 bytes, then the CT (`EX_CT_OBJ_PQ1024_BYTES`).  The 44-byte HELLO fits in one
+cell. -/
 theorem objects_fit :
     ekBytes = 3168 ∧ ctBytes = 3168 ∧ 8 + ekBytes ≤ ctrlPayloadMax ∧ 16 + ctBytes ≤ ctrlPayloadMax ∧
     helloBytes = 44 ∧ helloBytes ≤ sealedBytes := by decide
@@ -66,13 +67,12 @@ theorem credit_covers_a_cell : bodyBytes ≤ 255 * 64 := by decide
 
 /-! ## The throughput ratio -/
 
-/-- The throughput ratio R below PCIe 6, as the fraction `rNum / rDen`.  It is the number of inner
-bytes carried per wire byte through the tunnel, with cells of `cell` bytes, divided by the same
-number on a plain link whose TLPs carry `p` payload bytes each. -/
+/-- The throughput ratio R below PCIe 6, as the fraction `rNum / rDen`: the inner bytes carried
+per wire byte through the tunnel, with cells of `cell` bytes, divided by the same number on a
+plain link whose TLPs carry `p` payload bytes each. -/
 def rNum (cell p : Nat) : Nat := (cell - tagBytes - cellHeaderBytes) * (p + innerHeaderBytes + framingBytes)
 def rDen (cell p : Nat) : Nat := (tlpHeaderBytes + cell + framingBytes) * (p + innerHeaderBytes)
-/-- R in flit mode, as the fraction `rFlitNum / rFlitDen`.  There neither link pays framing per
-TLP. -/
+/-- R in flit mode, as the fraction `rFlitNum / rFlitDen`: neither link pays framing per TLP. -/
 def rFlitNum (cell : Nat) : Nat := cell - tagBytes - cellHeaderBytes
 def rFlitDen (cell : Nat) : Nat := tlpHeaderBytes + cell
 
@@ -102,9 +102,8 @@ theorem r_2048_falls_short :
 
 /-! ## How much one key seals -/
 
-/-- The number of cells in a one-second era, rounded up: the link's bit rate (lanes × GT/s × the
-coding efficiency `codeNum / codeDen`) divided by the bits of one cell on the wire (`wire`
-bytes). -/
+/-- The cells in a one-second era, rounded up: the link's bit rate (lanes × GT/s × the coding
+efficiency `codeNum / codeDen`) divided by the bits of one cell on the wire (`wire` bytes). -/
 def cellsPerSecond (gtps lanes codeNum codeDen wire : Nat) : Nat :=
   (gtps * 1000000000 * lanes * codeNum + codeDen * 8 * wire - 1) / (codeDen * 8 * wire)
 
@@ -112,10 +111,12 @@ def gen5 : Nat := cellsPerSecond 32 16 128 130 (wireBytes + framingBytes)
 def gen6 : Nat := cellsPerSecond 64 16 236 256 wireBytes
 def gen7 : Nat := cellsPerSecond 128 16 236 256 wireBytes
 
-/-- The number of AES blocks per cell: 255 for the encrypted body and header, and 1 for the
-tag. -/
+/-- The AES blocks per cell: 255 for the encrypted body and header, and 1 for the tag. -/
 def blocksPerCell : Nat := (sealedBytes - tagBytes) / 16 + 1
 
+/-- A one-second era holds about 15.3, 28.7 and 57.4 million cells at PCIe 5.0, 6.0 and 7.0 x16.
+Each cell is 256 AES blocks, and the PCIe 5.0 count is within the constant
+`ERA_CELLS_GEN5_X16`. -/
 theorem cells_per_era_table :
     gen5 = 15309861 ∧ gen6 = 28724441 ∧ gen7 = 57448881 ∧ blocksPerCell = 256 ∧
     gen5 ≤ 15310000 := by decide       -- ERA_CELLS_GEN5_X16 in guard_constants.h
@@ -133,8 +134,8 @@ theorem grace_fits_usage_limit :
     withinLimit ((1 + 5) * gen5 * blocksPerCell) ∧ withinLimit ((1 + 2) * gen6 * blocksPerCell) ∧
     withinLimit ((1 + 0) * gen7 * blocksPerCell) := by decide
 
-/-- **One more grace era would not**: at each of the three generations, a key used for one more
-era than that would exceed the limit. -/
+/-- **One more grace era would not**: at each of the three generations, a key used for one era
+more would exceed the limit. -/
 theorem grace_is_largest :
     ¬ withinLimit ((1 + 6) * gen5 * blocksPerCell) ∧ ¬ withinLimit ((1 + 3) * gen6 * blocksPerCell) ∧
     ¬ withinLimit ((1 + 1) * gen7 * blocksPerCell) := by decide
@@ -144,10 +145,9 @@ record's 4,096 bytes less the 40 clear bytes and the tag), rounded up to whole b
 the tag. -/
 def blocksPerRecord : Nat := (sealedBytes - 40 - tagBytes + 15) / 16 + 1
 
-/-- **One seal sub-key stays within the usage limit.**  A run's records are sealed under a new
-sub-key every 2^24 records, and 2^24 records of 254 blocks are under 2^32 blocks, about a sixth
-of the figure.  (Before the review of 2026-12-03 one key sealed a whole run, which need never
-end.) -/
+/-- **One seal sub-key stays within the usage limit.**  A run's records take a new sub-key every
+2^24 records, and 2^24 records of 254 blocks are under 2^32 blocks, about a sixth of the figure.
+(Before the review of 2026-12-03 one key sealed a whole run, which need never end.) -/
 theorem seal_epoch_within_limit :
     blocksPerRecord = 254 ∧ blocksPerRecord ≤ blocksPerCell ∧ 2 ^ 24 * blocksPerRecord < 2 ^ 32 ∧
     withinLimit (2 ^ 24 * blocksPerRecord) := by decide
@@ -185,9 +185,9 @@ together with its charge of 3 bytes.  The largest TLP (`TLP_BYTES_MAX`) is a 16-
 def burstDefault : Nat := 2 * (16 + 4096 + 4 + 3)
 
 /-- The figures of the default policy.  The bucket gains 932 bytes per release, so 64 releases
-add at most 59,968 bytes of view to the burst, which is under the cap of 60,000 bytes.  The
-burst admits the largest TLP.  At one-second eras the cap is 0.48 Mbit/s, and 100 GB would take
-19 days at that rate.  An era holds at most 64 releases (`intervals_per_era_le`). -/
+add at most 59,968 bytes of view to the burst, under the cap of 60,000 bytes.  The burst admits
+the largest TLP.  At one-second eras the cap is 0.48 Mbit/s, at which 100 GB would take 19 days.
+An era holds at most 64 releases (`intervals_per_era_le`). -/
 theorem default_cap_figures :
     refillDefault = 932 ∧ intervalsDefault * (refillDefault + 5) = 59968 ∧
     intervalsDefault * (refillDefault + 5) ≤ capDefault ∧ capDefault * 8 = 480000 ∧
@@ -201,8 +201,8 @@ def intervalCells (eraCells n : Nat) : Nat := (eraCells + n - 1) / n
 rounded up, `n` intervals span at least an era, so any `era_cells` consecutive cell times hold
 at most `n` interval boundaries, and the bucket gains at most `n` refills: at most the cap.  At
 the defaults (64 intervals, `ERA_CELLS_GEN5_X16` = 15,310,000 cells) the interval is 239,219
-cells.  Rounded down, as it once was, 64 intervals fall 48 cells short of an era, so an era
-could hold 65 releases (and, with few cells per interval, up to about twice `n`). -/
+cells.  Rounded down, as it once was, 64 intervals fall 48 cells short of an era, which could
+then hold 65 releases (and, with few cells per interval, up to about twice `n`). -/
 theorem intervals_per_era_le :
     (∀ eraCells n, 0 < n → eraCells ≤ n * intervalCells eraCells n) ∧
     intervalCells 15310000 64 = 239219 ∧ 64 * (15310000 / 64) + 48 = 15310000 := by

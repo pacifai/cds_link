@@ -3,9 +3,9 @@
 // 8439 vectors, the Python's packet (aead_vectors.h), random cases, forgeries, garbage past the
 // ends, the handshake, and the wipes.
 //
-// The two memories are modelled here with the timing of rtl/prim/ram.sv: rd_data is the word at
-// the address of the cycle before, when rd_en was high, and holds otherwise; a write replaces the
-// bytes its strobes select.
+// The two memories are modeled here with the timing of rtl/prim/ram.sv. After a cycle in which
+// rd_en is high, rd_data is the word at that cycle's address, and it keeps that value until the
+// next read. A write replaces the bytes that its strobes select.
 
 #include <cstring>
 #include <vector>
@@ -73,7 +73,7 @@ static void step()
     top->eval();
 }
 
-// Memory bytes: byte n is byte n % 4 of word n / 4.
+// The bytes of a memory: byte n of a buffer is byte n % 4 of memory word n / 4.
 static void mem_store(uint32_t *mem, const uint8_t *bytes, size_t length)
 {
     for (size_t n = 0; n < length; n++) {
@@ -104,10 +104,10 @@ struct Result {
     uint64_t cycles;   // from the edge that takes start to the edge after which done is high
 };
 
-// One seal or open through the RTL.  The message is in place in `msg` (read before, written back
-// after); the memories hold `garbage` everywhere else.  While the module is busy the inputs are
-// changed and start is pulsed, which it must ignore.  Checks that nothing outside the message
-// changes.
+// Runs one seal or open with the RTL.  The message is taken from `msg` and the result is written
+// back to `msg`, because the C works in place.  Everywhere else the memories hold `garbage`.  While
+// the module is busy, the inputs are changed and start is pulsed; the module must ignore both.  The
+// function also checks that nothing outside the message changes.
 static Result rtl_aead(bool open, const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad, size_t aad_len,
                        uint8_t *msg, size_t length, const uint8_t tag_in[16], Garbage garbage, tb::Rng &rng)
 {
@@ -157,7 +157,7 @@ static Result rtl_aead(bool open, const uint8_t key[32], const uint8_t nonce[12]
     result.cycles = cycles;
     tb::get_bytes(result.tag, top->tag, 16);
 
-    // done is one pulse; ok and tag hold while idle.
+    // done is high for one cycle; ok and tag are held while the module is idle.
     step();
     TB_CHECK(!top->done);
     TB_CHECK(!top->busy);
@@ -181,7 +181,7 @@ static Result rtl_aead(bool open, const uint8_t key[32], const uint8_t nonce[12]
     return result;
 }
 
-// What the C wipes is zero at the end: the ChaCha20 block (block0 and the keystream), Poly1305's
+// Everything that the C wipes is zero at the end: the ChaCha20 block (block0 and the keystream), Poly1305's
 // tag (the C's `expected`, and the module's copy of the seal tag), and the module's copies of
 // the key and the received tag.  These are Verilator's internal names (cipher.block, mac.tag).
 static void check_wiped()
@@ -316,7 +316,8 @@ static void test_python_packet()
                   sizeof PYV_AEAD_PLAINTEXT, PYV_AEAD_CIPHERTEXT, PYV_AEAD_TAG, GARBAGE_RANDOM, rng);
 }
 
-// Opens a forgery with the RTL and with the C, in place: both must refuse and leave the message.
+// Opens a forgery with the RTL and with the C, in place: both must refuse it and leave the message
+// unchanged.
 static void check_forgery(const char *what, const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad,
                           size_t aad_len, const uint8_t *ct, size_t length, const uint8_t tag[16], tb::Rng &rng)
 {
@@ -334,7 +335,8 @@ static void check_forgery(const char *what, const uint8_t key[32], const uint8_t
     check_wiped();
 }
 
-// One random case: seal against the C, open it, and three forgeries.
+// One random case: the seal is compared with the C's, the result is opened, and three forgeries
+// are tried.
 static void random_case(size_t aad_len, size_t length, tb::Rng &rng)
 {
     uint8_t        key[32], nonce[12], aad[64], c_tag[16];
@@ -347,7 +349,7 @@ static void random_case(size_t aad_len, size_t length, tb::Rng &rng)
     c_seal(key, nonce, aad, aad_len, c_ct, length, c_tag);
     seal_and_open(key, nonce, aad, aad_len, pt, length, c_ct, c_tag, GARBAGE_RANDOM, rng);
 
-    // The C opens its own seal (in place), as a check on the check.
+    // The C must open its own seal (in place).  This checks the C that the RTL is compared with.
     static uint8_t c_buf[MAX_BYTES];
     std::memcpy(c_buf, c_ct, length);
     TB_CHECK(chacha20poly1305_open(key, nonce, aad, aad_len, c_buf, length, c_tag, c_buf));
@@ -394,7 +396,8 @@ static void test_random_vs_c()
     }
 }
 
-// Whatever lies past the associated data and the message in their last words changes nothing.
+// The bytes that lie past the end of the associated data and of the message, in their last words,
+// must not matter.
 static void test_garbage_past_the_ends()
 {
     tb::Rng rng(35);
@@ -414,8 +417,9 @@ static void test_garbage_past_the_ends()
     }
 }
 
-// busy from the cycle after start, start ignored while busy (rtl_aead pulses it), done one
-// pulse, ok and tag held until the next start, the tag zero after an open, reset.
+// The handshake: busy is high from the cycle after start; a start while busy is ignored (rtl_aead
+// gives such pulses); done is high for one cycle; ok and tag are held until the next start; the tag
+// is zero after an open; and what reset clears.
 static void test_handshake()
 {
     tb::Rng rng(36);
@@ -433,7 +437,7 @@ static void test_handshake()
     Result seal = rtl_aead(false, key, nonce, aad, sizeof aad, buf, sizeof buf, nullptr, GARBAGE_RANDOM, rng);
     std::memcpy(tag, seal.tag, 16);
 
-    // Held through idle cycles with the inputs changing.
+    // ok and tag are held through idle cycles while the inputs change.
     top->open = 1;
     tb::set_bytes(top->tag_in, zeros, 16);
     for (int n = 0; n < 20; n++) {
@@ -455,7 +459,7 @@ static void test_handshake()
     Result refused = rtl_aead(true, key, nonce, aad, sizeof aad, buf, sizeof buf, tag, GARBAGE_RANDOM, rng);
     TB_CHECK(!refused.ok);
 
-    // Reset in the middle of a seal: idle, ok and tag cleared.
+    // A reset in the middle of a seal returns the module to idle and clears ok and tag.
     rtl_aead(false, key, nonce, aad, sizeof aad, buf, sizeof buf, nullptr, GARBAGE_RANDOM, rng);
     top->open = 0;
     tb::set_bytes(top->key, key, 32);
@@ -477,7 +481,7 @@ static void test_handshake()
     check_wiped();
 }
 
-// The cycle counts of a packet: seal, open, and the refusal of a forgery.
+// Reports the cycle counts for one packet: to seal it, to open it, and to refuse a forgery of it.
 static void measure_packet(size_t aad_len, size_t length)
 {
     tb::Rng        rng(37);

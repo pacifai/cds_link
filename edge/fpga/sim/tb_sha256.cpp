@@ -26,7 +26,7 @@ static void idle()
     top->wipe     = 0;
 }
 
-// The hex string as bytes; returns how many.
+// Converts a hex string to bytes; returns the number of bytes.
 static size_t from_hex(const char *hex, uint8_t *bytes)
 {
     size_t n = 0;
@@ -70,7 +70,7 @@ static void check_cleared()
     TB_CHECK_MSG(zero, "a register derived from the message is not cleared after done");
 }
 
-// One cycle of init.
+// Gives one init pulse, one cycle long.
 static void start_hash()
 {
     top->init = 1;
@@ -112,7 +112,8 @@ static void feed(const uint8_t *data, size_t length, tb::Rng *rng = nullptr)
     }
 }
 
-// Gives finish, then waits for done; returns the cycles from finish taken to done.
+// Gives the finish pulse and waits for done.  Returns the number of cycles from the clock edge that
+// takes finish to done.
 static uint64_t finish_hash()
 {
     top->finish = 1;
@@ -129,7 +130,7 @@ static uint64_t finish_hash()
     return TB_UNTIL(*clock_, top->done, 1000);
 }
 
-// The digest of the RTL for one message.
+// Computes the digest of one message with the RTL.
 static void rtl_sha256(const uint8_t *data, size_t length, uint8_t digest[SHA256_DIGEST_BYTES],
                        tb::Rng *rng = nullptr)
 {
@@ -238,7 +239,7 @@ static void test_long_messages_in_pieces()
 }
 
 // ---------------------------------------------------------------------------------------------
-// Against the C function.
+// Comparisons with the C function.
 
 // Every length from 0 to 200, then 40 random lengths up to 2000, with random timing.
 static void test_random_vs_c()
@@ -259,7 +260,8 @@ static void test_random_vs_c()
     }
 }
 
-// The lengths around the padding boundaries, at full rate and with random timing.
+// The lengths around the padding boundaries, each once with the words at full rate and once with
+// random timing.
 static void test_padding_boundaries()
 {
     static const size_t lengths[] = {55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129};
@@ -275,7 +277,8 @@ static void test_padding_boundaries()
 // ---------------------------------------------------------------------------------------------
 // The handshake.
 
-// Two hashes back to back without reset, the second's init in the cycle of the first's done.
+// Two hashes one after the other, with no reset between them.  The init of the second comes in the
+// same cycle as the done of the first.
 static void test_back_to_back()
 {
     uint8_t a[100], b[77], got[SHA256_DIGEST_BYTES], want[SHA256_DIGEST_BYTES];
@@ -302,8 +305,8 @@ static void test_back_to_back()
     TB_CHECK_BYTES(got, want, SHA256_DIGEST_BYTES);
 }
 
-// done is one cycle; the digest is held through idle cycles, ignored init pulses and the words of
-// the next hash; wipe clears it.
+// done is high for one cycle.  The digest is held through idle cycles, through init pulses that are
+// ignored, and through the words of the next hash.  wipe clears it.
 static void test_done_hold_and_wipe()
 {
     uint8_t message[70], got[SHA256_DIGEST_BYTES], want[SHA256_DIGEST_BYTES], zero[SHA256_DIGEST_BYTES] = {0};
@@ -340,8 +343,51 @@ static void test_done_hold_and_wipe()
     TB_CHECK_BYTES(got, want, SHA256_DIGEST_BYTES);
 }
 
-// init during a compression is ignored; init while words are being taken starts again.
-static void test_init_behaviour()
+// A reset at any point of a hash returns the module to idle, with the digest and every register
+// derived from the message cleared, and the hash that follows is right.  The three points are:
+// while words are being taken, during a compression, and during the padding after finish.
+static void test_reset_mid_hash()
+{
+    uint8_t message[150], got[SHA256_DIGEST_BYTES], want[SHA256_DIGEST_BYTES], zero[SHA256_DIGEST_BYTES] = {0};
+    tb::Rng rng(10);
+    rng.fill(message, sizeof message);
+    sha256(message, sizeof message, want);
+
+    for (int point = 0; point < 3; point++) {
+        start_hash();
+        if (point == 0) {
+            feed(message, 20);
+        } else if (point == 1) {
+            feed(message, 64);   // the 64th byte fills the block and starts a compression
+            clock_->ticks(10);
+            TB_CHECK(!top->in_ready);
+        } else {
+            feed(message, sizeof message);
+            top->finish = 1;
+            top->eval();
+            while (!top->in_ready) {
+                clock_->tick();
+            }
+            clock_->tick();
+            top->finish = 0;
+            clock_->ticks(5);
+            TB_CHECK(!top->done);
+        }
+        clock_->reset();
+        TB_CHECK(!top->done);
+        TB_CHECK(!top->in_ready);   // IDLE until init
+        get_digest(got);
+        TB_CHECK_BYTES(got, zero, SHA256_DIGEST_BYTES);
+        check_cleared();
+
+        rtl_sha256(message, sizeof message, got);
+        TB_CHECK_BYTES(got, want, SHA256_DIGEST_BYTES);
+    }
+}
+
+// An init pulse during a compression is ignored.  An init pulse while words are being taken starts
+// the hash again.
+static void test_init_behavior()
 {
     uint8_t message[150], got[SHA256_DIGEST_BYTES], want[SHA256_DIGEST_BYTES];
     tb::Rng rng(8);
@@ -369,7 +415,8 @@ static void test_init_behaviour()
     get_digest(got);
     TB_CHECK_BYTES(got, want, SHA256_DIGEST_BYTES);
 
-    // 100 bytes of something else, then init and the message: the first 100 bytes are forgotten.
+    // 100 bytes of another message, then init and the message itself: the digest must not depend
+    // on the first 100 bytes.
     uint8_t other[100];
     rng.fill(other, sizeof other);
     start_hash();
@@ -379,8 +426,9 @@ static void test_init_behaviour()
     TB_CHECK_BYTES(got, want, SHA256_DIGEST_BYTES);
 }
 
-// in_ready is low for exactly the compression after each 64th byte.  Reports the cycles per block
-// of a long message at full rate: its 16 words and the compression.
+// in_ready is low only during the compression that follows each 64th byte.  The test also reports
+// the number of cycles per block of a long message at full rate: 16 cycles for the words, and the
+// cycles of the compression.
 static void test_block_cycles()
 {
     uint8_t message[64 * 10];
@@ -426,7 +474,8 @@ int main(int argc, char **argv)
     tb::run("test_padding_boundaries", test_padding_boundaries);
     tb::run("test_back_to_back", test_back_to_back);
     tb::run("test_done_hold_and_wipe", test_done_hold_and_wipe);
-    tb::run("test_init_behaviour", test_init_behaviour);
+    tb::run("test_init_behavior", test_init_behavior);
+    tb::run("test_reset_mid_hash", test_reset_mid_hash);
     tb::run("test_block_cycles", test_block_cycles);
     top->final();
     delete clock_;

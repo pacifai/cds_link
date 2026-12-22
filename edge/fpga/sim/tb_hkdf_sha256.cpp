@@ -22,7 +22,7 @@ static Vhkdf_sha256              *top;
 static tb::Clock<Vhkdf_sha256>   *clock_;
 static tb::Rng                    garbage_rng(11);
 
-// One call: the arguments of hkdf_sha256 within the module's bounds.
+// The arguments of one call of hkdf_sha256, within the module's bounds.
 struct Call {
     uint8_t salt[SALT_MAX];
     size_t  salt_len;
@@ -207,7 +207,7 @@ static Call pair_call(const uint8_t a[32], const uint8_t b[32], const char *labe
 }
 
 // ---------------------------------------------------------------------------------------------
-// RFC 5869 and Wycheproof (test_hkdf.c), the cases within the bounds.
+// The cases of RFC 5869 and of Wycheproof (from test_hkdf.c) that are within the module's bounds.
 
 // RFC 5869 A.1 (salt 13, ikm 22, info 10) and A.3 (no salt, no info): the first 32 bytes.  A.2 has
 // 80-byte inputs, past the bounds.
@@ -230,7 +230,8 @@ static void test_rfc5869()
     TB_CHECK_BYTES(got, want, OKM_BYTES);
 }
 
-// Wycheproof tcId 4, 7, 10, 13: 20-byte outputs, the first 20 of the module's 32.
+// Wycheproof tcId 4, 7, 10 and 13.  Their outputs are 20 bytes long, and are compared with the first
+// 20 of the module's 32 bytes.
 static void test_wycheproof()
 {
     static const struct {
@@ -254,7 +255,8 @@ static void test_wycheproof()
 }
 
 // ---------------------------------------------------------------------------------------------
-// The link's derivations: the Python's values, and the C's kdf_ functions on random inputs.
+// The key derivations of the link, compared with the Python's values and, on random inputs, with
+// the C's kdf_ functions.
 
 static void test_kdf_vectors()
 {
@@ -291,7 +293,7 @@ static void test_kdf_random_vs_c()
 }
 
 // ---------------------------------------------------------------------------------------------
-// Against hkdf_sha256(..., 32).
+// Comparisons with the C's hkdf_sha256(..., 32).
 
 // Every combination of the extreme lengths (0, 1, a few around a word, the maximum), then 300
 // random calls over the whole range of each length.
@@ -329,7 +331,8 @@ static void test_random_vs_c()
     }
 }
 
-// The bytes past each length change nothing: zeros there and random bytes there give one output.
+// The bytes past each length must not matter: the output is the same with zeros there and with
+// random bytes there.
 static void test_bytes_past_lengths_ignored()
 {
     tb::Rng rng(14);
@@ -349,8 +352,8 @@ static void test_bytes_past_lengths_ignored()
 // ---------------------------------------------------------------------------------------------
 // The handshake.
 
-// okm is held through idle cycles and through the next call until its done; wipe clears it, also
-// during a call, without changing that call's result.
+// okm is held through idle cycles, and through the next call until that call is done.  wipe clears
+// okm.  A wipe during a call also clears it, and does not change that call's result.
 static void test_hold_and_wipe()
 {
     uint8_t first[OKM_BYTES], second[OKM_BYTES], held[OKM_BYTES], zero[OKM_BYTES] = {0};
@@ -401,8 +404,8 @@ static void test_hold_and_wipe()
     check_cleared();
 }
 
-// Two calls back to back, the second's start in the cycle after done; and a reset in the middle
-// of a call, after which the next call is right.
+// Two calls one after the other, with the start of the second in the cycle after the done of the
+// first.  Then a reset in the middle of a call, after which the next call must be right.
 static void test_back_to_back_and_reset()
 {
     uint8_t got[OKM_BYTES];
@@ -423,7 +426,7 @@ static void test_back_to_back_and_reset()
     TB_CHECK_BYTES(got, PYV_KDF_PACKET_KEY, 32);
 }
 
-// The cycles of the two derivations a packet of an unknown run needs.
+// Reports the number of cycles of the two derivations that a packet of an unknown run needs.
 static void test_cycles()
 {
     uint8_t  got[OKM_BYTES];

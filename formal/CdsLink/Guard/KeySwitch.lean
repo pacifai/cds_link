@@ -2,25 +2,25 @@
 # The key hand-over (PROTOCOL-guard.md 4.3, 5.4; `fw.c` `prepare_era`, `on_ctrl`, `era_boundary`)
 
 The model covers one direction, between the firmware `S` of the sending guard and the firmware
-`R` of the receiving guard.  Each key is named by its number: the 8 bytes (`era + 1`) that
-`prepare_era` puts before the CT, and that `READY` echoes back.  There are two queues.  Both
-deliver in order and lose nothing within a run, since a lost cell ends the run (`Tunnel`):
+`R` of the receiving guard.  A key is named by its number: the 8 bytes (`era + 1`) that
+`prepare_era` puts before the CT and `READY` echoes back.  Two queues deliver in order and lose
+nothing within a run, since a lost cell ends the run (`Tunnel`):
 
-* the queue toward `R`, in the cell stream, carries `ct id` (a CT carrying key `id`) and
-  `sw id` (the first cell under key `id`, which tells the receive lane to move to its next key);
-* the queue toward `S` carries `READY id`.
+* toward `R`, in the cell stream: `ct id` (a CT carrying key `id`) and `sw id` (the first cell
+  under key `id`, which tells the receive lane to move to its next key);
+* toward `S`: `READY id`.
 
 The steps follow `fw.c` and `datapath.c`:
 
 * `offer` (`prepare_era`, when a run becomes keyed and at each era boundary): `S` makes a new
   key, numbered above every earlier one, puts it in its transmit lane's next slot, and sends its
-  CT.  The new key may replace a pending key that is not yet confirmed, but never a confirmed
-  one.  The C offers only when it holds the peer's EK and the control queue accepts the CT; the
-  model may offer at any time.
+  CT.  The new key may replace an unconfirmed pending key, but never a confirmed one.  The C
+  offers only when it holds the peer's EK and the control queue accepts the CT; the model may
+  offer at any time.
 * `recvCt` (`on_ctrl`, `CTRL_CT`): `R` decapsulates the CT, writes the key into its receive
   lane's next slot (overwriting any key there), and sends `READY`.
-* `recvReady` (`on_ctrl`, `CTRL_READY`): a `READY` for the pending key confirms it, and a
-  `READY` for any other key is ignored.
+* `recvReady` (`on_ctrl`, `CTRL_READY`): a `READY` for the pending key confirms it; any other
+  `READY` is ignored.
 * `switch` (`era_boundary`): at an era boundary, a confirmed key becomes the transmit key
   (`SLOT_ARM`: `csr_slot_arm`, `dp_tx_switch`).
 * `recvSw` (`dp_rx_cell`, `lane_switch`): the first cell under the new key reaches `R`, and
@@ -29,23 +29,20 @@ The steps follow `fw.c` and `datapath.c`:
 Left out: a CT that `schedule_on_peer_ct` refuses, and a `READY` that the control queue cannot
 accept.  Either one leaves its key unconfirmed, since only a `READY` confirms a key.
 
-Results:
+Results on the hand-over:
 
-* `switch_only_to_held_key`: when `S` switches to a key, `R`'s next slot holds exactly that key.
-* `first_cell_finds_its_key`: when the first cell under a new key reaches `R`, `R`'s next slot
-  holds that key, so the receive lane starts using the key the cell was sealed under.
+* `switch_only_to_held_key`: when `S` switches to a key, `R`'s next slot holds that key.
+* `first_cell_finds_its_key`: the first cell under a new key finds that key in `R`'s next slot.
 * `lanes_agree`: whenever no such cell is in flight, both lanes use the same key.
-* `armed_nodup`: `K0` and the keys `S` switches to are pairwise distinct, so no key is armed
-  twice.
+* `armed_nodup`: no key is armed twice.
 
-Results about the datapath (`dp_tx_cell`, `key_cells_max`):
+Results on the datapath (`dp_tx_cell`, `key_cells_max`):
 
-* `cells_since_arm_le`: in whatever order firmware acts, a lane seals at most `key_cells_max`
-  cells after each arming.
-* `cells_per_key_le`: so a lane seals at most that many cells under any one key, provided no key
-  is armed twice.  `rearm_exceeds` shows that this proviso is needed.
-* `handover_cells_per_key_le`: the hand-over and the datapath together.  A lane armed with the
-  hand-over's keys seals at most `key_cells_max` cells under each of them.
+* `cells_since_arm_le`: a lane seals at most `key_cells_max` cells after each arming.
+* `cells_per_key_le`: so it seals at most that many under any one key, provided no key is armed
+  twice; `rearm_exceeds` shows that the proviso is needed.
+* `handover_cells_per_key_le`: a lane armed with the hand-over's keys seals at most
+  `key_cells_max` cells under each of them.
 
 `fw_datapath_config` sets `key_cells_max` to `(1 + grace_eras) · era_cells`, the figure that
 `Params.grace_fits_usage_limit` checks.  With no grace eras (`GRACE_ERAS_GEN7`) that is exactly
@@ -131,14 +128,11 @@ structure Inv (s : St) : Prop where
   /-- No key has been armed twice. -/
   armed_nd   : s.armed.Nodup
 
+/-- The invariant holds at the start of a run. -/
 theorem inv_init : Inv init := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp [init]
 
-theorem mem_drop_one_of_tail {m : Msg} {x : Msg} {rest : List Msg} (h : m ∈ rest.drop 1) :
-    m ∈ (x :: rest).drop 1 := by
-  simp only [List.drop_one, List.tail_cons]
-  exact List.mem_of_mem_tail (by simpa [List.drop_one] using h)
-
+/-- No step of the hand-over breaks the invariant. -/
 theorem inv_step {s s' : St} (hs : Inv s) (h : Step s s') : Inv s' := by
   cases h with
   | offer h =>
@@ -152,114 +146,90 @@ theorem inv_step {s s' : St} (hs : Inv s) (h : Step s s') : Inv s' := by
     · intro id b hp; simp at hp; omega
     · intro m hm
       cases ht : s.toR with
-      | nil => rw [ht] at hm; simp at hm
+      | nil => simp [ht] at hm
       | cons x xs =>
-        rw [ht] at hm
-        simp only [List.cons_append, List.drop_one, List.tail_cons, List.mem_append,
+        simp only [ht, List.cons_append, List.drop_one, List.tail_cons, List.mem_append,
           List.mem_singleton] at hm
         rcases hm with hm | rfl
-        · exact hs.shape m (by rw [ht]; simpa [List.drop_one] using hm)
+        · exact hs.shape m (by simpa [ht] using hm)
         · rfl
     · intro id rest hr
       cases ht : s.toR with
-      | nil => rw [ht] at hr; simp at hr
+      | nil => simp [ht] at hr
       | cons x xs =>
-        rw [ht] at hr
-        simp only [List.cons_append, List.cons.injEq] at hr
+        simp only [ht, List.cons_append, List.cons.injEq] at hr
         exact hs.sw_head id xs (by rw [ht, hr.1])
-    · intro hn
-      apply hs.no_sw
-      intro id rest hr
-      apply hn id (rest ++ [.ct s.nextId])
-      simp [hr]
+    · exact fun hn => hs.no_sw fun id rest hr => hn id (rest ++ [.ct s.nextId]) (by simp [hr])
     · intro id hp
       simp only [Option.some.injEq, Prod.mk.injEq, and_true] at hp
       subst hp
-      left
-      refine ⟨s.toR, rfl, fun m hm => hs.fresh_toR m hm, fun hm => ?_⟩
-      have := hs.fresh_toS _ hm; omega
+      exact .inl ⟨s.toR, rfl, hs.fresh_toR, fun hm => Nat.lt_irrefl _ (hs.fresh_toS _ hm)⟩
     · intro id hp; simp at hp
     · intro a ha; have := hs.armed_lt a ha; omega
     · intro id b hp a ha
       simp only [Option.some.injEq, Prod.mk.injEq] at hp
-      rw [← hp.1]
-      exact hs.armed_lt a ha
+      exact hp.1 ▸ hs.armed_lt a ha
   | recvCt c rest h =>
-    have hshape_rest : ∀ m ∈ rest, m.isCt = true := by
-      intro m hm; apply hs.shape; rw [h]; simpa [List.drop_one] using hm
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hs.armed_lt, hs.armed_pend, hs.armed_nd⟩ <;> dsimp only
-    · intro m hm; exact hs.fresh_toR m (by rw [h]; exact List.mem_cons_of_mem _ hm)
+    have hshape_rest : ∀ m ∈ rest, m.isCt = true := fun m hm =>
+      hs.shape m (by simpa [h] using hm)
+    refine ⟨?_, ?_, hs.fresh_pend, ?_, ?_, ?_, ?_, ?_, hs.armed_lt, hs.armed_pend, hs.armed_nd⟩
+      <;> dsimp only
+    · exact fun m hm => hs.fresh_toR m (by simp [h, hm])
     · intro r hr
       simp only [List.mem_append, List.mem_singleton] at hr
       rcases hr with hr | rfl
       · exact hs.fresh_toS r hr
-      · have := hs.fresh_toR (.ct r) (by rw [h]; simp); simpa [Msg.id] using this
-    · exact hs.fresh_pend
-    · intro m hm
-      apply hshape_rest
-      simp only [List.drop_one] at hm
-      exact List.mem_of_mem_tail hm
+      · exact hs.fresh_toR (.ct r) (by simp [h])
+    · exact fun m hm => hshape_rest m (List.mem_of_mem_drop hm)
     · intro id rest' hr
-      have := hshape_rest (.sw id) (by rw [hr]; simp)
-      simp [Msg.isCt] at this
-    · intro _
-      exact hs.no_sw (fun id rest' hr => by rw [h] at hr; simp at hr)
+      simpa [Msg.isCt] using hshape_rest (.sw id) (by simp [hr])
+    · exact fun _ => hs.no_sw fun id rest' hr => by simp [h] at hr
     · intro id hp
       rcases hs.pend_false id hp with ⟨pre, hpre, hlt, hnot⟩ | ⟨hnil, _⟩
       · cases pre with
         | nil =>
-          simp only [List.nil_append] at hpre
-          rw [h] at hpre
-          simp only [List.cons.injEq, Msg.ct.injEq] at hpre
+          simp only [h, List.nil_append, List.cons.injEq, Msg.ct.injEq] at hpre
           obtain ⟨rfl, rfl⟩ := hpre
-          right; exact ⟨rfl, rfl⟩
+          exact .inr ⟨rfl, rfl⟩
         | cons p0 pre' =>
-          rw [h] at hpre
-          simp only [List.cons_append, List.cons.injEq] at hpre
-          obtain ⟨hp0, hrest⟩ := hpre
-          have hc : c < id := by have := hlt p0 (by simp); rw [← hp0] at this; simpa [Msg.id] using this
-          left
-          refine ⟨pre', hrest, fun m hm => hlt m (List.mem_cons_of_mem _ hm), ?_⟩
+          simp only [h, List.cons_append, List.cons.injEq] at hpre
+          have hc : c < id := by simpa [← hpre.1, Msg.id] using hlt p0 (by simp)
+          refine .inl ⟨pre', hpre.2, fun m hm => hlt m (List.mem_cons_of_mem _ hm), ?_⟩
           simp only [List.mem_append, List.mem_singleton, not_or]
           exact ⟨hnot, by omega⟩
-      · rw [h] at hnil; simp at hnil
+      · simp [h] at hnil
     · intro id hp
-      have := (hs.pend_true id hp).1; rw [h] at this; simp at this
+      have := (hs.pend_true id hp).1; simp [h] at this
   | recvReady r rest h =>
     refine ⟨hs.fresh_toR, ?_, ?_, hs.shape, hs.sw_head, hs.no_sw, ?_, ?_, hs.armed_lt, ?_,
       hs.armed_nd⟩ <;> dsimp only
-    · intro x hx; exact hs.fresh_toS x (by rw [h]; exact List.mem_cons_of_mem _ hx)
+    · exact fun x hx => hs.fresh_toS x (by simp [h, hx])
     · intro id b hp
       cases hq : s.pend with
-      | none => rw [hq] at hp; simp at hp
+      | none => simp [hq] at hp
       | some q =>
-        obtain ⟨i, bb⟩ := q
-        rw [hq] at hp
-        simp only at hp
-        have := hs.fresh_pend i bb hq
+        have := hs.fresh_pend q.1 q.2 hq
+        simp only [hq] at hp
         split at hp <;> (simp at hp; omega)
     · intro id hp
       cases hq : s.pend with
-      | none => rw [hq] at hp; simp at hp
+      | none => simp [hq] at hp
       | some q =>
         obtain ⟨i, bb⟩ := q
-        rw [hq] at hp
-        simp only at hp
+        simp only [hq] at hp
         split at hp
         · simp at hp
         · simp only [Option.some.injEq, Prod.mk.injEq] at hp
           obtain ⟨rfl, rfl⟩ := hp
           rcases hs.pend_false i hq with ⟨pre, hpre, hlt, hnot⟩ | hc
-          · left
-            exact ⟨pre, hpre, hlt, fun hm => hnot (by rw [h]; exact List.mem_cons_of_mem _ hm)⟩
-          · right; exact hc
+          · exact .inl ⟨pre, hpre, hlt, fun hm => hnot (by simp [h, hm])⟩
+          · exact .inr hc
     · intro id hp
       cases hq : s.pend with
-      | none => rw [hq] at hp; simp at hp
+      | none => simp [hq] at hp
       | some q =>
         obtain ⟨i, bb⟩ := q
-        rw [hq] at hp
-        simp only at hp
+        simp only [hq] at hp
         split at hp
         · rename_i hir
           simp only [Option.some.injEq, Prod.mk.injEq, and_true] at hp
@@ -268,70 +238,61 @@ theorem inv_step {s s' : St} (hs : Inv s) (h : Step s s') : Inv s' := by
           | true => exact hs.pend_true i hq
           | false =>
             rcases hs.pend_false i hq with ⟨_, _, _, hnot⟩ | hc
-            · exact absurd (by rw [h, hir]; simp) hnot
+            · exact absurd (by simp [h, hir]) hnot
             · exact hc
         · simp only [Option.some.injEq, Prod.mk.injEq] at hp
           obtain ⟨rfl, rfl⟩ := hp
           exact hs.pend_true i hq
     · intro id b hp a ha
       cases hq : s.pend with
-      | none => rw [hq] at hp; simp at hp
+      | none => simp [hq] at hp
       | some q =>
-        obtain ⟨i, bb⟩ := q
-        rw [hq] at hp
-        simp only at hp
-        have := hs.armed_pend i bb hq a ha
+        have := hs.armed_pend q.1 q.2 hq a ha
+        simp only [hq] at hp
         split at hp <;> (simp at hp; omega)
   | switch id h =>
     obtain ⟨hnil, hnext⟩ := hs.pend_true id h
     have hid := hs.fresh_pend id true h
     refine ⟨?_, hs.fresh_toS, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> dsimp only
-    · intro m hm; rw [hnil] at hm; simp at hm; subst hm; simpa [Msg.id] using hid
-    · intro i b hp; simp at hp
-    · intro m hm; rw [hnil] at hm; simp at hm
-    · intro i rest hr; rw [hnil] at hr; simp at hr; obtain ⟨rfl, -⟩ := hr; exact ⟨hnext, rfl⟩
-    · intro hn; exfalso; exact hn id [] (by rw [hnil]; rfl)
-    · intro i hp; simp at hp
-    · intro i hp; simp at hp
-    · intro a ha
-      simp only [List.mem_append, List.mem_singleton] at ha
-      rcases ha with ha | rfl
+    · simpa [hnil, Msg.id] using hid
+    · simp
+    · simp [hnil]
+    · intro i rest hr; simp [hnil] at hr; obtain ⟨rfl, -⟩ := hr; exact ⟨hnext, rfl⟩
+    · exact fun hn => absurd (by simp [hnil]) (hn id [])
+    · simp
+    · simp
+    · simp only [List.mem_append, List.mem_singleton]
+      rintro a (ha | rfl)
       · exact hs.armed_lt a ha
       · exact hid
-    · intro i b hp; simp at hp
+    · simp
     · refine List.nodup_append.mpr ⟨hs.armed_nd, by simp, ?_⟩
       intro a ha b hb
       simp only [List.mem_singleton] at hb
       have := hs.armed_pend id true h a ha
       omega
   | recvSw id rest h =>
-    have hshape_rest : ∀ m ∈ rest, m.isCt = true := by
-      intro m hm; apply hs.shape; rw [h]; simpa [List.drop_one] using hm
-    obtain ⟨_, hscur⟩ := hs.sw_head id rest h
+    have hshape_rest : ∀ m ∈ rest, m.isCt = true := fun m hm =>
+      hs.shape m (by simpa [h] using hm)
     refine ⟨?_, hs.fresh_toS, hs.fresh_pend, ?_, ?_, ?_, ?_, ?_, hs.armed_lt, hs.armed_pend,
       hs.armed_nd⟩ <;> dsimp only
-    · intro m hm; exact hs.fresh_toR m (by rw [h]; exact List.mem_cons_of_mem _ hm)
-    · intro m hm
-      apply hshape_rest
-      simp only [List.drop_one] at hm
-      exact List.mem_of_mem_tail hm
+    · exact fun m hm => hs.fresh_toR m (by simp [h, hm])
+    · exact fun m hm => hshape_rest m (List.mem_of_mem_drop hm)
     · intro i rest' hr
-      have := hshape_rest (.sw i) (by rw [hr]; simp)
-      simp [Msg.isCt] at this
-    · intro _; exact hscur
+      simpa [Msg.isCt] using hshape_rest (.sw i) (by simp [hr])
+    · exact fun _ => (hs.sw_head id rest h).2
     · intro i hp
       rcases hs.pend_false i hp with ⟨pre, hpre, hlt, hnot⟩ | ⟨hnil, _⟩
       · cases pre with
-        | nil => rw [h] at hpre; simp at hpre
+        | nil => simp [h] at hpre
         | cons p0 pre' =>
-          rw [h] at hpre
-          simp only [List.cons_append, List.cons.injEq] at hpre
-          left
-          exact ⟨pre', hpre.2, fun m hm => hlt m (List.mem_cons_of_mem _ hm), hnot⟩
-      · rw [h] at hnil; simp at hnil
+          simp only [h, List.cons_append, List.cons.injEq] at hpre
+          exact .inl ⟨pre', hpre.2, fun m hm => hlt m (List.mem_cons_of_mem _ hm), hnot⟩
+      · simp [h] at hnil
     · intro i hp
-      have := (hs.pend_true i hp).1; rw [h] at this; simp at this
+      have := (hs.pend_true i hp).1; simp [h] at this
 
+/-- The invariant holds in every state the hand-over can reach. -/
 theorem inv_reach {s : St} (h : Reach s) : Inv s := by
   induction h with
   | init => exact inv_init
@@ -341,12 +302,10 @@ theorem inv_reach {s : St} (h : Reach s) : Inv s := by
 receiver's next slot, and nothing is in flight that could replace it. -/
 theorem switch_only_to_held_key {s : St} (h : Reach s) (id : Nat) (hp : s.pend = some (id, true)) :
     s.rNext = some id ∧ s.toR = [] :=
-  let ⟨h1, h2⟩ := (inv_reach h).pend_true id hp
-  ⟨h2, h1⟩
+  ((inv_reach h).pend_true id hp).symm
 
 /-- **The first cell under a new key finds that key waiting**: when that cell is the next to
-reach the receiver, the receiver's next slot holds its key, which is the key the sender is
-sealing under. -/
+reach the receiver, the receiver's next slot holds its key, which the sender is sealing under. -/
 theorem first_cell_finds_its_key {s : St} (h : Reach s) (id : Nat) (rest : List Msg)
     (hr : s.toR = .sw id :: rest) : s.rNext = some id ∧ s.sCur = id :=
   (inv_reach h).sw_head id rest hr
@@ -355,19 +314,19 @@ theorem first_cell_finds_its_key {s : St} (h : Reach s) (id : Nat) (rest : List 
 theorem lanes_agree {s : St} (h : Reach s) (hn : ∀ id rest, s.toR ≠ .sw id :: rest) : s.sCur = s.rCur :=
   (inv_reach h).no_sw hn
 
-/-- **No key is armed twice**: `K0` and each key that `S` then switches to are all distinct.
-This is because each new key is numbered above every earlier one, and a key is armed only once
-it is confirmed, after which it is cleared from `pend`. -/
+/-- **No key is armed twice**: `K0` and the keys that `S` then switches to are all distinct,
+because each new key is numbered above every earlier one, and a confirmed key is cleared from
+`pend` when it is armed. -/
 theorem armed_nodup {s : St} (h : Reach s) : s.armed.Nodup :=
   (inv_reach h).armed_nd
 
 /-! ## The datapath's own limit on one key (`dp_tx_cell`, `key_cells_max`)
 
-The transmit lane counts the cells it has sealed since its key was armed, and wipes the key once
-the count reaches `key_cells_max`.  That bounds the cells *per arming*.  It bounds the cells
-*per key* only if no key is armed twice, because a key armed again starts a fresh count
-(`rearm_exceeds`).  The lane below records, as ghost state, which key each arming installed and
-which key sealed each cell, so that the per-key bound can be stated (`cells_per_key_le`). -/
+The transmit lane counts the cells sealed since its key was armed, and wipes the key once the
+count reaches `key_cells_max`.  That bounds the cells *per arming*, and the cells *per key* only
+if no key is armed twice, since a key armed again starts a fresh count (`rearm_exceeds`).  The
+lane's ghost state records which key each arming installed and which key sealed each cell, so
+that the per-key bound can be stated (`cells_per_key_le`). -/
 
 /-- A transmit lane, over one run.  `key` and `count` are the datapath's state; `armed` and
 `cells` are ghost history. -/
@@ -410,45 +369,31 @@ structure LaneInv (max : Nat) (l : Lane) : Prop where
   /-- With distinct keys, no key has sealed more than `max` cells. -/
   bounded   : l.armed.Nodup → ∀ j, l.cells.count j ≤ max
 
+/-- The lane's invariant holds at the start of a run. -/
 theorem laneInv_init (max : Nat) : LaneInv max Lane.init := by
   refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> simp [Lane.init]
 
+/-- No step of the lane breaks its invariant. -/
 theorem laneInv_step {max : Nat} {l l' : Lane} (hl : LaneInv max l) (h : LaneStep max l l') :
     LaneInv max l' := by
   cases h with
   | arm k =>
     refine ⟨Nat.zero_le _, ?_, ?_, ?_, ?_⟩ <;> dsimp only
-    · intro k' hk'
-      simp only [Option.some.injEq] at hk'
-      subst hk'
-      simp
-    · intro j hj
-      exact hl.unarmed j (fun hm => hj (List.mem_append_left _ hm))
+    · simp
+    · exact fun j hj => hl.unarmed j fun hm => hj (List.mem_append_left _ hm)
     · intro hnd k' hk'
-      simp only [Option.some.injEq] at hk'
-      subst hk'
-      have hnew : k ∉ l.armed := by
-        intro hm
-        have := (List.nodup_append.mp hnd).2.2 k hm k (by simp)
-        exact this rfl
-      exact hl.unarmed k hnew
-    · intro hnd
-      exact hl.bounded (List.nodup_append.mp hnd).1
-  | wipe hmax =>
-    refine ⟨hl.count_le, ?_, hl.unarmed, ?_, hl.bounded⟩ <;> dsimp only
-    · intro k hk; simp at hk
-    · intro _ k hk; simp at hk
+      cases hk'
+      exact hl.unarmed k fun hm => (List.nodup_append.mp hnd).2.2 k hm k (by simp) rfl
+    · exact fun hnd => hl.bounded (List.nodup_append.mp hnd).1
+  | wipe hmax => exact ⟨hl.count_le, by simp, hl.unarmed, by simp, hl.bounded⟩
   | sealCell k hk hlt =>
-    have hka := hl.key_armed k hk
     refine ⟨show l.count + 1 ≤ max by omega, hl.key_armed, ?_, ?_, ?_⟩ <;> dsimp only
     · intro j hj
-      have hjk : j ≠ k := fun he => hj (he ▸ hka)
-      simp [List.count_append, hl.unarmed j hj, Ne.symm hjk]
+      have hjk : k ≠ j := fun he => hj (he ▸ hl.key_armed k hk)
+      simp [List.count_append, hl.unarmed j hj, hjk]
     · intro hnd k' hk'
-      rw [hk'] at hk
-      simp only [Option.some.injEq] at hk
-      subst hk
-      simp [List.count_append, hl.current hnd k' hk']
+      cases hk.symm.trans hk'
+      simp [List.count_append, hl.current hnd k hk]
     · intro hnd j
       by_cases hjk : j = k
       · subst hjk
@@ -457,14 +402,15 @@ theorem laneInv_step {max : Nat} {l l' : Lane} (hl : LaneInv max l) (h : LaneSte
         omega
       · simp [List.count_append, Ne.symm hjk, hl.bounded hnd j]
 
+/-- The lane's invariant holds in every state the lane can reach, whatever firmware does and
+when. -/
 theorem laneInv_reach {max : Nat} {l : Lane} (h : LaneReach max l) : LaneInv max l := by
   induction h with
   | init => exact laneInv_init max
   | step _ hst ih => exact laneInv_step ih hst
 
-/-- **At most `max` cells per arming**, in any order of firmware actions: the number of cells
-sealed since the last `arm` never exceeds `max`.  This is all the datapath guarantees on its
-own. -/
+/-- **At most `max` cells per arming**, in any order of firmware actions.  This is all the
+datapath guarantees on its own. -/
 theorem cells_since_arm_le {max : Nat} {l : Lane} (h : LaneReach max l) : l.count ≤ max :=
   (laneInv_reach h).count_le
 
@@ -486,8 +432,8 @@ theorem rearm_exceeds : ∃ l, LaneReach 2 l ∧ l.armed = [0, 0] ∧ l.cells.co
   exact ⟨_, h6, rfl, rfl⟩
 
 /-- **The hand-over's keys stay within the limit**: if the transmit lane is armed with exactly
-the keys `S` switches to in a reachable hand-over state (`K0`, then each `switch`), no key seals
-more than `max` cells. -/
+the keys of a reachable hand-over state (`K0`, then each `switch`), no key seals more than `max`
+cells. -/
 theorem handover_cells_per_key_le {s : St} (hs : Reach s) {max : Nat} {l : Lane}
     (hl : LaneReach max l) (harm : l.armed = s.armed) (k : Nat) : l.cells.count k ≤ max :=
   cells_per_key_le hl (harm ▸ armed_nodup hs) k

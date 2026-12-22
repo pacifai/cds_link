@@ -2,15 +2,16 @@
 // place (symbol[i] is NULL for a missing symbol, out[j] is the slot of symbol j), and the Python's
 // blocks in rs_vectors.h.
 //
-// The symbol memory is modelled here with the timing of ram.sv: read data is valid the cycle after
-// rd_en and held until the next rd_en, writes honour the strobes. The model fails a test if the
-// module reads and writes in one cycle, uses a symbol index at or past M, touches a word or writes
-// a byte at or past `length`, reads a missing symbol other than the source being rebuilt, or writes
-// any symbol other than a missing source. After each decode every slot, including the garbage past
-// `length`, is compared with the C's slots.
+// The symbol memory is modeled here with the timing of ram.sv: read data is valid the cycle after
+// rd_en and held until the next rd_en, and a write replaces only the bytes that its strobes select.
+// The model fails a test if the module does any of these: reads and writes in one cycle; uses a
+// symbol index at or past M; touches a word, or writes a byte, at or past `length`; reads a missing
+// symbol other than the source being rebuilt; or writes any symbol other than a missing source.
+// After each decode every slot, including the garbage past `length`, is compared with the C's
+// slots.
 //
 // The Makefile builds the module with its default K and R; the testbench learns them from the
-// module's behaviour (test_parameters), so the same file tests any build.
+// module's behavior (test_parameters), so the same file tests any build.
 
 #include <cstring>
 #include <vector>
@@ -300,9 +301,10 @@ enum { N_LENGTHS = sizeof LENGTHS / sizeof LENGTHS[0] };
 
 // ---------------------------------------------------------------------------------------------
 
-// K: the fewest lowest sources that decode (the fast path).  M: with sources 0 ... K-2 and one
-// more symbol s, the decode succeeds while s is a symbol of the block, and fails at s = M, a bit
-// past the module's `present` that it never looks at.
+// Finds K and M from what the module does.  K is the smallest n for which the sources 0 to n-1
+// alone decode (the fast path).  M is found with the sources 0 to K-2 present and one more symbol
+// s: the decode succeeds while s is a symbol of the block, and fails at s = M, because the module
+// never looks at bit M of `present`.
 static void test_parameters()
 {
     index_limit = RS_M_MAX;
@@ -325,8 +327,9 @@ static void test_parameters()
     index_limit = M;
 }
 
-// The Python's blocks, when the build's K and R are those of one of the vectors' codes: each loss
-// of R symbols among a few patterns, and every single loss.
+// The blocks that the Python encoded.  They are used when the build's K and R are those of one of
+// the codes in the vectors.  Each block is decoded with a few patterns that lose R symbols, and
+// with every pattern that loses one.
 static void check_vector(unsigned length, const uint8_t *source, const uint8_t *repair)
 {
     tb::Rng              rng(1);
@@ -414,7 +417,7 @@ static void test_random_losses()
     }
 }
 
-// More than R losses: ok = 0 and nothing written (the C leaves out unchanged).
+// With more than R losses, ok is 0 and nothing is written (the C leaves `out` unchanged).
 static void test_too_many_losses()
 {
     tb::Rng              rng(5);
@@ -431,7 +434,7 @@ static void test_too_many_losses()
     TB_CHECK(!check_decode(rng, 0, 208, original).ok);
 }
 
-// Every source present, with or without the repairs: ok = 1, nothing read or written.
+// With every source present, with or without the repairs, ok is 1 and nothing is read or written.
 static void test_fast_path()
 {
     tb::Rng              rng(6);
@@ -471,6 +474,112 @@ static void test_start_while_busy()
     make_block(rng, 41, original);
     Outcome outcome = check_decode(rng, all_present() & ~1ull, 41, original, all_present());
     TB_CHECK(outcome.ok);
+}
+
+// While the module is idle and `start` is low it does nothing, whatever its other inputs do: no
+// symbol is read or written, busy and done stay low, and ok keeps its value.  A reset in the middle
+// of a decode returns it to that state with ok cleared, and the decode that follows is right.
+static void test_idle_and_reset()
+{
+    tb::Rng              rng(10);
+    std::vector<uint8_t> original[RS_K_MAX];
+    const unsigned       length = 41;
+    const uint64_t       lost_r = all_present() & ~((1ull << R) - 1);   // the first R sources lost
+
+    // No operation is running, so step() fails the test on any access to the memory.
+    auto idle_cycles = [&](unsigned n, bool want_ok) {
+        op_length = 0;
+        reads     = 0;
+        writes    = 0;
+        for (unsigned i = 0; i < n; i++) {
+            top->present = ((uint64_t)rng.u32() << 32 | rng.u32()) & all_present();
+            top->length  = rng.below(65536);
+            rd_data      = rng.u32();
+            step();
+            TB_CHECK(!top->busy && !top->done);
+            TB_CHECK(!top->sym_rd_en && !top->sym_wr_en);
+            TB_CHECK_EQ(top->ok, want_ok);
+        }
+        TB_CHECK_EQ(reads + writes, 0);
+    };
+
+    make_block(rng, length, original);
+    Outcome outcome = check_decode(rng, lost_r, length, original);
+    TB_CHECK(outcome.ok);
+    idle_cycles(20, true);
+
+    // A reset while idle clears ok.
+    clock_->reset();
+    top->eval();
+    idle_cycles(5, false);
+
+    // Start a decode and reset the module at several points of it: while it chooses symbols, while
+    // it inverts the matrix, and while it rebuilds the sources.
+    const uint64_t reset_points[] = {1, 2, 5, 40, outcome.cycles / 2, outcome.cycles - 2};
+    for (uint64_t cycles_before_reset : reset_points) {
+        make_block(rng, length, original);
+        op_length    = length;
+        op_present   = lost_r;
+        top->present = lost_r;
+        top->length  = length;
+        top->start   = 1;
+        step();
+        top->start = 0;
+        for (uint64_t i = 1; i < cycles_before_reset; i++) {
+            step();
+        }
+        TB_CHECK(top->busy);
+        clock_->reset();
+        top->eval();
+        TB_CHECK(!top->busy && !top->done && !top->ok);
+        idle_cycles(5, false);
+
+        make_block(rng, length, original);
+        outcome = check_decode(rng, lost_r, length, original);
+        TB_CHECK(outcome.ok);
+    }
+}
+
+// Every pattern of 3 to R losses, each decoded and compared with the C.  (Every pattern of one loss
+// and of two has its own test above.)  Together these are all the patterns the code can repair, so
+// every matrix the module can be asked to invert is inverted here.  A build whose code has more
+// than MAX_PATTERNS such patterns gets that many, chosen at random.
+static void test_every_loss_pattern()
+{
+    enum { MAX_PATTERNS = 1000, MAX_M_TO_LIST = 16 };
+    tb::Rng               rng(11);
+    std::vector<uint8_t>  original[RS_K_MAX];
+    std::vector<uint64_t> patterns;
+    if (R < 3) {
+        std::printf("    R = %u: the tests of one loss and of two cover every pattern\n", R);
+        return;
+    }
+    if (M <= MAX_M_TO_LIST) {
+        for (uint64_t present = 0; present <= all_present(); present++) {
+            if (count_lost(present) >= 3 && count_lost(present) <= R) {
+                patterns.push_back(present);
+            }
+        }
+    }
+    const bool every = M <= MAX_M_TO_LIST && patterns.size() <= MAX_PATTERNS;
+    if (!every) {
+        patterns.clear();
+        for (unsigned n = 0; n < MAX_PATTERNS; n++) {
+            patterns.push_back(random_loss(rng, 3 + rng.below(R - 2)));
+        }
+    }
+    std::printf("    %zu patterns of 3 to %u losses (%s)\n", patterns.size(), R,
+                every ? "all of them" : "a sample");
+    unsigned at = 0;
+    for (uint64_t present : patterns) {
+        unsigned length = LENGTHS[at++ % 4];   // 1, 2, 3 or 5 bytes: the work is in the matrix
+        make_block(rng, length, original);
+        Outcome outcome = check_decode(rng, present, length, original);
+        TB_CHECK(outcome.ok);
+        if (tb::checks_failed > 0) {
+            return;
+        }
+    }
 }
 
 static void test_cycles()
@@ -514,6 +623,8 @@ int main(int argc, char **argv)
         tb::run("test_fast_path", test_fast_path);
         tb::run("test_lengths", test_lengths);
         tb::run("test_start_while_busy", test_start_while_busy);
+        tb::run("test_idle_and_reset", test_idle_and_reset);
+        tb::run("test_every_loss_pattern", test_every_loss_pattern);
         tb::run("test_cycles", test_cycles);
     }
     top->final();

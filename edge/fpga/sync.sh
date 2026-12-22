@@ -10,10 +10,11 @@
 # RTL-FILE is from the repository root (edge/fpga/rtl/prim/gf256_mul.sv) or from edge/fpga
 # (rtl/prim/gf256_mul.sv).  The hash is a C file's git blob hash, the last field of its line.
 #
-# The hash is of the whole C file as it is on disk, committed or not.  So any edit to the file
-# marks every module that copies it as changed, whichever function was edited (the functions field
-# of SYNC is for the reader; the script does not use it), and a C file that is gone counts as
-# changed.  `record` checks nothing: run it only after comparing the module with the current C.
+# The hash covers the whole C file as it is on disk, whether or not it is committed.  An edit
+# anywhere in the file therefore marks every module that copies it as changed, even when the edit
+# is in a function that the module does not copy.  (The functions field of SYNC is for the reader;
+# the script does not use it.)  A C file that no longer exists also counts as changed.  `record`
+# checks nothing, so run it only after the module has been compared with the current C.
 
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)

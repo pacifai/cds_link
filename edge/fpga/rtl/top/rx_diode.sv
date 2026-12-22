@@ -4,7 +4,7 @@
 //            edge/src/receiver.c.
 // Spec:      PROTOCOL-edge.md 6.1.
 // Tested by: level 3, simulated alone against the C link simulator; the isolation check.
-// Note:      No output to a transceiver. Does not instantiate tx_diode or share an instance
-//            with it.
+// Note:      It has no output to a transceiver. It does not instantiate tx_diode, and it
+//            shares no instance with it.
 //
 // Not yet written: Phase 3 of docs/FPGA-PLAN-edge.md.

@@ -55,7 +55,8 @@ static uint64_t rtl_block(const uint8_t *data, size_t length, tb::Rng &rng)
     return cycles;
 }
 
-// finish; returns the cycles from the edge that takes it to the edge after which done is high.
+// Gives the finish pulse.  Returns the number of cycles from the clock edge that takes it to the
+// edge after which done is high.
 static uint64_t rtl_finish(uint8_t tag[16])
 {
     TB_CHECK(top->block_ready);
@@ -84,7 +85,8 @@ static void check_context_cleared()
     }
 }
 
-// The whole message through the RTL, in 16-byte blocks and a short last one.
+// Computes the tag of a whole message with the RTL: 16-byte blocks, then a shorter last block if
+// the length is not a multiple of 16.
 static void rtl_poly1305(const uint8_t key[32], const uint8_t *msg, size_t length, uint8_t tag[16], tb::Rng &rng)
 {
     rtl_init(key);
@@ -95,7 +97,7 @@ static void rtl_poly1305(const uint8_t key[32], const uint8_t *msg, size_t lengt
     check_context_cleared();
 }
 
-// One message against the C; returns false on a mismatch.
+// Compares the RTL's tag of one message with the C's; returns false if they differ.
 static bool check_vs_c(const uint8_t key[32], const uint8_t *msg, size_t length, tb::Rng &rng)
 {
     uint8_t got[16], want[16];
@@ -225,7 +227,8 @@ static void test_rfc8439_a3_and_wraparound()
     }
 }
 
-// Random keys and messages of every length from 0 to 80 bytes, and some up to 1100.
+// Compares the RTL with the C for random keys and messages: every length from 0 to 80 bytes, and
+// some lengths up to 1100.
 static void test_random_vs_c()
 {
     tb::Rng rng(23);
@@ -292,7 +295,8 @@ static void test_final_reduction()
     }
 }
 
-// block_ready, done and tag timing; finish with no blocks (tag = s); wipe; reset.
+// The handshake: when block_ready and done are high and how long the tag is held; a finish with no
+// blocks before it, for which the tag is s; and what wipe and reset clear.
 static void test_handshake()
 {
     tb::Rng rng(25);
@@ -304,7 +308,8 @@ static void test_handshake()
     rtl_poly1305(key, msg, 0, got, rng);
     TB_CHECK_BYTES(got, key + 16, 16);
 
-    // done is one pulse; the tag holds while idle and through an init, until the next finish.
+    // done is high for one cycle.  The tag is held while the module is idle and through an init,
+    // until the next finish.
     poly1305(key, msg, sizeof msg, want);
     rtl_init(key);
     rtl_block(msg, sizeof msg, rng);
@@ -326,7 +331,7 @@ static void test_handshake()
     tb::get_bytes(got, top->tag, 16);
     TB_CHECK_BYTES(got, want, 16);
 
-    // init, a block or finish is not taken while absorbing.
+    // While the module absorbs a block, it takes no init, no block and no finish.
     top->block_valid = 1;
     tb::set_bytes(top->block, msg, 16);
     top->block_bytes = 16;

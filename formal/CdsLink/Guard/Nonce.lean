@@ -5,9 +5,9 @@ The C modeled here: `fw.c` `begin_hello`, `derive_run`; `datapath.c` `dp_tx_cell
 `governor.c` `seal_record`.
 
 AES-GCM fails badly if one key ever seals two messages under one nonce.  Version 9 avoids that
-with a counter persisted across restarts.  The guard persists nothing.  Instead, each guard draws
-a fresh nonce whenever it starts over (`begin_hello`), and the cell counter is the cell's
-position in the run.
+with a counter persisted across restarts.  The guard persists nothing: each guard draws a fresh
+nonce whenever it starts over (`begin_hello`), and the cell counter is the cell's position in
+the run.
 
 Keys are modeled as terms, with HKDF and SHA-256 treated as injective, as in `Symbolic`:
 
@@ -19,18 +19,16 @@ What a guard seals in one run and direction is a list of cells.  The `i`-th cell
 some key of that run and direction, with counter `i` (`dp_tx_cell` seals with `lane->position`).
 The nonce is the key's 4-byte salt followed by the 64-bit counter (`kdf10_nonce`), so distinct
 counters under one key give distinct nonces.  Sealed records work the same way, with a key
-derived from the storage key and with the record's sequence number in place of the counter.
-That key changes every 2^24 records: record `i` of a run is sealed under the run's sub-key for
-epoch `i >> 24`.
+derived from the storage key and the record's sequence number in place of the counter.  That key
+changes every 2^24 records: record `i` of a run is sealed under the run's sub-key for epoch
+`i >> 24`.
 
-* `seals_nodup`: across all the runs that a host guard and an accelerator guard ever take part
-  in, in both directions, no (key, counter) pair occurs twice, provided that each guard's nonces
-  differ across the runs in which it seals.  The C ensures this, as the docstring of
-  `seals_nodup` explains.  Era secrets need not be distinct, and nothing is persisted.
-  `seals_nodup_of_fresh` is the special case in which each guard draws a fresh nonce in every
-  run.
+* `seals_nodup`: across all the runs of a host guard and an accelerator guard, in both
+  directions, no (key, counter) pair occurs twice, provided that each guard's nonces differ
+  across the runs in which it seals.  Era secrets need not be distinct.
+  `seals_nodup_of_fresh` is the special case of a fresh nonce in every run.
 * `replayed_hello_new_keys`: a HELLO replayed from an earlier run makes the answering guard seal
-  under keys it has never sealed under before, because its own half of the run id is new.
+  under keys it has never sealed under before.
 * `records_nodup`: the same as `seals_nodup`, for sealed records.
 * `records_per_key_le`: no seal sub-key seals more than 2^24 records, which keeps it within
   AES-GCM's usage limit (`Params.seal_epoch_within_limit`).
@@ -91,31 +89,29 @@ theorem nodup_map_indexed {β : Type} (f : Nat → β × Nat) (hf : ∀ i, (f i)
   List.Pairwise.map f (fun a b hab h => hab (by have := congrArg Prod.snd h; rwa [hf, hf] at this))
     List.nodup_range
 
-theorem sealsIn_nodup (d : Dir) (r : Run) (keyOf : Nat → Nat) (n : Nat) : (sealsIn d r keyOf n).Nodup := by
-  exact nodup_map_indexed _ (fun _ => rfl) n
+/-- Within one run and direction no cell repeats a (key, counter) pair, because each cell has its
+own counter. -/
+theorem sealsIn_nodup (d : Dir) (r : Run) (keyOf : Nat → Nat) (n : Nat) : (sealsIn d r keyOf n).Nodup :=
+  nodup_map_indexed _ (fun _ => rfl) n
 
+/-- Every cell sealed in a run and direction has a key that carries that direction and run id. -/
 theorem mem_sealsIn {d : Dir} {r : Run} {keyOf : Nat → Nat} {n : Nat} {x : Key × Nat}
     (h : x ∈ sealsIn d r keyOf n) : x.1.dir = d ∧ x.1.run = r := by
-  unfold sealsIn at h
-  simp only [List.mem_map, List.mem_range] at h
-  obtain ⟨i, _, rfl⟩ := h
+  obtain ⟨i, _, rfl⟩ := List.mem_map.mp h
   exact ⟨rfl, rfl⟩
 
-/-- `sealsIn` has a member only if at least one cell was sealed in that direction. -/
+/-- A cell sealed in a run and direction shows that at least one cell was sealed there. -/
 theorem mem_sealsIn_pos {d : Dir} {r : Run} {keyOf : Nat → Nat} {n : Nat} {x : Key × Nat}
     (h : x ∈ sealsIn d r keyOf n) : 0 < n := by
-  unfold sealsIn at h
-  simp only [List.mem_map, List.mem_range] at h
-  obtain ⟨i, hi, _⟩ := h
-  omega
+  obtain ⟨i, hi, _⟩ := List.mem_map.mp h
+  exact Nat.zero_lt_of_lt (List.mem_range.mp hi)
 
 /-- Every (key, counter) pair that one run seals, in either direction, has a key with that run's
 id and a direction in which the run sealed at least one cell. -/
 theorem mem_runSeals {x : RunLog} {k : Key × Nat} (h : k ∈ x.seals) :
     k.1.run = x.run ∧ 0 < x.cells k.1.dir := by
-  rcases List.mem_append.mp h with h | h
-  · have := mem_sealsIn h; rw [this.1]; exact ⟨this.2, mem_sealsIn_pos h⟩
-  · have := mem_sealsIn h; rw [this.1]; exact ⟨this.2, mem_sealsIn_pos h⟩
+  rcases List.mem_append.mp h with h | h <;>
+    exact (mem_sealsIn h).1 ▸ ⟨(mem_sealsIn h).2, mem_sealsIn_pos h⟩
 
 /-- One run never seals a (key, counter) pair twice: within a direction the counters differ, and
 the keys of the two directions carry different direction labels. -/
@@ -126,16 +122,15 @@ theorem RunLog.seals_nodup (x : RunLog) : x.seals.Nodup := by
   rw [hab] at h1; rw [h1.1] at h2; cases h2.1
 
 /-- **No key and counter twice.**  Across all the runs in `runs`, no (key, counter) pair is
-sealed twice.  The only assumption is `SenderNoncesFresh`: each guard's nonce differs across the
-runs in which it seals at least one cell in the direction it sends (`senderNonce`).  Runs in
-which a guard sealed nothing are left out, whatever their nonces.  Nothing is assumed about the
-peer's nonces, because each guard's own nonce keeps its own direction apart.
+sealed twice.  The only assumption is `SenderNoncesFresh`; runs in which a guard sealed nothing
+are left out of it, whatever their nonces.  Nothing is assumed about the peer's nonces, because
+each guard's own nonce keeps its own direction apart.  Nothing is persisted.
 
-The C ensures this assumption.  A guard draws a fresh nonce whenever it starts over
+The C ensures the assumption.  A guard draws a fresh nonce whenever it starts over
 (`begin_hello`, called by `fw_init` and `fw_restart`).  It seals only once it is KEYED:
 `derive_run` installs only the receive key, and the transmit lane gets K0 in `become_keyed`.
-`begin_hello` is the only place that clears `keyed`, so whenever a guard leaves a KEYED run, it
-draws a fresh nonce.  A guard that is not yet KEYED keeps its nonce when the peer's nonce changes
+`begin_hello` is the only place that clears `keyed`, so a guard that leaves a KEYED run draws a
+fresh nonce.  A guard that is not yet KEYED keeps its nonce when the peer's nonce changes
 (`on_hello` records the peer's new nonce and calls `derive_run` without `begin_hello`).  So one
 nonce can belong to two run ids, but then the guard sealed nothing in the earlier run. -/
 theorem seals_nodup (runs : List RunLog) (fresh : SenderNoncesFresh runs) :
@@ -147,10 +142,10 @@ theorem seals_nodup (runs : List RunLog) (fresh : SenderNoncesFresh runs) :
     have fresh' : SenderNoncesFresh runs := by
       intro d
       have := fresh d
-      by_cases hn : 0 < x.cells d
-      · simp only [List.filter_cons, hn, decide_true, ite_true, List.map_cons, List.nodup_cons] at this
-        exact this.2
-      · simpa [List.filter_cons, hn] using this
+      by_cases hn : 0 < x.cells d <;> simp only [List.filter_cons, hn, decide_true, decide_false,
+        ite_true, Bool.false_eq_true, ite_false, List.map_cons, List.nodup_cons] at this
+      · exact this.2
+      · exact this
     -- in a direction this run sealed in, no later run that sealed in it has the same sender nonce
     have notLater : ∀ d, 0 < x.cells d → ∀ y ∈ runs, 0 < y.cells d →
         senderNonce d y.run ≠ senderNonce d x.run := by
@@ -169,8 +164,8 @@ theorem seals_nodup (runs : List RunLog) (fresh : SenderNoncesFresh runs) :
     obtain ⟨hrb, hpb⟩ := mem_runSeals hb
     exact notLater a.1.dir hpa y hmem hpb (by rw [← hrb, hra])
 
-/-- The special case in which each guard draws a fresh nonce in every run, whether it seals or
-not.  That implies the assumption of `seals_nodup`. -/
+/-- No (key, counter) pair is sealed twice if each guard draws a fresh nonce in every run, whether
+it seals or not, since that implies the assumption of `seals_nodup`. -/
 theorem seals_nodup_of_fresh (runs : List RunLog)
     (fresh : (runs.map fun x => x.run.host).Nodup ∧ (runs.map fun x => x.run.acc).Nodup) :
     (allSeals runs).Nodup :=
@@ -179,19 +174,18 @@ theorem seals_nodup_of_fresh (runs : List RunLog)
     · exact fresh.1.sublist (List.Sublist.map _ List.filter_sublist)
     · exact fresh.2.sublist (List.Sublist.map _ List.filter_sublist)
 
-/-- **A replayed HELLO cannot make a key recur.**  In the direction it sends, the answering guard
-seals under keys of a run whose own half of the run id is its fresh nonce `freshAcc`.  None of
-those keys is a key it sealed under in any run `r` in which its own nonce was different,
-whatever the replayed half `replayedHost` is.  The theorem is stated for the accelerator guard.
-The host guard's case is the same with the two halves exchanged. -/
+/-- **A replayed HELLO cannot make a key recur.**  The answering guard seals under keys of a run
+whose own half of the run id is its fresh nonce `freshAcc`.  None of them is a key it sealed
+under in any run `r` in which its own nonce was different, whatever the replayed half
+`replayedHost` is.  The theorem is stated for the accelerator guard; the host guard's case is
+the same with the two halves exchanged. -/
 theorem replayed_hello_new_keys (replayedHost freshAcc : Nat) (keyOf : Nat → Nat) (n : Nat)
     (r : Run) (hfresh : r.acc ≠ freshAcc) (keyOf' : Nat → Nat) (n' : Nat) :
     ∀ k ∈ sealsIn .a2h ⟨replayedHost, freshAcc⟩ keyOf n, ∀ k' ∈ sealsIn .a2h r keyOf' n', k'.1 ≠ k.1 := by
   intro k hk k' hk' heq
-  have h1 := (mem_sealsIn hk).2
-  have h2 := (mem_sealsIn hk').2
-  rw [heq, h1] at h2
-  exact hfresh (by rw [← h2])
+  have h := (mem_sealsIn hk').2
+  rw [heq, (mem_sealsIn hk).2] at h
+  exact hfresh (by rw [← h])
 
 /-! ## Sealed records (`governor.c` `seal_record`) -/
 
@@ -208,6 +202,7 @@ structure SealKey where
 /-- The records one seal sub-key may seal: 2^24. -/
 def recordsPerKey : Nat := 16777216
 
+/-- The limit of records per seal sub-key, 16,777,216, is 2^24. -/
 theorem recordsPerKey_eq : recordsPerKey = 2 ^ 24 := rfl
 
 /-- The key that seals record `i` of run `r` (`i >> 24` is `i / 2^24`). -/
@@ -235,16 +230,14 @@ theorem records_nodup (runs : List (Run × Nat)) (fresh : (runs.map fun x => x.1
     · exact nodup_map_indexed _ (fun _ => rfl) n
     · intro a ha b hb hab
       subst hab
-      unfold recordsIn at ha
-      simp only [List.mem_map, List.mem_range] at ha
-      obtain ⟨i, _, rfl⟩ := ha
-      simp only [List.mem_flatMap, recordsIn, List.mem_map, List.mem_range] at hb
-      obtain ⟨⟨r', n'⟩, hmem, j, _, hj⟩ := hb
-      simp only [Prod.mk.injEq] at hj
-      have hr : r' = r := congrArg SealKey.run hj.1
-      exact fresh.1 (List.mem_map.mpr ⟨⟨r', n'⟩, hmem, by rw [hr]⟩)
+      obtain ⟨i, _, rfl⟩ := List.mem_map.mp ha
+      obtain ⟨y, hmem, hb⟩ := List.mem_flatMap.mp hb
+      obtain ⟨j, _, hj⟩ := List.mem_map.mp hb
+      have hr : y.1 = r := congrArg (fun p => p.1.run) hj
+      exact fresh.1 (List.mem_map.mpr ⟨y, hmem, by rw [hr]⟩)
 
-/-- Among the first `n` sequence numbers, at most 2^24 fall in any one epoch. -/
+/-- Among the first `n` sequence numbers, at most 2^24 fall in any one epoch `e`, and at most
+`n − e · 2^24` (the second bound is what makes the induction go through). -/
 theorem epoch_count_le (e : Nat) : ∀ n : Nat,
     ((List.range n).filter (fun i => i / 16777216 = e)).length ≤ 16777216 ∧
       ((List.range n).filter (fun i => i / 16777216 = e)).length ≤ n - e * 16777216
@@ -253,42 +246,20 @@ theorem epoch_count_le (e : Nat) : ∀ n : Nat,
     obtain ⟨ih1, ih2⟩ := epoch_count_le e n
     rw [List.range_succ, List.filter_append, List.length_append]
     by_cases h : n / 16777216 = e
-    · simp only [List.filter_cons, h, decide_true, ite_true, List.filter_nil, List.length_cons,
-        List.length_nil]
-      omega
-    · simp only [List.filter_cons, h, decide_false, Bool.false_eq_true, ite_false, List.filter_nil,
-        List.length_nil]
-      omega
+    all_goals simp only [List.filter_cons, h, decide_true, decide_false, Bool.false_eq_true,
+      ite_true, ite_false, List.filter_nil, List.length_cons, List.length_nil]
+    all_goals omega
 
 /-- **No seal sub-key seals more than 2^24 records.**  Within a run, the records under one key
-are those of one epoch.  Keys of different runs are different terms, since a key names its
+are those of one epoch, and keys of different runs are different terms, since a key names its
 run. -/
 theorem records_per_key_le (r : Run) (n : Nat) (key : SealKey) :
     ((recordsIn r n).filter (fun x => x.1 = key)).length ≤ recordsPerKey := by
   unfold recordsIn
-  rw [List.filter_map, List.length_map]
-  by_cases hr : r = key.run
-  · have hp : ((fun x : SealKey × Nat => decide (x.1 = key)) ∘ fun i => (sealKeyOf r i, i)) =
-        fun i => decide (i / 16777216 = key.epoch) := by
-      funext i
-      obtain ⟨kr, ke⟩ := key
-      simp only at hr
-      subst hr
-      simp [sealKeyOf, recordsPerKey]
-    rw [hp]
-    exact (epoch_count_le key.epoch n).1
-  · have hp : ((fun x : SealKey × Nat => decide (x.1 = key)) ∘ fun i => (sealKeyOf r i, i)) =
-        fun _ => false := by
-      funext i
-      simp only [Function.comp, decide_eq_false_iff_not]
-      intro h
-      exact hr (congrArg SealKey.run h)
-    have hnil : ∀ l : List Nat, (l.filter fun _ => false) = [] := by
-      intro l
-      induction l with
-      | nil => rfl
-      | cons _ l ih => exact ih
-    rw [hp, hnil]
-    exact Nat.zero_le _
+  rw [List.filter_map, List.length_map, ← List.countP_eq_length_filter]
+  -- a record under `key` has `key`'s epoch, so `epoch_count_le` bounds their number
+  refine Nat.le_trans (List.countP_mono_left fun i _ h => ?_)
+    (List.countP_eq_length_filter ▸ (epoch_count_le key.epoch n).1)
+  simpa [sealKeyOf, recordsPerKey] using congrArg SealKey.epoch (of_decide_eq_true h)
 
 end CdsLink.Guard.Nonce

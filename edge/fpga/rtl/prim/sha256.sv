@@ -8,25 +8,37 @@
 //            `done` pulses when `digest` holds the digest. Timing, below, has the details.
 // Copies:    core/primitives/src/sha256.c: compress, sha256_init, sha256_update, sha256_final.
 // Spec:      PROTOCOL-edge.md 2.2.
-// Tested by: tb_sha256.cpp: the FIPS 180-4 and NIST examples of test_sha256.c; random messages
-//            of many lengths compared with the C function on the same inputs. kdf_vectors.h,
-//            from the Python, through hkdf_sha256.sv.
-// Differs:   The message arrives as 32-bit words of 1 to 4 bytes, not as calls of sha256_update
-//            of any length: only the last word of a message may hold fewer than 4 bytes
-//            (asserted). Whole blocks pass through the block buffer; the C compresses them
-//            straight from the caller's data. The schedule word W[t] is computed in round t,
-//            not all 64 before the rounds, and only the last 16 are kept, W[t] in W[t % 16].
-//            bit_length is not a register: total_bytes * 8 is formed where it is stored, as
-//            total_bytes does not change in between. The C's Sigma0, Sigma1, sigma0 and sigma1
-//            are big_sigma0, big_sigma1, small_sigma0 and small_sigma1, because Verilator's lint
-//            rejects names that differ only in case. a to h and t, locals on the stack in the C,
-//            are cleared with W after each block.
-// Timing:    init starts a hash (in IDLE or UPDATE; ignored while a block is compressed or the
-//            hash finished). in_ready is high while words are taken; a word is taken when
-//            in_valid and in_ready, and finish when finish and in_ready; never both in one
-//            cycle (asserted). A block takes 66 cycles to compress: 1 to load a to h, 64 rounds,
-//            1 to add into the state. done pulses in the first cycle that digest holds the
-//            digest; digest holds it until the next done or a wipe.
+// Tested by: tb_sha256.cpp: the FIPS 180-4 and NIST examples of test_sha256.c, random messages of
+//            many lengths compared with the C function on the same inputs, and the handshake.
+//            tb_sha256_ref.cpp: the same comparison with an independent core added (ref/README.md),
+//            and the cycle counts. kdf_vectors.h, from the Python, through hkdf_sha256.sv.
+// Differs:   - Input. The C takes the message through calls of sha256_update, each of any length.
+//              Here the message arrives as 32-bit words that hold 1 to 4 bytes each. Only the last
+//              word of a message may hold fewer than 4 bytes; an assertion checks this.
+//            - The block buffer. Every block passes through the block buffer. The C compresses
+//              whole blocks straight from the caller's data.
+//            - The schedule. The C computes all 64 schedule words before the rounds. Here W[t] is
+//              computed in round t, and only the last 16 words are kept, the word of round t at
+//              index t % 16.
+//            - The length. The C computes bit_length first and stores it later. Here bit_length is
+//              not a register: total_bytes * 8 is computed at the point where it is stored. The
+//              result is the same, because total_bytes does not change between those two points of
+//              the C.
+//            - Names. The C's Sigma0, Sigma1, sigma0 and sigma1 are big_sigma0, big_sigma1,
+//              small_sigma0 and small_sigma1 here, because Verilator's lint rejects names that
+//              differ only in case.
+//            - Wiping. a to h and t are local variables on the stack in the C. Here they are
+//              registers, and they are cleared together with W after each block.
+// Timing:    - init. It starts a hash. It is taken in IDLE and in UPDATE. It is ignored while a
+//              block is being compressed and while the hash is being finished.
+//            - in_ready. It is high while the module can take words. A word is taken in a cycle in
+//              which in_valid and in_ready are both high, and finish is taken in a cycle in which
+//              finish and in_ready are both high. The caller must not give both in one cycle; an
+//              assertion checks this.
+//            - A block. It takes 66 cycles to compress: 1 to load a to h, 64 for the rounds, and 1
+//              to add the result into the state.
+//            - done. It is high for one cycle, the first cycle in which digest holds the digest.
+//              digest keeps that value until the next done or a wipe.
 //
 // Written: Phase 1 of docs/FPGA-PLAN-edge.md.
 

@@ -3,14 +3,15 @@
 // core/primitives/src/sha256.c: every message goes to all three, and the three digests must agree.
 //
 // The reference takes padded 512-bit blocks, so this testbench pads each message itself (FIPS
-// 180-4 5.1.1). The padding is then done three ways, by sha256.sv, by the C and here, and a
-// mistake in one shows as a difference at the lengths around the padding boundaries.
+// 180-4 5.1.1). The padding is then done three times, by sha256.sv, by the C and here, and a
+// mistake in one of them appears as a difference at the lengths around the padding boundaries.
 //
 // It also measures sha256.sv's cycle counts at full rate: each must equal the timing that
 // sha256.sv documents, the cycles per block must stay near the reference core's, and the hashing
 // in two HKDF computations must stay near the estimate of docs/FPGA-PLAN-edge.md.
 //
-// tb_sha256.cpp tests sha256.sv's handshake and clearing; this one its digests and its speed.
+// tb_sha256.cpp tests the handshake of sha256.sv and what it clears. This testbench tests its
+// digests and its speed.
 
 #include <cstring>
 #include <vector>
@@ -40,7 +41,7 @@ static void idle()
     top->ref_next = 0;
 }
 
-// The hex string as bytes; returns how many.
+// Converts a hex string to bytes; returns the number of bytes.
 static size_t from_hex(const char *hex, uint8_t *bytes)
 {
     size_t n = 0;
@@ -173,7 +174,7 @@ static uint64_t ref_sha256(const uint8_t *data, size_t length, uint8_t digest[SH
 }
 
 // ---------------------------------------------------------------------------------------------
-// All three on one message.
+// Runs all three on one message and compares the three digests.
 
 static void check_three(const uint8_t *data, size_t length, tb::Rng *rng = nullptr)
 {
@@ -191,8 +192,9 @@ static void check_three(const uint8_t *data, size_t length, tb::Rng *rng = nullp
 // ---------------------------------------------------------------------------------------------
 // Tests.
 
-// The reference and this testbench's padding alone give the FIPS 180-4 examples, so a failure in
-// the other tests is not the reference's.
+// The reference core with this testbench's padding, without the other two, gives the FIPS 180-4
+// examples.  This shows that the reference is right on published answers before the other tests
+// rely on it.
 static void test_ref_fips_examples()
 {
     static const struct {
@@ -235,7 +237,8 @@ static void test_random_vs_ref()
 }
 
 // The lengths around the padding boundaries of the first four blocks, filled with zeros, with ones
-// and at random: where the 1 bit and the length fall in the same block or spill into the next.
+// and at random.  At these lengths the 1 bit and the length field either fit in one block or run
+// over into the next.
 static void test_padding_boundaries_vs_ref()
 {
     tb::Rng rng(42);
@@ -265,7 +268,8 @@ static void test_long_vs_ref()
     }
 }
 
-// One million 'a', the FIPS 180-4 long example, through all three, and the known digest.
+// One million 'a' characters, the long example of FIPS 180-4.  All three must agree, and the digest
+// must be the published one.
 static void test_million_a_vs_ref()
 {
     std::vector<uint8_t> message(1000000, 'a');
@@ -276,9 +280,10 @@ static void test_million_a_vs_ref()
     TB_CHECK_BYTES(got, want, SHA256_DIGEST_BYTES);
 }
 
-// The lengths where the bit length, the last 8 bytes of the padding, first needs a third and a
-// fourth byte (8 * length reaches 2^16 and 2^24).  A fifth byte would need 512 MB, too long to
-// simulate; total_bytes is 64 bits wide.
+// The length of the message in bits is written in the last 8 bytes of the padding.  This test uses
+// the lengths at which that number first needs a third byte and a fourth byte (8 * length reaches
+// 2^16 and 2^24).  A fifth byte would need a message of 512 MB, which is too long to simulate; the
+// module's counter, total_bytes, is 64 bits wide.
 static void test_length_field_vs_ref()
 {
     static const size_t lengths[] = {8191, 8192, 8193, 2097151, 2097152, 2097153};
@@ -305,7 +310,8 @@ static void test_random_long_vs_ref()
 // ---------------------------------------------------------------------------------------------
 // Cycle counts, at full rate.
 
-// Each length takes exactly the cycles of sha256.sv's documented timing (model_cycles).
+// Each length must take exactly the number of cycles that the Timing note of sha256.sv gives
+// (model_cycles).
 static void test_cycles_match_timing()
 {
     static const size_t lengths[] = {0, 1, 4, 55, 56, 63, 64, 65, 96, 119, 120, 128, 1000, 1024, 65536};
@@ -336,7 +342,7 @@ static void test_cycles_per_block()
     uint64_t rtl_cycles = rtl_sha256(message.data(), message.size(), rtl);
     uint64_t ref_cycles = ref_sha256(message.data(), message.size(), ref);
     TB_CHECK_BYTES(rtl, ref, SHA256_DIGEST_BYTES);
-    // Both hash blocks + 1 blocks, the last of padding only.
+    // Both cores hash `blocks` + 1 blocks; the last one holds only padding.
     double rtl_per_block = (double)rtl_cycles / (double)(blocks + 1);
     double ref_per_block = (double)ref_cycles / (double)(blocks + 1);
     tb::report_cycles("sha256 per block, 1000-block message", (uint64_t)(rtl_per_block + 0.5));
@@ -350,8 +356,9 @@ static void test_cycles_per_block()
 // docs/FPGA-PLAN-edge.md (Time per packet) estimates at about 1,200 cycles for a packet from an
 // unknown run.  Each HKDF is two HMACs (extract and one block of expand), and each HMAC hashes two
 // messages of 64 + n bytes: the padded key and the message, then the padded key and the inner
-// digest.  This takes n = 32 for every message and leaves out hkdf_sha256.sv's own cycles, so it
-// shows whether the hashing alone fits the estimate: within a quarter of it either way.
+// digest.  The test uses n = 32 for every message and does not count the cycles that
+// hkdf_sha256.sv adds, so it shows whether the hashing alone fits the estimate.  The measured count
+// must be within a quarter of the estimate, above or below.
 static const uint64_t PLAN_TWO_HKDF_CYCLES = 1200;
 
 static void test_cycles_two_hkdf()

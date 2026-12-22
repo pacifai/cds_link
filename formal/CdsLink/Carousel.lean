@@ -9,25 +9,24 @@ which a late snapshot arrives.  (Strictly, slots count only the key rows of bloc
 resumes where it left off and the era has fewer slots.)
 
 * `fragment_repeats`: **every fragment of every object appears in every pass**, and an era
-  of `slots` key rows holds `slots / cycle` whole passes (`Params.repeatsPerEra`, which is at
-  least two by `Params.two_passes`).
+  of `slots` key rows holds `slots / cycle` whole passes (`Params.repeatsPerEra`, at least two
+  by `Params.two_passes`).
 * `fragment_repeats_from`, `two_passes_from`: the same for a carousel that starts at slot `s0`,
   which has `(slots − s0) / cycle` passes.  Two passes still fit if `s0 + 2 · cycle ≤ slots`.
-  `Params.late_snapshot_two_passes` turns this condition into a bound on how late the snapshot
-  may be, and `Params.late_snapshot_slack` evaluates that bound at the presets.
+  `Params.late_snapshot_two_passes` turns this into a bound on how late the snapshot may be, and
+  `Params.late_snapshot_slack` evaluates that bound at the presets.
 * `complete_iff`, `second_pass_fills`, `complete_of_clean_pass`, `complete_mono`: **an object's
-  fragments reassemble across passes**.  A receiver that misses a fragment in one pass needs only
-  that fragment from some later pass, and a pass with no loss completes the object.
-  `keyframe.c` keeps a bitmask for each object (`kf_reasm_feed`) for as long as the object keeps
-  its reassembly slot.  There are `REASM_SLOTS` (6) of these slots.  `take_slot` evicts the
-  lowest-numbered object when all of them are taken, and `kf_reasm_prune` drops the objects of
-  eras that have been left behind.  The model assumes that the object keeps its slot.
+  fragments reassemble across passes**.  A fragment missed in one pass is needed only from some
+  later pass, and a pass with no loss completes the object.  `keyframe.c` keeps a bitmask for
+  each object (`kf_reasm_feed`) while the object keeps its reassembly slot.  There are
+  `REASM_SLOTS` (6) of these.  `take_slot` evicts the lowest-numbered object when all are taken,
+  and `kf_reasm_prune` drops the objects of eras left behind.  The model assumes that the object
+  keeps its slot.
 -/
 
 namespace CdsLink.Carousel
 
-/-- The slot of key row `i` in block `b` of the era, where blocks are counted from the era's
-first block. -/
+/-- The slot of key row `i` in block `b` of the era, counting blocks from the era's first. -/
 def slot (keyRows b i : Nat) : Nat := b * keyRows + i
 
 /-- The carousel fragment carried in slot `s` of the era. -/
@@ -37,6 +36,8 @@ def fragAt (cycle s : Nat) : Nat := s % cycle
 of `E` blocks.  The row's block within its era is `block mod era_blocks`. -/
 def slotOfCounter (m E keyRows c : Nat) : Nat := slot keyRows (c / m % E) (c % m)
 
+/-- Every key row of a block inside the era has a slot number below the era's total of
+`E * keyRows` slots. -/
 theorem slot_lt (keyRows E b i : Nat) (hb : b < E) (hi : i < keyRows) :
     slot keyRows b i < E * keyRows := by
   unfold slot
@@ -49,12 +50,9 @@ theorem slotOfCounter_lt (m E keyRows c : Nat) (hE : 0 < E) (hi : c % m < keyRow
     slotOfCounter m E keyRows c < E * keyRows :=
   slot_lt _ _ _ _ (Nat.mod_lt _ hE) hi
 
-/-- Slot `p * cycle + f` carries fragment `f`, because the `p`-th pass repeats the whole
-cycle. -/
+/-- Slot `p * cycle + f` carries fragment `f`, because every pass repeats the whole cycle. -/
 theorem fragment_in_pass (cycle f p : Nat) (hf : f < cycle) : fragAt cycle (p * cycle + f) = f := by
-  unfold fragAt
-  rw [Nat.add_comm, Nat.add_mul_mod_self_right]
-  exact Nat.mod_eq_of_lt hf
+  simp [fragAt, Nat.mod_eq_of_lt hf]
 
 /-- Slot `p * cycle + f` lies inside an era of `slots` slots for every pass
 `p < slots / cycle`. -/
@@ -71,35 +69,29 @@ theorem fragment_repeats (cycle slots f : Nat) (hf : f < cycle) :
     ∀ p, p < slots / cycle → ∃ s, s < slots ∧ fragAt cycle s = f ∧ s / cycle = p := by
   intro p hp
   refine ⟨p * cycle + f, pass_slot_in_era cycle slots f p hf hp, fragment_in_pass cycle f p hf, ?_⟩
-  have hc : 0 < cycle := by omega
-  rw [Nat.add_comm, Nat.add_mul_div_right _ _ hc, Nat.div_eq_of_lt hf, Nat.zero_add]
+  rw [Nat.add_comm, Nat.add_mul_div_right _ _ (by omega), Nat.div_eq_of_lt hf, Nat.zero_add]
 
 /-! ## A late snapshot
 
 If the era's snapshot is late, `begin_era` keeps the previous carousel and reads the box again at
-each block.  When the snapshot arrives, `begin_era` resets `carousel_pos`, so the era's carousel
-starts at the first slot `s0` of that block (3.3, 6.3).  `fragAt` is the special case
-`s0 = 0`. -/
+each block.  When the snapshot arrives it resets `carousel_pos`, so the era's carousel starts at
+the first slot `s0` of that block (3.3, 6.3). -/
 
 /-- The fragment in slot `s ≥ s0` of a carousel that starts at slot `s0`. -/
 def fragFrom (s0 cycle s : Nat) : Nat := (s - s0) % cycle
 
+/-- A carousel that starts at the era's first slot is the case `s0 = 0` of a late carousel. -/
 theorem fragAt_eq_fragFrom (cycle s : Nat) : fragAt cycle s = fragFrom 0 cycle s := by
   simp [fragAt, fragFrom]
 
 /-- **In a carousel started at slot `s0`, every fragment appears `(slots − s0) / cycle` times**,
-once in each pass: pass `p` of the late carousel carries the fragment in a slot of its own. -/
+once in each pass, and each time in a different slot. -/
 theorem fragment_repeats_from (cycle slots s0 f : Nat) (hf : f < cycle) :
     ∀ p, p < (slots - s0) / cycle →
       ∃ s, s0 ≤ s ∧ s < slots ∧ fragFrom s0 cycle s = f ∧ (s - s0) / cycle = p := by
   intro p hp
   obtain ⟨t, ht, hft, hpass⟩ := fragment_repeats cycle (slots - s0) f hf p hp
-  refine ⟨s0 + t, by omega, by omega, ?_, ?_⟩
-  · show (s0 + t - s0) % cycle = f
-    rw [Nat.add_sub_cancel_left]
-    exact hft
-  · rw [Nat.add_sub_cancel_left]
-    exact hpass
+  exact ⟨s0 + t, by omega, by omega, by simpa [fragFrom, fragAt] using hft, by simpa using hpass⟩
 
 /-- Two passes still fit if the carousel starts no later than two cycles before the era ends.
 `Params.late_snapshot_two_passes` restates this as a bound on the block in which the snapshot
@@ -115,20 +107,21 @@ theorem two_passes_from (cycle slots s0 : Nat) (hc : 0 < cycle) (h : s0 + 2 * cy
 says that fragment `i` was lost in pass `p`. -/
 def got (lost : Nat → Nat → Bool) (P i : Nat) : Bool := (List.range P).any (fun p => !lost p i)
 
-/-- Whether an object of `total` fragments is complete after `P` passes: every one of its
-fragments got through. -/
+/-- Whether an object of `total` fragments is complete after `P` passes: every fragment got
+through. -/
 def complete (lost : Nat → Nat → Bool) (P total : Nat) : Bool :=
   (List.range total).all (fun i => got lost P i)
 
+/-- A fragment got through exactly when one of the first `P` passes did not lose it. -/
 theorem got_iff (lost : Nat → Nat → Bool) (P i : Nat) :
     got lost P i = true ↔ ∃ p, p < P ∧ lost p i = false := by
-  simp [got, List.any_eq_true, List.mem_range]
+  simp [got]
 
-/-- **An object is complete once each of its fragments has gotten through in some pass**, whatever
-was lost in the others. -/
+/-- **An object is complete exactly when each of its fragments got through in some pass**,
+whatever was lost in the others. -/
 theorem complete_iff (lost : Nat → Nat → Bool) (P total : Nat) :
     complete lost P total = true ↔ ∀ i, i < total → ∃ p, p < P ∧ lost p i = false := by
-  simp [complete, List.all_eq_true, List.mem_range, got_iff]
+  simp [complete, got_iff]
 
 /-- A pass with no loss completes the object. -/
 theorem complete_of_clean_pass (lost : Nat → Nat → Bool) (P total p : Nat) (hp : p < P)
@@ -146,13 +139,12 @@ theorem second_pass_fills (lost : Nat → Nat → Bool) (total : Nat)
   · exact ⟨0, by omega, h0⟩
   · exact ⟨1, by omega, h i hi h0⟩
 
-/-- More passes never hurt: an object that is complete after `P` passes is complete after any
-`P' ≥ P`. -/
+/-- An object that is complete after `P` passes is complete after any `P' ≥ P` passes. -/
 theorem complete_mono (lost : Nat → Nat → Bool) (P P' total : Nat) (h : P ≤ P')
     (hc : complete lost P total = true) : complete lost P' total = true := by
   rw [complete_iff] at hc ⊢
   intro i hi
   obtain ⟨p, hp, hl⟩ := hc i hi
-  exact ⟨p, by omega, hl⟩
+  exact ⟨p, Nat.lt_of_lt_of_le hp h, hl⟩
 
 end CdsLink.Carousel

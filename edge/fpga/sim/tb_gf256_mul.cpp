@@ -19,7 +19,7 @@ static uint8_t rtl_mul(uint8_t a, uint8_t b)
     return top->product;
 }
 
-// Every pair of inputs against gf_mul_bitwise, the function the RTL copies.
+// Compares every pair of inputs with gf_mul_bitwise, the C function that the RTL copies.
 static void test_all_pairs_vs_gf_mul_bitwise()
 {
     for (unsigned a = 0; a < GF_ORDER; a++) {
@@ -30,7 +30,7 @@ static void test_all_pairs_vs_gf_mul_bitwise()
     }
 }
 
-// Every pair against gf_mul, the C's table-driven multiply.
+// Compares every pair of inputs with gf_mul, the C's multiply that uses tables.
 static void test_all_pairs_vs_gf_mul()
 {
     gf256_init();
@@ -42,9 +42,10 @@ static void test_all_pairs_vs_gf_mul()
     }
 }
 
-// gf256_vectors.h has the Python's tables of powers and logarithms, not products.  The products
-// they imply: 2^i * 2^j = 2^((i + j) mod 255) for every i and j, which covers every pair of
-// non-zero inputs, and 2^log(x) = x.
+// gf256_vectors.h holds the Python's tables of powers and logarithms; it has no table of products.
+// This test checks the products that those tables imply.  The first is
+// 2^i * 2^j = 2^((i + j) mod 255) for every i and j, which covers every pair of non-zero inputs.
+// The second is 2^log(x) = x.
 static void test_python_tables()
 {
     for (unsigned i = 0; i < GF_MULTIPLICATIVE_ORDER; i++) {

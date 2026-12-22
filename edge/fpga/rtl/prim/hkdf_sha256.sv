@@ -12,21 +12,28 @@
 // Tested by: tb_hkdf_sha256.cpp: RFC 5869 test cases 1 and 3 and the Wycheproof cases of
 //            test_hkdf.c; kdf_vectors.h, from the Python, for kdf_root and kdf_packet_key; random
 //            inputs compared with the C functions on the same inputs.
-// Differs:   One call is hkdf_sha256(salt, salt_len, ikm, ikm_len, info, info_len, okm, 32): the
-//            output is always 32 bytes, one Expand block, so okm_len is not an input and the
-//            check that refuses other lengths is left out. The input lengths are bounded:
-//            salt and info at most KDF_KEY_BYTES bytes, ikm at most 2 * KDF_KEY_BYTES. So an
-//            HMAC key longer than a block, which the C hashes first, cannot occur, and that
-//            branch of hmac_sha256_init is left out. The inputs are copied into the module at
-//            start, and the copies are cleared at the end. inner_key is not a register: each
-//            word of padded_key XOR IPAD is formed as it goes to the hash. Expand's update of
-//            info and its update of the byte 0x01 reach the hash as one stream of words (the
-//            hash takes a short word only at the end). inner_digest and t1 are the digest
-//            register of the sha256 instance: the outer hash's digest replaces inner_digest,
-//            and the instance's wipe clears t1.
-// Timing:    start is taken while busy is low. busy is high from the next cycle until the
-//            cycle of done, included. okm is valid from done until the next done, or a wipe.
-//            Each HMAC drives the one sha256 instance through the C's sequence of calls.
+// Differs:   - Output length. One call of the module is hkdf_sha256(salt, salt_len, ikm, ikm_len,
+//              info, info_len, okm, 32). The output is always 32 bytes, which is one block of
+//              Expand. So okm_len is not an input, and the C's check that refuses other lengths is
+//              left out.
+//            - Input lengths. They are bounded: salt and info are at most KDF_KEY_BYTES bytes each,
+//              and ikm is at most 2 * KDF_KEY_BYTES bytes. An HMAC key longer than one block, which
+//              the C hashes first, therefore cannot occur, and that branch of hmac_sha256_init is
+//              left out.
+//            - Copies of the inputs. The inputs are copied into the module at start, and the copies
+//              are cleared at the end.
+//            - inner_key. It is not a register. Each word of padded_key XOR IPAD is computed when
+//              it goes to the hash.
+//            - Expand's input. The C gives the hash `info` and then the byte 0x01, in two updates.
+//              Here the two reach the hash as one stream of words, because the hash accepts a short
+//              word only at the end of a message.
+//            - inner_digest and t1. Both are the digest register of the sha256 instance. The outer
+//              hash's digest replaces inner_digest, and the instance's wipe clears t1.
+// Timing:    - start. It is taken while busy is low. busy is high from the next cycle up to and
+//              including the cycle of done.
+//            - okm. It is valid from done until the next done or a wipe.
+//            - The hash. Each HMAC drives the one sha256 instance through the same sequence of
+//              calls that the C makes.
 //
 // Written: Phase 1 of docs/FPGA-PLAN-edge.md.
 

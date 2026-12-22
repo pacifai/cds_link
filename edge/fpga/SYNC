@@ -1,11 +1,12 @@
 # SYNC -- what each RTL module copies, and the version of the C it was last checked against.
 #
-# One line per RTL module and C file it copies, with fields separated by spaces: the RTL file and
-# the C file (both from the repository root), the functions copied (free text), and last the git
-# blob hash of the C file (`git hash-object`) when the module was last checked against it.
+# There is one line for each pair of an RTL module and a C file that it copies.  The fields are
+# separated by spaces, in this order: the RTL file; the C file (both paths start at the root of the
+# repository); the functions copied, as free text; and last the git blob hash (`git hash-object`)
+# that the C file had when the module was last checked against it.
 #
-# `make fpga-sync` lists every module whose C file has changed since.  After bringing a module up
-# to date with its C, `edge/fpga/sync.sh record <rtl-file>` stores the current hashes.
+# `make fpga-sync` lists every module whose C file has changed since then.  After a module has been
+# brought up to date with its C, `edge/fpga/sync.sh record <rtl-file>` stores the current hashes.
 #
 # A module is listed once it is written.  ram.sv copies no C and is not listed.
 

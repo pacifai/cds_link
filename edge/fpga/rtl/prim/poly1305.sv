@@ -11,20 +11,24 @@
 // Copies:    core/primitives/src/poly1305.c: poly1305_init, absorb, poly1305_update,
 //            poly1305_final.
 // Spec:      PROTOCOL-edge.md 1 (RFC 8439).
-// Tested by: the RFC 8439 vectors; aead_vectors.h, from the Python, through
-//            aead_chacha20poly1305.sv; random inputs compared with the C function on the same
-//            inputs.
-// Differs:   The caller does the 16-byte framing that poly1305_update does with ctx->block and
-//            ctx->block_used: it hands over one block at a time, 16 bytes or, only as the last
-//            block before `finish`, fewer. That short block is padded and absorbed when it
-//            arrives, as poly1305_final does before its carries; an assertion checks that no
-//            block follows it. The block is copied into `absorb_block`, the C's ctx->block.
-//            absorb's 25 products are one per cycle, in the C's order, summed into d0..d4; its
-//            s1..s4 (r1 * 5 ... r4 * 5) are formed as each product needs them. Each carry line
-//            of absorb and poly1305_final is one cycle. The C's tag argument is the output
-//            register `tag`, held until the next `finish` and cleared by a `wipe` pulse. Where
-//            the C's secure_zero clears ctx, the RTL also clears its working registers (d, c,
-//            g, w, f), which in the C are locals on the stack.
+// Tested by: tb_poly1305.cpp: the RFC 8439 vectors, random inputs compared with the C function on
+//            the same inputs, and the handshake. tb_poly1305_ref.cpp: the same comparison with an
+//            independent core added (ref/README.md). aead_vectors.h, from the Python, through
+//            aead_chacha20poly1305.sv.
+// Differs:   - Framing. In the C, poly1305_update cuts the message into 16-byte blocks, with
+//              ctx->block and ctx->block_used. Here the caller does that: it hands over one block
+//              at a time. Only the last block before `finish` may be shorter than 16 bytes. A short
+//              block is padded and absorbed when it arrives, which is what poly1305_final does
+//              before its carries, and an assertion checks that no block follows it. Each block is
+//              copied into `absorb_block`, the C's ctx->block.
+//            - Multiplying. The 25 products of the C's absorb are computed one per cycle, in the
+//              C's order, and summed into d0..d4. The C's s1..s4 (r1 * 5 ... r4 * 5) are computed
+//              when a product needs them.
+//            - Carries. Each line of carries in absorb and in poly1305_final takes one cycle.
+//            - The tag. The C writes the tag to its caller's array. Here `tag` is an output
+//              register, kept until the next `finish` and cleared by a `wipe` pulse.
+//            - Wiping. Where the C's secure_zero clears ctx, the RTL also clears its working
+//              registers (d, c, g, w, f), which in the C are local variables on the stack.
 //
 // Written: Phase 1 of docs/FPGA-PLAN-edge.md.
 

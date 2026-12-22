@@ -16,21 +16,30 @@
 // Tested by: the RFC 8439 vectors; aead_vectors.h, from the Python; random inputs compared with
 //            the C function on the same inputs.
 // Note:      Each diode has its own instance.
-// Differs:   The message is in a memory outside the module and is encrypted or decrypted in
-//            place, as the C called with plaintext == ciphertext; the associated data is read
-//            from a second memory. Bytes past aad_len and length in the last word are read as
-//            the zero padding and never written; words wholly past them are not read. Lengths
-//            are 16 bits, so the C's check `length > AEAD_MESSAGE_BYTES_MAX` cannot fail and
-//            has no counterpart. The inputs are sampled at start, and the copies of key and
-//            tag_in are cleared at the end. compute_tag's poly1305_update calls become 16-byte
-//            blocks that this module assembles from the memories (the framing poly1305_update
-//            does with ctx->block): the associated data and the ciphertext with their zero
-//            padding, then the lengths. The C's constant-time compare loop (ct_equal) has no
-//            counterpart: the 128 bits of the two tags are compared at once. The tag is the
-//            output register `tag` (zero after an open, as the C wipes `expected`); poly1305's
-//            copy is wiped once taken. chacha20_xor's keystream and compute_tag's block0 are
-//            the same register, the output of the one chacha20_block, wiped where the C wipes
-//            either.
+// Differs:   - Where the data is. The message is in a memory outside the module, and it is
+//              encrypted or decrypted in place, as when the C is called with plaintext ==
+//              ciphertext. The associated data is read from a second memory.
+//            - Bytes past the ends. In the last word of the associated data and of the message, the
+//              bytes past aad_len and past length are taken as zeros (the padding), whatever the
+//              memory holds there, and they are never written. Words that lie wholly past the ends
+//              are not read.
+//            - Lengths. They are 16 bits wide, so the C's check `length > AEAD_MESSAGE_BYTES_MAX`
+//              cannot fail and has no counterpart here.
+//            - Copies of the inputs. The inputs are sampled at start. The copies of the key and of
+//              tag_in are cleared at the end.
+//            - Blocks for Poly1305. In compute_tag, the C passes the data to poly1305_update, which
+//              cuts it into 16-byte blocks with ctx->block. Here this module builds those blocks
+//              from the memories: the associated data and the ciphertext, each with its zero
+//              padding, and then the two lengths.
+//            - The tag comparison. The C compares the two tags with a constant-time loop
+//              (ct_equal). Here the 128 bits of the two tags are compared at once, so the loop has
+//              no counterpart.
+//            - The tag output. The tag is the output register `tag`. It is zero after an open,
+//              because the C wipes `expected`. The copy inside poly1305 is wiped as soon as it has
+//              been taken.
+//            - The keystream. chacha20_xor's keystream and compute_tag's block0 are one register
+//              here, the output of the single chacha20_block. It is wiped at each point where the C
+//              wipes either of them.
 //
 // Written: Phase 1 of docs/FPGA-PLAN-edge.md.
 

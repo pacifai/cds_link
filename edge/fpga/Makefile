@@ -3,7 +3,8 @@
 #   make pkg        regenerate rtl/pkg/cds_edge_pkg.sv from the C (gen/gen_pkg.c)
 #   make pkg-check  fail if the committed package differs from a fresh one
 #   make lint       verilator --lint-only -Wall on each written module of rtl/prim, one at a time
-#   make format     check the formatting of rtl/prim/*.sv with Verible; skipped if it is not installed
+#   make format     check the formatting of rtl/prim/*.sv and of the wrappers in ref/ with Verible;
+#                   skipped if Verible is not installed
 #   make sim        pkg-check, lint and format, then build and run every testbench, each even when one
 #                   before it failed; ends with a summary report like `make tests`' (logs in sim/obj/logs)
 #   make sim-NAME   build and run one testbench, sim/tb_NAME.cpp (e.g. make sim-gf256_mul)
@@ -54,7 +55,8 @@ force:
 # Testbenches.  Each NAME is a module of rtl/prim and a testbench sim/tb_NAME.cpp.  RTL_NAME lists its
 # SystemVerilog files in compile order (packages first), C_NAME the C files of core/primitives/src it
 # calls, VFLAGS_NAME extra Verilator options (also used by lint) and TBFLAGS_NAME extra C++ flags.
-# TOP_NAME, when set, is the module (and sim/tb_MODULE.cpp) of a NAME that is another build of it.
+# When NAME is a second build of a module, TOP_NAME names that module, and the testbench is that
+# module's, sim/tb_MODULE.cpp.
 
 VERILATOR ?= $(shell command -v verilator 2>/dev/null || echo $(HOME)/homebrew/bin/verilator)
 
@@ -62,8 +64,8 @@ PRIM    = ../../core/primitives
 OBJ     = sim/obj
 PKG_SV  = pkg/cds_edge_pkg.sv
 
-TESTBENCHES = gf256_mul ram chacha20_block poly1305 aead_chacha20poly1305 sha256 sha256_ref hkdf_sha256 \
-              rs_encode_add rs_decode rs_encode_add_rx rs_decode_tx
+TESTBENCHES = gf256_mul ram chacha20_block chacha20_block_ref poly1305 poly1305_ref aead_chacha20poly1305 \
+              sha256 sha256_ref hkdf_sha256 rs_encode_add rs_decode rs_encode_add_rx rs_decode_tx
 
 # The value of a constant of the generated package, e.g. $(call pkg_value,RX_K).
 pkg_value = $(or $(shell sed -n 's/^ *localparam int unsigned *$(1) *= *\([0-9][0-9]*\);.*/\1/p' $(PKG)), \
@@ -83,6 +85,17 @@ C_chacha20_block          = chacha20.c
 
 RTL_poly1305              = $(PKG_SV) prim/poly1305.sv
 C_poly1305                = poly1305.c
+
+# chacha20_block.sv and poly1305.sv, each beside an independent core, secworks/chacha and
+# secworks/poly1305 (ref/README.md), in the wrappers ref/chacha20_block_ref.sv and ref/poly1305_ref.sv.
+REF_SECWORKS_CHACHA       = $(addprefix ../ref/secworks_chacha/rtl/,chacha_qr.v chacha_core.v)
+RTL_chacha20_block_ref    = $(PKG_SV) prim/chacha20_block.sv $(REF_SECWORKS_CHACHA) ../ref/chacha20_block_ref.sv
+C_chacha20_block_ref      = chacha20.c
+
+REF_SECWORKS_POLY1305     = $(addprefix ../ref/secworks_poly1305/rtl/,poly1305_mulacc.v poly1305_pblock.v \
+                                                                       poly1305_final.v poly1305_core.v)
+RTL_poly1305_ref          = $(PKG_SV) prim/poly1305.sv $(REF_SECWORKS_POLY1305) ../ref/poly1305_ref.sv
+C_poly1305_ref            = poly1305.c
 
 RTL_aead_chacha20poly1305 = $(PKG_SV) prim/chacha20_block.sv prim/poly1305.sv prim/aead_chacha20poly1305.sv
 C_aead_chacha20poly1305   = chacha20.c poly1305.c chacha20poly1305.c
@@ -184,7 +197,8 @@ sim-%: verilator-check
 	    $(MAKE) --no-print-directory $(OBJ)/$*/tb && echo "#### sim-$*" && ./$(OBJ)/$*/tb; \
 	else echo "sim-$*: skipped, sim/tb_$(or $(TOP_$*),$*).cpp not yet written"; fi
 
-# The C under test, compiled as C, shared by every testbench.  c_objects NAME lists those of one.
+# The C files that the testbenches compare with, compiled as C and shared by every testbench.
+# `c_objects NAME` lists the object files of one testbench.
 c_objects = $(addprefix $(OBJ)/c/,$(patsubst %.c,%.o,$(C_$(1))))
 $(OBJ)/c/%.o: $(PRIM)/src/%.c $(PRIM_HEADERS)
 	@mkdir -p $(OBJ)/c

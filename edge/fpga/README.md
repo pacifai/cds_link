@@ -132,9 +132,15 @@ byte conversions and the checks.
 ### A second check, against RTL by others
 
 Some modules are also compared with an independent RTL core, written by others and published
-under a permissive license. These cores are kept in [`ref/`](ref/README.md) and are used only in
-simulation. For example, `make sim-sha256_ref` gives the same messages to `sha256.sv`, to
-secworks/sha256 and to the C, and it also checks the cycle counts of `sha256.sv`.
+under a permissive license. These cores are kept in `ref/` and are used only in simulation. The
+test of such a module is named after the module, with `_ref` added. For example,
+`make sim-sha256_ref` gives the same messages to `sha256.sv`, to the core secworks/sha256 and to
+the C, and all three must give the same digest.
+
+This second check exists because the first one has a blind spot. A module is written by copying
+the C, so if the C had a mistake, the module would copy it and the two would still agree. A core
+written by someone else does not share that mistake. [`ref/README.md`](ref/README.md) lists the
+cores and their licenses, and explains why some modules have none.
 
 ### When the C changes
 

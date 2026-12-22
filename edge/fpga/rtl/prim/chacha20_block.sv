@@ -7,17 +7,21 @@
 //            later, and `block` then holds the 64 bytes until the next start or a `wipe`.
 // Copies:    core/primitives/src/chacha20.c: chacha20_block.
 // Spec:      PROTOCOL-edge.md 1 (RFC 8439).
-// Tested by: the RFC 8439 vectors; aead_vectors.h, from the Python, through
-//            aead_chacha20poly1305.sv; random inputs compared with the C function on the same
-//            inputs.
-// Differs:   The C's array `initial` is `initial_state`, because `initial` is a keyword in
-//            SystemVerilog. The C's ten double rounds run one quarter round per cycle: the
-//            loop index `i` and `quarter`, which of the loop's eight QUARTER_ROUND lines is
-//            next, are counters. The C adds the initial state back and stores the 16 words in
-//            one loop; here that is one cycle. The C writes the caller's array `block`; here
-//            `block` is an output register that holds until the next start, and a `wipe`
-//            pulse clears it, for the callers that wipe the block (compute_tag's block0,
-//            chacha20_xor's keystream).
+// Tested by: tb_chacha20_block.cpp: the RFC 8439 vectors, random inputs compared with the C
+//            function on the same inputs, and the handshake. tb_chacha20_block_ref.cpp: the same
+//            comparison with an independent core added (ref/README.md). aead_vectors.h, from the
+//            Python, through aead_chacha20poly1305.sv.
+// Differs:   - Names. The C's array `initial` is `initial_state` here, because `initial` is a
+//              keyword in SystemVerilog.
+//            - Rounds. The C's ten double rounds are done at one quarter round per cycle. Two
+//              counters keep the place: `i`, the C's loop index, and `quarter`, which says which of
+//              the loop's eight QUARTER_ROUND lines comes next.
+//            - The last loop. The C adds the initial state back and stores the 16 words in one
+//              loop. Here that loop is one cycle.
+//            - The output. The C writes the block to its caller's array. Here `block` is an output
+//              register that keeps its value until the next start. A `wipe` pulse clears it; this
+//              is for the callers whose C wipes its copy of the block (block0 in compute_tag, and
+//              the keystream in chacha20_xor).
 //
 // Written: Phase 1 of docs/FPGA-PLAN-edge.md.
 

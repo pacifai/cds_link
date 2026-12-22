@@ -137,6 +137,8 @@
           "$(PROJECT_DIR)/edge/fpga/sim/obj/rs_encode_add_rx",
           "$(PROJECT_DIR)/edge/fpga/sim/obj/rs_decode_tx",
           "$(PROJECT_DIR)/edge/fpga/sim/obj/sha256_ref",
+          "$(PROJECT_DIR)/edge/fpga/sim/obj/chacha20_block_ref",
+          "$(PROJECT_DIR)/edge/fpga/sim/obj/poly1305_ref",
         ],
         "MACOSX_DEPLOYMENT_TARGET": "27.2",
         "MARKETING_VERSION": "1.0",
