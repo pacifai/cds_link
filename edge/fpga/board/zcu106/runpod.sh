@@ -88,27 +88,43 @@ license_file() {
 # ---------------------------------------------------------------------------------------------------------
 # Containers.  Vivado's licence library lists the machine's devices through the system libudev, and
 # inside a Docker container (a RunPod pod) that call aborts: "realloc(): invalid pointer", then
-# "Abnormal program termination (6)", a second after Vivado starts (systemd issue 19733).  A small
-# library, preloaded ahead of libudev, answers the listing with an empty list; libudev's other functions
-# are untouched.  The checks here run in one Vivado process (no launch_runs), so the preload reaches
-# all of them.  Returns 1 if gcc is missing or the build fails.
+# "Abnormal program termination (6)", a second after Vivado starts (systemd issue 19733).
+#
+# udev_stub.py builds a stand-in libudev.so.1 that finds nothing, with the SONAME and the symbol
+# versions that Vivado's binaries ask for (read from them with objdump).  It is preloaded, and the
+# system's libudev.so.1 is pointed at it as well, since a preload alone did not reach the licence
+# library.  The real library stays on disk: `ls -l /lib/x86_64-linux-gnu/libudev.so.1*` shows it, and
+# runpod.sh puts the link back if asked (bash runpod.sh udev-restore).  The pod is disposable, and
+# nothing else on it uses libudev.  Returns 1 if the stand-in cannot be built.
+UDEV_DIR=$WS/udev_stub
+SYSTEM_LIBUDEV=${RUNPOD_SYSTEM_LIBUDEV:-"/lib/x86_64-linux-gnu/libudev.so.1 /usr/lib/x86_64-linux-gnu/libudev.so.1"}
+
 udev_stub() {
-    local so=$WS/udev_stub.so src=$WS/udev_stub.c
+    local root=$1 so=$UDEV_DIR/libudev.so.1 sys
     if [ ! -f "$so" ]; then
         command -v gcc >/dev/null || { echo "runpod.sh: gcc missing; run: bash runpod.sh setup" >&2; return 1; }
-        cat > "$src" <<'CEOF'
-/* udev_stub.c -- written by runpod.sh.  Preloaded ahead of libudev: the device listing that aborts
- * inside a container returns an empty list.  Every other libudev function is the real one. */
-#include <stddef.h>
-struct udev_enumerate;
-struct udev_list_entry;
-int udev_enumerate_scan_devices(struct udev_enumerate *e) { (void)e; return 0; }
-int udev_enumerate_scan_subsystems(struct udev_enumerate *e) { (void)e; return 0; }
-struct udev_list_entry *udev_enumerate_get_list_entry(struct udev_enumerate *e) { (void)e; return NULL; }
-CEOF
-        gcc -shared -fPIC -O2 -o "$so" "$src" || { echo "runpod.sh: could not build $so" >&2; return 1; }
+        python3 "$BOARD/udev_stub.py" "$root" "$UDEV_DIR" || return 1
     fi
+    for sys in $SYSTEM_LIBUDEV; do
+        [ -e "$sys" ] || [ -L "$sys" ] || continue
+        [ "$(readlink -f "$sys")" = "$(readlink -f "$so")" ] && continue
+        if [ ! -L "$sys" ]; then mv -f "$sys" "$sys.real"; fi
+        ln -sf "$so" "$sys"
+        say "pointed $sys at the stand-in ($so)"
+    done
     export LD_PRELOAD="$so${LD_PRELOAD:+:$LD_PRELOAD}"
+    export LD_LIBRARY_PATH="$UDEV_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+}
+
+# Points the system's libudev.so.1 back at the real library.
+cmd_udev_restore() {
+    local sys real
+    for sys in $SYSTEM_LIBUDEV; do
+        if [ -e "$sys.real" ]; then mv -f "$sys.real" "$sys"; say "restored $sys"; continue; fi
+        [ -L "$sys" ] || continue
+        real=$( { ls "$(dirname "$sys")"/libudev.so.1.* 2>/dev/null || true; } | grep -v '\.real$' | sort -V | tail -1)
+        [ -n "$real" ] && ln -sf "$(basename "$real")" "$sys" && say "restored $sys -> $(basename "$real")"
+    done
 }
 
 # The host IDs of this pod: FlexNet's own view if Vivado's lmutil is installed, else the network
@@ -116,7 +132,7 @@ CEOF
 cmd_hostid() {
     local lmutil
     lmutil=$( { find "$XILINX" -name lmutil -type f 2>/dev/null || true; } | head -1)
-    if [ -n "$lmutil" ] && ( udev_stub 2>/dev/null || true; "$lmutil" lmhostid ) 2>/dev/null; then return 0; fi
+    if [ -n "$lmutil" ] && ( udev_stub "$(dirname "$(settings)")" >/dev/null 2>&1 || true; "$lmutil" lmhostid ) 2>/dev/null; then return 0; fi
     local f mac
     for f in /sys/class/net/*/address; do
         [ -f "$f" ] || continue
@@ -165,7 +181,7 @@ check_license() {
 # 1. Packages.
 
 PACKAGES="locales libncurses5 libx11-6 libxext6 libxrender1 libxtst6 libxi6 libfreetype6 fontconfig
-          make git tmux rsync python3 wget ca-certificates gcc libc6-dev"
+          make git tmux rsync python3 wget ca-certificates gcc libc6-dev binutils"
 
 cmd_setup() {
     [ "$(id -u)" = 0 ] || die "run as root (the pod's default user)"
@@ -336,8 +352,8 @@ do_run() {
     check_license
     use_locale
     source_vivado "$s"
-    udev_stub || die "cannot build the libudev workaround that Vivado needs in a container"
-    say "preloading $WS/udev_stub.so (Vivado's licence check aborts in a container without it)"
+    udev_stub "$(dirname "$s")" || die "cannot build the libudev stand-in that Vivado needs in a container"
+    say "using the libudev stand-in in $UDEV_DIR (Vivado's licence check aborts in a container without it)"
     vivado -version | head -1
     say "running the checks (30 to 90 minutes)"
     (cd "$BOARD" && sh run.sh "$@") || true
@@ -390,6 +406,7 @@ case ${1:-} in
     run)              shift; cmd_setup; check_license; in_tmux _run "$@" ;;
     status)           cmd_status ;;
     hostid)           cmd_hostid ;;
+    udev-restore)     cmd_udev_restore ;;
     _install_and_run) do_install; do_run ;;
     _install_only)    do_install ;;
     _run)             shift; do_run "$@" ;;

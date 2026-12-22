@@ -10,6 +10,7 @@ Linux computer, and write reports.
 | `clock_check.tcl` | Two GTH channels at 1.25 Gb/s, one per diode: one with only its transmitter powered, one with only its receiver. A stand-in for the transmit diode runs on the transmitter's clock; a stand-in for the receive diode runs on a free-running clock and takes one bit from the recovered clock through a synchronizer. Two variants: both channels on the SFP cages (quad 225), or the receive channel in quad 226 |
 | `synth_prims.tcl` | Each primitive synthesized, placed and routed on its own, with its clock at 62.5 MHz: the resources it uses and the clock rate it reaches |
 | `run.sh` | Runs the two clock checks and then the primitives, and packs the reports into `phase1_reports.tgz` |
+| `udev_stub.py` | Builds the stand-in `libudev.so.1` that Vivado needs in a container (see below) |
 | `runpod.sh` | Everything below in one command, `bash runpod.sh`: the packages, the download and install of Vivado, and the checks, carrying on from wherever things stand; `bash runpod.sh status` shows progress |
 
 ## What the check answers
@@ -73,7 +74,7 @@ It avoids the problems met on the first try:
 | Ubuntu 24.04 has no `libtinfo5` | It links the version 6 libraries under the old names |
 | A pod with no volume loses Vivado when it stops | It warns before installing |
 | Vivado 2026.1 "cannot be launched because a valid license was not found" | It uses a `.lic` file in `/workspace`; without one, it stops before the checks and explains how to get a free Basic licence, or to use 2025.2 |
-| Vivado aborts a second after starting: "realloc(): invalid pointer", "Abnormal program termination (6)" | Its licence library lists devices through `libudev`, which aborts inside a container (systemd issue 19733). It builds a small library, `/workspace/udev_stub.so`, that answers that listing with an empty list, and preloads it for every Vivado run |
+| Vivado aborts a second after starting: "realloc(): invalid pointer", "Abnormal program termination (6)" | Its licence library lists devices through `libudev`, which aborts inside a container (systemd issue 19733). `udev_stub.py` builds a stand-in `libudev.so.1` in `/workspace/udev_stub/` that finds nothing, with the symbol versions Vivado's binaries ask for (read with `objdump`). It is preloaded, and the system's `libudev.so.1` is pointed at it, since a preload alone did not reach the licence library; `bash runpod.sh udev-restore` points it back |
 
 The steps below explain what it does, and how to do each by hand.
 

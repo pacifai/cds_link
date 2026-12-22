@@ -17,6 +17,8 @@ cd "$(dirname "$0")" || exit 1
 command -v vivado >/dev/null 2>&1 || { echo "run.sh: vivado not on PATH; source settings64.sh first"; exit 1; }
 
 mkdir -p reports
+# Vivado leaves hs_err_pid*.log here when it crashes: last run's are cleared, this run's kept in reports/.
+rm -f hs_err_pid*.log reports/hs_err_pid*.log
 vivado -version > reports/vivado_version.txt 2>&1
 status=0
 
@@ -43,6 +45,7 @@ case $what in
     *)     echo "run.sh: unknown step $what (all, clock or prims)"; exit 1 ;;
 esac
 
+for f in hs_err_pid*.log; do [ -f "$f" ] && mv "$f" reports/; done
 tar czf phase1_reports.tgz reports
 echo "#### run.sh: done; send back $(pwd)/phase1_reports.tgz"
 cat reports/run_summary.txt
