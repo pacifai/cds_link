@@ -57,6 +57,11 @@ cmd_install() {
     bin=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
     command -v python3 >/dev/null || die "python3 missing; run: bash runpod.sh setup"
     export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
+    # AMD's archives record their files as owned by AMD's build account, and tar run as root restores
+    # that owner.  A RunPod container refuses (Cannot change ownership ... Invalid argument), which the
+    # installer takes for a failed extraction.  GNU tar reads TAR_OPTIONS, so every tar the installer
+    # runs keeps root as the owner instead.
+    export TAR_OPTIONS="${TAR_OPTIONS:+$TAR_OPTIONS }--no-same-owner"
     local inst=$WS/installer
     rm -rf "$inst"
     chmod +x "$bin"
