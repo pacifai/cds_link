@@ -3,11 +3,13 @@
 #
 #   1. clock_check.tcl same_quad    the two diodes' channels on the two SFP cages (quad 225)
 #   2. clock_check.tcl split_quad   the receive diode's channel moved to quad 226
-#   3. synth_prims.tcl              each primitive synthesized, placed and routed on its own
+#   3. clock_check.tcl simplex      as 1, each core a transmitter alone or a receiver alone
+#   4. synth_prims.tcl              each primitive synthesized, placed and routed on its own
 #
-#   sh run.sh                 all three
-#   sh run.sh clock           1 and 2 only
-#   sh run.sh prims [NAME..]  3 only (NAME: a build of synth_prims.tcl, e.g. rs_decode)
+#   sh run.sh                 all four
+#   sh run.sh clock           1, 2 and 3 only
+#   sh run.sh simplex         3 only
+#   sh run.sh prims [NAME..]  4 only (NAME: a build of synth_prims.tcl, e.g. rs_decode)
 #
 # Needs Vivado on PATH (source .../Vivado/<version>/settings64.sh first).  Everything goes to reports/,
 # packed at the end into phase1_reports.tgz, the one file to send back.
@@ -36,13 +38,16 @@ rm -f reports/run_summary.txt
 case $what in
     all|clock)
         step clock_check_same_quad  clock_check.tcl -tclargs same_quad
-        step clock_check_split_quad clock_check.tcl -tclargs split_quad ;;
+        step clock_check_split_quad clock_check.tcl -tclargs split_quad
+        step clock_check_simplex    clock_check.tcl -tclargs simplex ;;
+    simplex)
+        step clock_check_simplex    clock_check.tcl -tclargs simplex ;;
 esac
 case $what in
     all)   step synth_prims synth_prims.tcl ;;
     prims) if [ $# -gt 0 ]; then step synth_prims synth_prims.tcl -tclargs "$@"; else step synth_prims synth_prims.tcl; fi ;;
-    clock) ;;
-    *)     echo "run.sh: unknown step $what (all, clock or prims)"; exit 1 ;;
+    clock|simplex) ;;
+    *)     echo "run.sh: unknown step $what (all, clock, simplex or prims)"; exit 1 ;;
 esac
 
 for f in hs_err_pid*.log; do [ -f "$f" ] && mv "$f" reports/; done

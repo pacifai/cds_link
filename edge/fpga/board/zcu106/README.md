@@ -7,9 +7,9 @@ Linux computer, and write reports.
 
 | File | What it does |
 | --- | --- |
-| `clock_check.tcl` | Two GTH channels at 1.25 Gb/s, one per diode: one with only its transmitter powered, one with only its receiver. A stand-in for the transmit diode runs on the transmitter's clock; a stand-in for the receive diode runs on a free-running clock and takes one bit from the recovered clock through a synchronizer. Two variants: both channels on the SFP cages (quad 225), or the receive channel in quad 226 |
+| `clock_check.tcl` | Two GTH channels at 1.25 Gb/s, one per diode: one with only its transmitter powered, one with only its receiver. A stand-in for the transmit diode runs on the transmitter's clock; a stand-in for the receive diode runs on a free-running clock and takes one bit from the recovered clock through a synchronizer. Three variants: both channels on the SFP cages (quad 225); the receive channel in quad 226; and `simplex`, the first again with each core built as a transmitter alone or a receiver alone |
 | `synth_prims.tcl` | Each primitive synthesized, placed and routed on its own, with its clock at 62.5 MHz: the resources it uses and the clock rate it reaches |
-| `run.sh` | Runs the two clock checks and then the primitives, and packs the reports into `phase1_reports.tgz` |
+| `run.sh` | Runs the three clock checks and then the primitives, and packs the reports into `phase1_reports.tgz` |
 | `udev_stub.py` | Builds the stand-in `libudev.so.1` that Vivado needs in a container (see below) |
 | `runpod.sh` | Everything below in one command, `bash runpod.sh`: the packages, the download and install of Vivado, and the checks, carrying on from wherever things stand; `bash runpod.sh status` shows progress |
 
@@ -25,8 +25,24 @@ Linux computer, and write reports.
   `GTHE4_COMMON`; if there is one, the channels share a quad PLL. Comparing the `same_quad` and
   `split_quad` runs answers the fencing question in the plan's open questions.
 - **What clock rate?** 62.5 MHz, if the wizard accepts 16-bit user data at 1.25 Gb/s.
-- **Does the wizard have a transmitter-only or receiver-only setting?** `ip_gt_*_config.txt` lists
-  every setting and the values each can take.
+- **Does the wizard have a transmitter-only or receiver-only setting?** It does, undocumented:
+  `GT_DIRECTION`, with the values `RX`, `BOTH` and `TX`. The `simplex` variant builds with it.
+  `ip_gt_*_config.txt` lists every setting of each core, and the `.veo` files their ports.
+
+## Results (Vivado 2026.1, 2026-12-22)
+
+- `same_quad` and `split_quad` both place, route and meet timing: worst setup slack 13.9 ns of 16 ns,
+  no hold failure.
+- The transmitter's user clock and the recovered clock are 62.5 MHz. Each channel uses its CPLL; there
+  is no `GTHE4_COMMON`, so two channels in one quad share only the reference clock.
+- The one crossing outside the wizard's own wrapper is the stand-in's synchronizer. The wrapper has
+  crossings of its own (reset sequence, CPLL calibration), on a free-running clock that the wizard
+  limits to 62.5 MHz, so the transmit diode's channel needs that clock too.
+- The wizard checks transmitter and receiver settings against each other: they must be set in one
+  command, and with a QPLL two cores cannot share a quad.
+- Each primitive meets 62.5 MHz on its own (`reports/prims/summary.md`); the slowest, Poly1305, would
+  reach 120 MHz. `rs_decode` at K = 16 is the largest, 15,662 LUTs. `ram` at 4,096 words is one UltraRAM.
+- `simplex` has not been run yet.
 
 The pins and sites come from UG1244 as published ZCU106 designs use them: SFP0 is
 `GTHE4_CHANNEL_X0Y10` and SFP1 is `X0Y11`, both in quad 225. Their default reference clock is the Si570
@@ -189,7 +205,8 @@ sh run.sh
 `Ctrl-b d` leaves `tmux` with the run going; `tmux attach -t vivado` returns to it. At the end, `run.sh`
 prints one line per step, `ok` or `FAILED`, and the path of `phase1_reports.tgz`.
 
-`sh run.sh clock` runs only the clock checks, and `sh run.sh prims rs_decode` only one primitive.
+`sh run.sh clock` runs only the clock checks, `sh run.sh simplex` only the third of them, and
+`sh run.sh prims rs_decode` only one primitive.
 
 ### 6. Send back the reports
 

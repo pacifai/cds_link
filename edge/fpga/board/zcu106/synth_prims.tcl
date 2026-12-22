@@ -89,13 +89,18 @@ proc run_build {b} {
     report_utilization -hierarchical -file $dir/utilization_hierarchy.txt
     report_timing_summary -max_paths 10 -file $dir/timing.txt
 
-    set wns ""
-    set fmax ""
+    # A build with no path from a register to a register (ram, whose one register is inside the memory
+    # block) has no slack: the path exists but SLACK is empty, reported as "-".
+    set wns -
+    set fmax -
     if {$clocked} {
         set path [get_timing_paths -quiet -max_paths 1 -nworst 1 -setup]
         if {[llength $path]} {
-            set wns [get_property SLACK $path]
-            set fmax [format %.1f [expr {1000.0 / ($::CLOCK_PERIOD_NS - $wns)}]]
+            set slack [get_property SLACK $path]
+            if {[string is double -strict $slack]} {
+                set wns $slack
+                set fmax [format %.1f [expr {1000.0 / ($::CLOCK_PERIOD_NS - $wns)}]]
+            }
         }
     }
     set lut    [count LUT*]
@@ -103,9 +108,10 @@ proc run_build {b} {
     set ff     [count FD*]
     set b36    [count RAMB36*]
     set b18    [count RAMB18*]
+    set uram   [count URAM288]
     set dsp    [count DSP48E2]
     set carry  [count CARRY8]
-    return [list $name $stage ok $lut $lutram $ff $b36 $b18 $dsp $carry $wns $fmax [join $generics " "]]
+    return [list $name $stage ok $lut $lutram $ff $b36 $b18 $uram $dsp $carry $wns $fmax [join $generics " "]]
 }
 
 set_param general.maxThreads 8
@@ -117,12 +123,31 @@ foreach b $builds {
     puts "#### synth_prims: $name"
     if {[catch {run_build $b} row]} {
         puts "#### synth_prims: $name FAILED: $row"
-        set row [list $name - "FAILED: [string map {"\n" " "} $row]" - - - - - - - - - [join [lindex $b 4] " "]]
+        set row [list $name - "FAILED: [string map {"\n" " "} $row]" - - - - - - - - - - [join [lindex $b 4] " "]]
     }
     lappend rows $row
 }
 
-set header {build stage result lut lutram_cells ff ramb36 ramb18 dsp48e2 carry8 wns_ns fmax_mhz generics}
+set header {build stage result lut lutram_cells ff ramb36 ramb18 uram288 dsp48e2 carry8 wns_ns fmax_mhz generics}
+
+# A run of some builds only keeps the other builds' rows of the last summary, in the order of $builds.
+if {[llength $only] && [file exists $out/summary.csv]} {
+    set f [open $out/summary.csv]
+    set old [lrange [split [string trim [read $f]] "\n"] 1 end]
+    close $f
+    set by_name [dict create]
+    foreach line $old {
+        set r [split $line ,]
+        if {[llength $r] == [llength $header]} { dict set by_name [lindex $r 0] $r }
+    }
+    foreach r $rows { dict set by_name [lindex $r 0] $r }
+    set rows {}
+    foreach b $builds {
+        set name [lindex $b 0]
+        if {[dict exists $by_name $name]} { lappend rows [dict get $by_name $name] }
+    }
+}
+
 set csv [open $out/summary.csv w]
 puts $csv [join $header ,]
 foreach r $rows { puts $csv [join $r ,] }

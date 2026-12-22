@@ -1,6 +1,6 @@
 # clock_check.tcl -- the Phase 1 clock check of decision 19 (docs/FPGA-PLAN-edge.md), on the ZCU106's part.
 #
-#   vivado -mode batch -source clock_check.tcl -tclargs same_quad|split_quad
+#   vivado -mode batch -source clock_check.tcl -tclargs same_quad|split_quad|simplex
 #
 # Two GTH channels at gigabit Ethernet's line rate (1.25 Gb/s, 8b/10b, 16-bit user data, so a 62.5 MHz
 # user clock), each from its own Transceivers Wizard core, one per diode:
@@ -15,16 +15,22 @@
 #   same_quad   gt_tx on SFP0 (GTHE4_CHANNEL_X0Y10), gt_rx on SFP1 (X0Y11): both cages, quad 225.
 #   split_quad  gt_tx on SFP0 (X0Y10, quad 225), gt_rx on X0Y12 (quad 226, an FMC HPC0 lane), for the
 #               fencing question: a quad in only one fenced region.
+#   simplex     the channels of same_quad, each core with the wizard's undocumented GT_DIRECTION setting:
+#               gt_tx a transmitter alone (TX), gt_rx a receiver alone (RX).  Nothing is powered down by
+#               hand.  The ports of such cores are not documented either, so the top connects whichever of
+#               them exist; the two .veo files list them.
 #
 # The reference clock is the board's default for the SFP cages: the Si570 (U56) at 156.25 MHz through the
 # SI53340 (U51) on MGTREFCLK1 of quad 226, pins U10/U9; a quad-225 channel takes it from the quad above.
 # Pins and sites are from UG1244 as used by published ZCU106 designs.  The free-running clock stands for the
-# board's 125 MHz oscillator; its pin and the LED pins are left unplaced, since no bitstream is written.
+# board's 125 MHz oscillator, halved (the wizard accepts at most 62.5 MHz); its pin and the LED pins are
+# left unplaced, since no bitstream is written.
 #
 # The wizard has no documented setting for a transmitter or a receiver alone, so each core is full duplex
 # and the unused half is powered down through its TXPD or RXPD port, as UG576 describes.  Every CONFIG
-# value of each core, and the values each could take, are written out, to show whether a simplex setting
-# exists.  Each setting the core refuses is logged, and the check continues with the core's own value.
+# value of each core is written out, to show whether a simplex setting exists.  Each group of settings the
+# core refuses is logged, and the run stops unless each core ends with the line rate, PLL, reference clock,
+# widths and channel asked for: a check of another configuration would mean nothing.
 #
 # Writes reports/clock_check_VARIANT/: summary.txt (what to read first), the sites and attributes of the
 # transceiver cells, the clock of each stand-in, the clock reports, CDC, timing, utilization, DRC, and the
@@ -34,15 +40,18 @@ set variant [expr {[llength $argv] ? [lindex $argv 0] : "same_quad"}]
 switch -- $variant {
     same_quad  { set tx_chan X0Y10; set rx_chan X0Y11; set tx_src "X0Y10 clk1+1"; set rx_src "X0Y11 clk1+1" }
     split_quad { set tx_chan X0Y10; set rx_chan X0Y12; set tx_src "X0Y10 clk1+1"; set rx_src "X0Y12 clk1" }
-    default    { error "clock_check: unknown variant $variant (same_quad or split_quad)" }
+    simplex    { set tx_chan X0Y10; set rx_chan X0Y11; set tx_src "X0Y10 clk1+1"; set rx_src "X0Y11 clk1+1" }
+    default    { error "clock_check: unknown variant $variant (same_quad, split_quad or simplex)" }
 }
+set simplex [expr {$variant eq "simplex"}]
 
 set here  [file dirname [file normalize [info script]]]
 set build $here/build/clock_check_$variant
 set out   $here/reports/clock_check_$variant
 set part  xczu7ev-ffvc1156-2-e
 file delete -force $build
-file mkdir $build $out
+# create_ip -dir refuses a directory that does not exist yet.
+file mkdir $build/ip $out
 set_param general.maxThreads 8
 
 set notes {}
@@ -54,52 +63,66 @@ set_property target_language Verilog [current_project]
 # ---------------------------------------------------------------------------------------------------------
 # The two wizard cores.
 
-proc make_gt {name chan src} {
+# dir: BOTH for a two-way core, TX or RX for a core of one direction (the simplex variant).
+proc make_gt {name chan src dir} {
     create_ip -name gtwizard_ultrascale -vendor xilinx.com -library ip -module_name $name -dir $::build/ip
     set ip [get_ips $name]
-    set settings [list \
-        CONFIG.CHANNEL_ENABLE        $chan \
-        CONFIG.TX_MASTER_CHANNEL     $chan \
-        CONFIG.RX_MASTER_CHANNEL     $chan \
-        CONFIG.TX_LINE_RATE          1.25 \
-        CONFIG.TX_PLL_TYPE           CPLL \
-        CONFIG.TX_REFCLK_FREQUENCY   156.25 \
-        CONFIG.TX_DATA_ENCODING      8B10B \
-        CONFIG.TX_USER_DATA_WIDTH    16 \
-        CONFIG.TX_INT_DATA_WIDTH     20 \
-        CONFIG.RX_LINE_RATE          1.25 \
-        CONFIG.RX_PLL_TYPE           CPLL \
-        CONFIG.RX_REFCLK_FREQUENCY   156.25 \
-        CONFIG.RX_DATA_DECODING      8B10B \
-        CONFIG.RX_USER_DATA_WIDTH    16 \
-        CONFIG.RX_INT_DATA_WIDTH     20 \
-        CONFIG.FREERUN_FREQUENCY     125 \
-        CONFIG.LOCATE_TX_USER_CLOCKING CORE \
-        CONFIG.LOCATE_RX_USER_CLOCKING CORE \
-        CONFIG.LOCATE_RESET_CONTROLLER CORE \
-        CONFIG.ENABLE_OPTIONAL_PORTS {rxpd_in txpd_in} \
-    ]
-    # All at once first, as the GUI does; if the core refuses the set, one at a time, logging each refusal.
-    if {[catch {set_property -dict $settings $ip} e]} {
-        note "$name: the settings together were refused ($e); trying one at a time"
-        foreach {k v} $settings {
-            if {[catch {set_property $k $v $ip} e]} { note "$name: $k = {$v} refused: $e" }
+    # The cores report GT_DIRECTION = BOTH.  To learn its other values, if any, ask once for a value it
+    # cannot have: the wizard's refusal, an ERROR line in the log, lists the valid ones.  Nothing changes.
+    if {$name eq "gt_tx"} {
+        puts "#### clock_check: probing CONFIG.GT_DIRECTION (the ERROR that follows is expected)"
+        catch {set_property CONFIG.GT_DIRECTION probe $ip}
+    }
+    # The wizard checks the transmitter's and the receiver's settings against each other (they share the
+    # channel's CPLL and its reference clock), so settings go in groups, each set in one command.  Its
+    # free-running clock may be at most 62.5 MHz: half the board's 125 MHz.
+    set sides [expr {$dir eq "BOTH" ? {TX RX} : [list $dir]}]
+    set g_chan [list CONFIG.CHANNEL_ENABLE $chan]
+    set g_line {}
+    set g_src {}
+    set g_misc [list CONFIG.FREERUN_FREQUENCY 62.5 CONFIG.LOCATE_RESET_CONTROLLER CORE]
+    if {$dir eq "BOTH"} {
+        lappend g_misc CONFIG.ENABLE_OPTIONAL_PORTS {rxpd_in txpd_in}
+    } else {
+        set g_chan [linsert $g_chan 0 CONFIG.GT_DIRECTION $dir]
+    }
+    foreach side $sides {
+        set coding [expr {$side eq "TX" ? "CONFIG.TX_DATA_ENCODING" : "CONFIG.RX_DATA_DECODING"}]
+        lappend g_chan CONFIG.${side}_MASTER_CHANNEL $chan
+        lappend g_line CONFIG.${side}_LINE_RATE 1.25 CONFIG.${side}_PLL_TYPE CPLL \
+                       CONFIG.${side}_REFCLK_FREQUENCY 156.25 $coding 8B10B \
+                       CONFIG.${side}_USER_DATA_WIDTH 16 CONFIG.${side}_INT_DATA_WIDTH 20
+        lappend g_src  CONFIG.${side}_REFCLK_SOURCE $src
+        lappend g_misc CONFIG.LOCATE_${side}_USER_CLOCKING CORE
+    }
+    set groups [list $g_chan $g_line $g_src $g_misc]
+    # All at once first, as the GUI does; if the core refuses that, group by group, logging each refusal.
+    # The wizard's own reasons are the ERROR lines just above each note in the log.
+    if {[catch {set_property -dict [concat {*}$groups] $ip} e]} {
+        note "$name: the settings together were refused; trying group by group"
+        foreach g $groups {
+            if {[catch {set_property -dict $g $ip} e]} { note "$name: refused: $g" }
         }
     }
-    foreach k {CONFIG.TX_REFCLK_SOURCE CONFIG.RX_REFCLK_SOURCE} {
-        if {[catch {set_property $k $src $ip} e]} { note "$name: $k = {$src} refused, left [get_property -quiet $k $ip]: $e" }
+
+    # Every CONFIG value, written before anything can stop the run.
+    set f [open $::out/ip_${name}_config.txt w]
+    foreach p [lsort [list_property $ip CONFIG.*]] { puts $f "$p = {[get_property $p $ip]}" }
+    close $f
+
+    # The check means nothing on another configuration: stop unless the core holds what was asked.
+    set wrong {}
+    foreach {k v} [concat {*}[lrange $groups 0 2] [list CONFIG.FREERUN_FREQUENCY 62.5]] {
+        set got [get_property $k $ip]
+        set same [expr {[string is double -strict $v] && [string is double -strict $got] ? $v == $got : $v eq $got}]
+        if {!$same} { lappend wrong "$k is {$got}, wanted {$v}" }
     }
+    if {[llength $wrong]} {
+        error "clock_check: $name is not configured as asked (all values in $::out/ip_${name}_config.txt):\n    [join $wrong "\n    "]"
+    }
+
     set_property GENERATE_SYNTH_CHECKPOINT false [get_files [get_property IP_FILE $ip]]
     generate_target all $ip
-
-    # Every CONFIG value, and the values each could take.
-    set f [open $::out/ip_${name}_config.txt w]
-    foreach p [lsort [list_property $ip CONFIG.*]] {
-        set v [get_property $p $ip]
-        if {[catch {list_property_value $p $ip} choices]} { set choices "" }
-        puts $f "$p = {$v}[expr {[string length $choices] ? "    choices: $choices" : ""}]"
-    }
-    close $f
     return $ip
 }
 
@@ -123,17 +146,21 @@ proc ports_of {ip} {
     return $ports
 }
 
-set ip_tx [make_gt gt_tx $tx_chan $tx_src]
-set ip_rx [make_gt gt_rx $rx_chan $rx_src]
+set ip_tx [make_gt gt_tx $tx_chan $tx_src [expr {$simplex ? "TX" : "BOTH"}]]
+set ip_rx [make_gt gt_rx $rx_chan $rx_src [expr {$simplex ? "RX" : "BOTH"}]]
 set ports_tx [ports_of $ip_tx]
 set ports_rx [ports_of $ip_rx]
 
-set needed {gtwiz_userclk_tx_reset_in gtwiz_userclk_tx_usrclk2_out gtwiz_userclk_tx_active_out
-            gtwiz_userclk_rx_reset_in gtwiz_userclk_rx_usrclk2_out gtwiz_userclk_rx_active_out
-            gtwiz_reset_clk_freerun_in gtwiz_reset_all_in gtwiz_reset_tx_done_out gtwiz_reset_rx_done_out
-            gtwiz_userdata_tx_in gtwiz_userdata_rx_out gthrxn_in gthrxp_in gthtxn_out gthtxp_out
-            rxpd_in txpd_in txpmaresetdone_out rxpmaresetdone_out}
-foreach {name ports} [list gt_tx $ports_tx gt_rx $ports_rx] {
+# The ports the top cannot do without.  A two-way core needs both lists and the two power-down ports.
+set needed_tx {gtwiz_userclk_tx_reset_in gtwiz_userclk_tx_usrclk2_out gtwiz_userclk_tx_active_out
+               gtwiz_reset_clk_freerun_in gtwiz_reset_all_in gtwiz_reset_tx_done_out
+               gtwiz_userdata_tx_in gthtxn_out gthtxp_out txpmaresetdone_out}
+set needed_rx {gtwiz_userclk_rx_reset_in gtwiz_userclk_rx_usrclk2_out gtwiz_userclk_rx_active_out
+               gtwiz_reset_clk_freerun_in gtwiz_reset_all_in gtwiz_reset_rx_done_out
+               gtwiz_userdata_rx_out gthrxn_in gthrxp_in rxpmaresetdone_out}
+set needed_both [concat $needed_tx $needed_rx {rxpd_in txpd_in}]
+foreach {name ports needed} [list gt_tx $ports_tx [expr {$simplex ? $needed_tx : $needed_both}] \
+                                  gt_rx $ports_rx [expr {$simplex ? $needed_rx : $needed_both}]] {
     foreach p $needed {
         if {![dict exists $ports $p]} {
             error "clock_check: $name has no port $p; its ports are listed in $out/$name.veo"
@@ -143,7 +170,8 @@ foreach {name ports} [list gt_tx $ports_tx gt_rx $ports_rx] {
 
 # ---------------------------------------------------------------------------------------------------------
 # The top: the reference clock buffer, the two cores, and the two stand-ins.  Each input of a core not
-# named here is tied to 0; each output goes to a wire NAME_PORT.
+# named here is tied to 0; each output goes to a wire NAME_PORT.  A connection named for a port the core
+# does not have (the other direction's, in a simplex core) is not used.
 
 proc instance {name ports connect} {
     set decl ""
@@ -195,6 +223,12 @@ foreach p {rxcommadeten_in rxmcommaen_in rxpcommaen_in} {
 }
 
 set tx_width [lindex [dict get $ports_tx gtwiz_userdata_tx_in] 1]
+# The serial pads the top has: those of the halves the cores have.
+set pads ""
+foreach {chan ports} [list tx_chan $ports_tx rx_chan $ports_rx] {
+    if {[dict exists $ports gthrxp_in]}  { append pads "    input  wire       ${chan}_rxp, ${chan}_rxn,\n" }
+    if {[dict exists $ports gthtxp_out]} { append pads "    output wire       ${chan}_txp, ${chan}_txn,\n" }
+}
 set top_v $build/clock_check_top.v
 set f [open $top_v w]
 puts $f "// Generated by clock_check.tcl ($variant): the Phase 1 clock check, not part of a diode.
@@ -203,21 +237,17 @@ module clock_check_top (
     input  wire       refclk_p,        // MGTREFCLK1P_226, U10: Si570 156.25 MHz via SI53340
     input  wire       refclk_n,        // MGTREFCLK1N_226, U9
     input  wire       freerun_clk_in,  // 125 MHz, stands for the board's oscillator
-    input  wire       tx_chan_rxp, tx_chan_rxn,
-    output wire       tx_chan_txp, tx_chan_txn,
-    input  wire       rx_chan_rxp, rx_chan_rxn,
-    output wire       rx_chan_txp, rx_chan_txn,
-    output wire \[3:0\] led
+$pads    output wire \[3:0\] led
 );
     wire refclk;
     IBUFDS_GTE4 #(.REFCLK_HROW_CK_SEL(2'b00)) u_refclk (
         .I(refclk_p), .IB(refclk_n), .CEB(1'b0), .O(refclk), .ODIV2());
 
-    // The cores' reset controllers run on the 125 MHz clock; the receive diode on half of it, 62.5 MHz.
+    // Half the 125 MHz clock, 62.5 MHz: the most the cores' reset controllers and DRP accept, and the
+    // receive diode's free-running clock.
     wire freerun_clk;
-    BUFG u_freerun (.I(freerun_clk_in), .O(freerun_clk));
-    wire rx_diode_clk;
-    BUFGCE_DIV #(.BUFGCE_DIVIDE(2)) u_rx_diode_clk (.I(freerun_clk_in), .CE(1'b1), .CLR(1'b0), .O(rx_diode_clk));
+    BUFGCE_DIV #(.BUFGCE_DIVIDE(2)) u_freerun (.I(freerun_clk_in), .CE(1'b1), .CLR(1'b0), .O(freerun_clk));
+    wire rx_diode_clk = freerun_clk;
 
     reg \[7:0\] por_count = 8'd0;
     always @(posedge freerun_clk) if (!por_count\[7\]) por_count <= por_count + 8'd1;
@@ -320,6 +350,7 @@ set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
 
 set f [open $out/summary.txt w]
 puts $f "Phase 1 clock check, variant $variant, part $part, Vivado [version -short]"
+puts $f "GT_DIRECTION: gt_tx [get_property -quiet CONFIG.GT_DIRECTION $ip_tx], gt_rx [get_property -quiet CONFIG.GT_DIRECTION $ip_rx]"
 puts $f "gt_tx on $tx_chan (TX_REFCLK_SOURCE = [get_property -quiet CONFIG.TX_REFCLK_SOURCE $ip_tx]),\
          gt_rx on $rx_chan (RX_REFCLK_SOURCE = [get_property -quiet CONFIG.RX_REFCLK_SOURCE $ip_rx])"
 puts $f ""
