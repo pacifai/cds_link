@@ -85,12 +85,38 @@ license_file() {
     { ls -t "$WS"/*.lic 2>/dev/null || true; } | head -1
 }
 
+# ---------------------------------------------------------------------------------------------------------
+# Containers.  Vivado's licence library lists the machine's devices through the system libudev, and
+# inside a Docker container (a RunPod pod) that call aborts: "realloc(): invalid pointer", then
+# "Abnormal program termination (6)", a second after Vivado starts (systemd issue 19733).  A small
+# library, preloaded ahead of libudev, answers the listing with an empty list; libudev's other functions
+# are untouched.  The checks here run in one Vivado process (no launch_runs), so the preload reaches
+# all of them.  Returns 1 if gcc is missing or the build fails.
+udev_stub() {
+    local so=$WS/udev_stub.so src=$WS/udev_stub.c
+    if [ ! -f "$so" ]; then
+        command -v gcc >/dev/null || { echo "runpod.sh: gcc missing; run: bash runpod.sh setup" >&2; return 1; }
+        cat > "$src" <<'CEOF'
+/* udev_stub.c -- written by runpod.sh.  Preloaded ahead of libudev: the device listing that aborts
+ * inside a container returns an empty list.  Every other libudev function is the real one. */
+#include <stddef.h>
+struct udev_enumerate;
+struct udev_list_entry;
+int udev_enumerate_scan_devices(struct udev_enumerate *e) { (void)e; return 0; }
+int udev_enumerate_scan_subsystems(struct udev_enumerate *e) { (void)e; return 0; }
+struct udev_list_entry *udev_enumerate_get_list_entry(struct udev_enumerate *e) { (void)e; return NULL; }
+CEOF
+        gcc -shared -fPIC -O2 -o "$so" "$src" || { echo "runpod.sh: could not build $so" >&2; return 1; }
+    fi
+    export LD_PRELOAD="$so${LD_PRELOAD:+:$LD_PRELOAD}"
+}
+
 # The host IDs of this pod: FlexNet's own view if Vivado's lmutil is installed, else the network
 # interfaces' MAC addresses, which is what AMD's form calls the Ethernet MAC host ID.
 cmd_hostid() {
     local lmutil
     lmutil=$( { find "$XILINX" -name lmutil -type f 2>/dev/null || true; } | head -1)
-    if [ -n "$lmutil" ] && "$lmutil" lmhostid 2>/dev/null; then return 0; fi
+    if [ -n "$lmutil" ] && ( udev_stub 2>/dev/null || true; "$lmutil" lmhostid ) 2>/dev/null; then return 0; fi
     local f mac
     for f in /sys/class/net/*/address; do
         [ -f "$f" ] || continue
@@ -139,7 +165,7 @@ check_license() {
 # 1. Packages.
 
 PACKAGES="locales libncurses5 libx11-6 libxext6 libxrender1 libxtst6 libxi6 libfreetype6 fontconfig
-          make git tmux rsync python3 wget ca-certificates"
+          make git tmux rsync python3 wget ca-certificates gcc libc6-dev"
 
 cmd_setup() {
     [ "$(id -u)" = 0 ] || die "run as root (the pod's default user)"
@@ -310,6 +336,8 @@ do_run() {
     check_license
     use_locale
     source_vivado "$s"
+    udev_stub || die "cannot build the libudev workaround that Vivado needs in a container"
+    say "preloading $WS/udev_stub.so (Vivado's licence check aborts in a container without it)"
     vivado -version | head -1
     say "running the checks (30 to 90 minutes)"
     (cd "$BOARD" && sh run.sh "$@") || true

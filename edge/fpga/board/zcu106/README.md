@@ -73,6 +73,7 @@ It avoids the problems met on the first try:
 | Ubuntu 24.04 has no `libtinfo5` | It links the version 6 libraries under the old names |
 | A pod with no volume loses Vivado when it stops | It warns before installing |
 | Vivado 2026.1 "cannot be launched because a valid license was not found" | It uses a `.lic` file in `/workspace`; without one, it stops before the checks and explains how to get a free Basic licence, or to use 2025.2 |
+| Vivado aborts a second after starting: "realloc(): invalid pointer", "Abnormal program termination (6)" | Its licence library lists devices through `libudev`, which aborts inside a container (systemd issue 19733). It builds a small library, `/workspace/udev_stub.so`, that answers that listing with an empty list, and preloads it for every Vivado run |
 
 The steps below explain what it does, and how to do each by hand.
 
