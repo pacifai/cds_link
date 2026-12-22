@@ -7,12 +7,18 @@
 #   1. Installs the packages Vivado needs, if any are missing (they are lost when a pod restarts).
 #   2. If Vivado is not installed: finds AMD's web installer in /workspace, or asks for its download
 #      link and fetches it; unpacks it; asks for your AMD sign-in and for the product (choose Vivado,
-#      then Vivado ML Standard).  Those two questions are the only ones.
+#      and Vivado ML Standard if asked).  Those two questions are the only ones.
 #   3. In a tmux session named vivado, so that a dropped connection does not stop it: installs Vivado
 #      (about an hour, only the Zynq UltraScale+ MPSoC devices), then runs the checks (30-90 minutes).
 #   4. Prints the command that copies the reports back to your Mac.
 #
+# Vivado 2025.2 and earlier need no licence for this part.  2026.1 and later start only with a licence
+# file, even for the free Basic tier: put it in /workspace as a .lic file (or name it in
+# XILINXD_LICENSE_FILE), and this script uses it.  `bash runpod.sh hostid` prints the host IDs for
+# AMD's licence form.  The licence is tied to the pod's network address, which a new pod changes.
+#
 #   bash runpod.sh status       how far it has got
+#   bash runpod.sh hostid       the host IDs to give AMD's licence form
 #   bash runpod.sh setup | install [FILE] | run [ARGS]   one step only (ARGS as for run.sh)
 #
 # WORKSPACE=... names another directory than /workspace.  README.md in this folder explains each step.
@@ -58,6 +64,76 @@ source_vivado() {
 }
 
 session_running() { command -v tmux >/dev/null && tmux has-session -t "$SESSION" 2>/dev/null; }
+
+# ---------------------------------------------------------------------------------------------------------
+# Licences.  From 2026.1, Vivado starts only with a licence file, even for the free Basic tier (which
+# covers the ZU7EV).  2025.2 and earlier need none for this part.
+
+# The year of a Vivado version found in TEXT (a path or a file name), e.g. 2026; empty if none.
+version_year() { { echo "$1" | grep -oE '20[0-9]{2}\.[0-9]' || true; } | head -1 | cut -d. -f1; }
+
+# Whether the installed Vivado (or, given TEXT, that version) needs a licence file.
+needs_license() {
+    local y
+    y=$(version_year "${1:-$(settings)}")
+    [ -n "$y" ] && [ "$y" -ge 2026 ]
+}
+
+# The licence file to use: XILINXD_LICENSE_FILE if set, else the newest .lic file in $WS; else nothing.
+license_file() {
+    if [ -n "${XILINXD_LICENSE_FILE:-}" ]; then echo "$XILINXD_LICENSE_FILE"; return; fi
+    { ls -t "$WS"/*.lic 2>/dev/null || true; } | head -1
+}
+
+# The host IDs of this pod: FlexNet's own view if Vivado's lmutil is installed, else the network
+# interfaces' MAC addresses, which is what AMD's form calls the Ethernet MAC host ID.
+cmd_hostid() {
+    local lmutil
+    lmutil=$( { find "$XILINX" -name lmutil -type f 2>/dev/null || true; } | head -1)
+    if [ -n "$lmutil" ] && "$lmutil" lmhostid 2>/dev/null; then return 0; fi
+    local f mac
+    for f in /sys/class/net/*/address; do
+        [ -f "$f" ] || continue
+        mac=$(tr -d ':\n' < "$f")
+        case $mac in ''|000000000000) continue ;; esac
+        echo "$(basename "$(dirname "$f")"): $mac"
+    done
+}
+
+license_help() {
+    cat >&2 <<EOF
+
+Vivado $(echo "$1" | grep -oE '20[0-9]{2}\.[0-9]+' | head -1) starts only with a licence file, even for the free Basic tier.  Either:
+
+  A. Use Vivado 2025.2 instead, which needs no licence for this part: delete $XILINX and the
+     installer in $WS, download the 2025.2 Linux Self Extracting Web Installer (from AMD's download
+     page, "Vivado Archive"), and run this script again.  Best if the pod will be recreated.
+
+  B. Get a free Basic licence for this pod:
+     1. Sign in at https://account.amd.com/en/forms/license/license-form.html
+     2. Under "Create New Licenses", tick only "Vivado Basic Tier License", then Generate Node-Locked
+        License, with host ID type "Ethernet MAC" and this host ID:
+$(cmd_hostid | sed 's/^/          /')
+     3. Download the .lic file and copy it to the pod:
+          scp -P ${RUNPOD_TCP_PORT_22:-PORT} ~/Downloads/Xilinx.lic root@${RUNPOD_PUBLIC_IP:-IP}:$WS/
+     4. Run this script again.
+     The licence is tied to this pod's network address: a new pod needs a new licence.
+EOF
+}
+
+# Stops with the explanation above if the installed Vivado needs a licence and there is none.
+check_license() {
+    local s lic
+    s=$(settings)
+    needs_license "$s" || return 0
+    lic=$(license_file)
+    if [ -z "$lic" ] || [ ! -f "$lic" ]; then
+        license_help "$s"
+        die "no licence file for Vivado $(version_year "$s"); see above"
+    fi
+    export XILINXD_LICENSE_FILE=$lic
+    say "licence: $lic"
+}
 
 # ---------------------------------------------------------------------------------------------------------
 # 1. Packages.
@@ -110,10 +186,12 @@ find_installer() {
         f=$WS/vivado_installer.bin
         {
         echo
-        echo "No installer in $WS.  On AMD's Vivado download page (amd.com, Support, Downloads), pick the"
-        echo "latest release and its entry 'Linux Self Extracting Web Installer' (BIN, a few hundred MB),"
-        echo "not the full image (TAR, over 100 GB).  Sign in and fill in AMD's form, then right-click the"
-        echo "download button, copy the link, and paste it here.  Links expire after a few minutes."
+        echo "No installer in $WS.  On AMD's Vivado download page (amd.com, Support, Downloads), open"
+        echo "'Vivado Archive', pick 2025.2 and its entry 'Linux Self Extracting Web Installer' (BIN, a few"
+        echo "hundred MB), not the full image (TAR, over 100 GB).  2025.2 needs no licence for this part;"
+        echo "2026.1 and later need a licence file tied to this pod (bash runpod.sh hostid).  Sign in and"
+        echo "fill in AMD's form, then right-click the download button, copy the link, and paste it here."
+        echo "Links expire after a few minutes."
         echo
         } >&2
         local url
@@ -142,6 +220,13 @@ cmd_install() {
     local bin
     bin=$(find_installer "${1:-}")
     say "installer: $bin"
+    if needs_license "$(basename "$bin")" && [ -z "$(license_file)" ]; then
+        say "warning: this installer is Vivado $(version_year "$(basename "$bin")") or later, which starts only with a"
+        say "licence file, and there is no .lic file in $WS.  The install goes ahead; before the checks"
+        say "run, the script stops and explains how to get one (bash runpod.sh hostid prints the host ID)."
+        say "Vivado 2025.2 needs no licence: to use it instead, press Ctrl-C now and see the README."
+        sleep 10
+    fi
 
     local free
     free=$(df -Pk "$WS" | awk 'NR == 2 { print int($4 / 1024 / 1024) }')
@@ -222,6 +307,7 @@ do_run() {
     local s
     s=$(settings)
     [ -n "$s" ] || die "no Vivado under $XILINX"
+    check_license
     use_locale
     source_vivado "$s"
     vivado -version | head -1
@@ -265,6 +351,7 @@ cmd_all() {
         in_tmux _install_and_run
     else
         say "Vivado is installed: $(settings)"
+        check_license
         in_tmux _run
     fi
 }
@@ -272,11 +359,12 @@ cmd_all() {
 case ${1:-} in
     setup)            cmd_setup ;;
     install)          shift; cmd_setup; cmd_install "${1:-}"; in_tmux _install_only ;;
-    run)              shift; cmd_setup; in_tmux _run "$@" ;;
+    run)              shift; cmd_setup; check_license; in_tmux _run "$@" ;;
     status)           cmd_status ;;
+    hostid)           cmd_hostid ;;
     _install_and_run) do_install; do_run ;;
     _install_only)    do_install ;;
     _run)             shift; do_run "$@" ;;
-    -h|--help|help)   sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' ;;
+    -h|--help|help)   sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' ;;
     *)                cmd_all "${1:-}" ;;
 esac

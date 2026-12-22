@@ -55,6 +55,13 @@ bash cds_link_phase1/runpod.sh
 4. At the end it prints the `scp` command that copies `phase1_reports.tgz` to your Mac.
    `bash cds_link_phase1/runpod.sh status` shows how far it has got.
 
+**Which Vivado.** Use **2025.2** (on AMD's download page, under "Vivado Archive"). It is the last
+release whose free edition needs no licence file. From 2026.1, Vivado starts only with a licence file,
+even for the free **Basic** tier, which covers the ZU7EV. That licence is node-locked to the pod's
+network (MAC) address, so a new pod needs a new one. If you use 2026.1 or later, `runpod.sh` stops
+before the checks and explains how to get the licence; put the `.lic` file in `/workspace` and run it
+again. `bash runpod.sh hostid` prints the host ID for AMD's licence form.
+
 It avoids the problems met on the first try:
 
 | Problem | What `runpod.sh` does |
@@ -65,6 +72,7 @@ It avoids the problems met on the first try:
 | `tar` cannot give files to AMD's build account in a container ("Cannot change ownership") | It unpacks with `--no-same-owner`, through `TAR_OPTIONS`, for the installer's own `tar` too |
 | Ubuntu 24.04 has no `libtinfo5` | It links the version 6 libraries under the old names |
 | A pod with no volume loses Vivado when it stops | It warns before installing |
+| Vivado 2026.1 "cannot be launched because a valid license was not found" | It uses a `.lic` file in `/workspace`; without one, it stops before the checks and explains how to get a free Basic licence, or to use 2025.2 |
 
 The steps below explain what it does, and how to do each by hand.
 
@@ -144,7 +152,10 @@ df -h /workspace                   # should show about 200 GB free
    vivado -version
    ```
 
-The free ML Standard edition covers the ZU7EV, so no licence file is needed.
+Up to 2025.2, the free ML Standard edition covers the ZU7EV with no licence file. From 2026.1, even
+the free Basic tier needs a licence file: generate a "Vivado Basic Tier License" at
+https://account.amd.com/en/forms/license/license-form.html, node-locked to the host ID that
+`bash runpod.sh hostid` prints, and set `XILINXD_LICENSE_FILE` to the file before running Vivado.
 
 ### 4. Get the repository
 
