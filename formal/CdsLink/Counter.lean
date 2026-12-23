@@ -6,10 +6,9 @@ import CdsLink.Position
 
 The model is a state machine of one sender across any number of runs and crashes.  The
 counter file holds the first counter not yet reserved.  The transmit thread sends only below
-`limit`, and the engine raises `limit` only to a value that has already been durably written.
+`limit`, and the engine raises `limit` only to a value already durably written.
 
-* `counters_nodup`: with a durable counter file, no counter is ever sent twice, whatever the
-  interleaving of sends, skipped ticks, file writes and crashes.
+* `counters_nodup`: with a durable counter file, no counter is ever sent twice.
 * `runs_ordered`: every counter of a later run exceeds every counter of an earlier run.  The
   receiver's high-water rule relies on this (5.3).
 * `pairs_nodup_with_rollback`: even if the file is set to an arbitrary value between runs,
@@ -17,14 +16,13 @@ counter file holds the first counter not yet reserved.  The transmit thread send
   either (`nonce_unique_with_rollback`).
 
 Model assumption: a write that reports success is durable.  `persist_write_u64` ignores a
-failing directory `fsync`, so on a filesystem where that `fsync` can fail, a power loss can
-undo a write that was reported as successful.  That is a rollback, and only the rollback
-results cover it.
+failing directory `fsync`, so where that `fsync` can fail, a power loss can undo a write
+reported as successful.  That is a rollback, and only the rollback results cover it.
 
-Counters in the model are unbounded, whereas the C stops: `choose_first_counter` refuses to
-start when the counter in the file is within one reserve plus one era of 2^64.  Without
-`--counter-file`, the first counter comes from the wall clock (`wall_clock_ns`) and nothing
-is reserved; that mode is not modeled.
+Counters in the model are unbounded, whereas `choose_first_counter` refuses to start when the
+counter in the file is within one reserve plus one era of 2^64.  Without `--counter-file`, the
+first counter comes from the wall clock (`wall_clock_ns`) and nothing is reserved; that mode
+is not modeled.
 -/
 
 namespace CdsLink.Counter
@@ -49,8 +47,8 @@ inductive Step (R P : Nat) : St → St → Prop
       Step R P s { s with running := true, run := s.run + 1, file := s.file + R,
                           limit := s.file + R, next := roundUp s.file P,
                           first := roundUp s.file P }
-  /-- Send the packet with counter `next`, which is allowed only if `next` is reserved, that is
-  below `limit` (`sender_thread` sends nothing at or above `counter_limit`). -/
+  /-- Send the packet with counter `next`, allowed only if `next` is below `limit`
+  (`sender_thread` sends nothing at or above `counter_limit`). -/
   | send (s : St) (h : s.running = true) (hl : s.next < s.limit) :
       Step R P s { s with sent := (s.run, s.next) :: s.sent, next := s.next + 1 }
   /-- A missed or unreserved tick: the counter moves on and nothing is sent (`skip_tick`). -/
@@ -76,8 +74,7 @@ def init (N : Nat) : St :=
 
 /-- The invariant.  Each entry `p` of `sent` is a pair `(run, counter)`. -/
 structure Inv (s : St) : Prop where
-  /-- Every counter sent is below the value in the file, so the file never lets a sent counter
-  be reused. -/
+  /-- Every counter sent is below the value in the file, so no later run reuses it. -/
   below_file : ∀ p ∈ s.sent, p.2 < s.file
   /-- While running, the send limit is at most the value in the file, because only durable
   values are published. -/
@@ -96,115 +93,73 @@ structure Inv (s : St) : Prop where
   /-- Later runs have larger counters: the second result (`runs_ordered`). -/
   ordered    : ∀ p ∈ s.sent, ∀ q ∈ s.sent, p.1 < q.1 → p.2 < q.2
 
+/-- The invariant holds at power-on, when nothing has been sent yet. -/
 theorem inv_init (N : Nat) : Inv (init N) := by
   constructor <;> simp [init]
 
+/-- No step of the sender (start, send, missed tick, file write, raising the limit, or crash)
+breaks the invariant. -/
 theorem inv_step {R P : Nat} (hP : 0 < P) {s s' : St} (hs : Inv s) (h : Step R P s s') :
     Inv s' := by
   cases h with
   | start hr =>
     have hge := le_roundUp s.file P hP
-    constructor
+    refine ⟨?_, fun _ => Nat.le_refl _, ?_, ?_, ?_, ?_, fun _ => Nat.le_refl _, hs.nodup,
+      hs.ordered⟩
     · intro p hp; have := hs.below_file p hp; simp; omega
-    · intro _; simp
     · intro _ p hp; have := hs.below_file p hp; simp; omega
     · intro p hp; have := hs.run_le p hp; simp; omega
     · intro _ p hp heq; have := hs.run_le p hp; simp at heq; omega
     · intro _ p hp _; have := hs.below_file p hp; simp; omega
-    · intro _; simp
-    · exact hs.nodup
-    · exact hs.ordered
   | send hr hl =>
     have hlim := hs.limit_le hr
-    constructor
+    have hfn := hs.first_le_next hr
+    refine ⟨?_, fun _ => hlim, ?_, ?_, ?_, ?_, fun _ => Nat.le_succ_of_le hfn, ?_, ?_⟩
     · intro p hp
-      simp at hp
-      rcases hp with rfl | hp
-      · simp; omega
+      rcases List.mem_cons.mp hp with rfl | hp
+      · exact Nat.lt_of_lt_of_le hl hlim
       · exact hs.below_file p hp
-    · intro _; exact hlim
     · intro _ p hp
-      simp at hp
-      rcases hp with rfl | hp
-      · simp
-      · have := hs.below_next hr p hp; simp; omega
+      rcases List.mem_cons.mp hp with rfl | hp
+      · exact Nat.lt_succ_self _
+      · exact Nat.lt_succ_of_lt (hs.below_next hr p hp)
     · intro p hp
-      simp at hp
-      rcases hp with rfl | hp
-      · simp
+      rcases List.mem_cons.mp hp with rfl | hp
+      · exact Nat.le_refl _
       · exact hs.run_le p hp
     · intro _ p hp heq
-      simp at hp
-      rcases hp with rfl | hp
-      · exact hs.first_le_next hr
+      rcases List.mem_cons.mp hp with rfl | hp
+      · exact hfn
       · exact hs.first_le hr p hp heq
     · intro _ p hp hlt
-      simp at hp
-      rcases hp with rfl | hp
-      · simp at hlt
+      rcases List.mem_cons.mp hp with rfl | hp
+      · exact absurd hlt (Nat.lt_irrefl _)
       · exact hs.older_lt hr p hp hlt
-    · intro _; have := hs.first_le_next hr; simp; omega
-    · simp only [List.map_cons, List.nodup_cons]
-      refine ⟨?_, hs.nodup⟩
-      intro hmem
-      simp only [List.mem_map] at hmem
-      obtain ⟨p, hp, hpe⟩ := hmem
+    · refine List.nodup_cons.mpr ⟨fun hmem => ?_, hs.nodup⟩
+      obtain ⟨p, hp, hpe⟩ := List.mem_map.mp hmem
       have := hs.below_next hr p hp
       omega
     · intro p hp q hq hlt
-      simp at hp hq
-      rcases hp with rfl | hp <;> rcases hq with rfl | hq
-      · simp at hlt
-      · have := hs.run_le q hq; simp at hlt; omega
-      · have h1 := hs.older_lt hr p hp hlt
-        have h2 := hs.first_le_next hr
-        simp; omega
+      rcases List.mem_cons.mp hp with rfl | hp <;> rcases List.mem_cons.mp hq with rfl | hq
+      · exact absurd hlt (Nat.lt_irrefl _)
+      · exact absurd hlt (Nat.not_lt.mpr (hs.run_le q hq))
+      · exact Nat.lt_of_lt_of_le (hs.older_lt hr p hp hlt) hfn
       · exact hs.ordered p hp q hq hlt
   | skip hr =>
-    constructor
-    · exact hs.below_file
-    · exact hs.limit_le
-    · intro _ p hp; have := hs.below_next hr p hp; simp; omega
-    · exact hs.run_le
-    · exact hs.first_le
-    · exact hs.older_lt
-    · intro _; have := hs.first_le_next hr; simp; omega
-    · exact hs.nodup
-    · exact hs.ordered
+    exact ⟨hs.below_file, hs.limit_le, fun _ p hp => Nat.lt_succ_of_lt (hs.below_next hr p hp),
+      hs.run_le, hs.first_le, hs.older_lt, fun _ => Nat.le_succ_of_le (hs.first_le_next hr),
+      hs.nodup, hs.ordered⟩
   | write v hr hv =>
-    constructor
-    · intro p hp; have := hs.below_file p hp; simp; omega
-    · intro _; have := hs.limit_le hr; simp; omega
-    · exact hs.below_next
-    · exact hs.run_le
-    · exact hs.first_le
-    · exact hs.older_lt
-    · exact hs.first_le_next
-    · exact hs.nodup
-    · exact hs.ordered
+    exact ⟨fun p hp => Nat.lt_of_lt_of_le (hs.below_file p hp) hv,
+      fun _ => Nat.le_trans (hs.limit_le hr) hv, hs.below_next, hs.run_le, hs.first_le,
+      hs.older_lt, hs.first_le_next, hs.nodup, hs.ordered⟩
   | publish hr =>
-    constructor
-    · exact hs.below_file
-    · intro _; simp
-    · exact hs.below_next
-    · exact hs.run_le
-    · exact hs.first_le
-    · exact hs.older_lt
-    · exact hs.first_le_next
-    · exact hs.nodup
-    · exact hs.ordered
+    exact ⟨hs.below_file, fun _ => Nat.le_refl _, hs.below_next, hs.run_le, hs.first_le,
+      hs.older_lt, hs.first_le_next, hs.nodup, hs.ordered⟩
   | crash =>
-    constructor
-    · exact hs.below_file
-    · intro h; simp at h
-    · intro h; simp at h
-    · exact hs.run_le
-    · intro h; simp at h
-    · intro h; simp at h
-    · intro h; simp at h
-    · exact hs.nodup
-    · exact hs.ordered
+    exact ⟨hs.below_file, nofun, nofun, hs.run_le, nofun, nofun, nofun, hs.nodup, hs.ordered⟩
 
+/-- So the invariant holds in every state the sender can reach from power-on. -/
 theorem inv_reach {R P N : Nat} (hP : 0 < P) {s : St} (h : Reach R P (init N) s) : Inv s := by
   induction h with
   | refl => exact inv_init N
@@ -216,8 +171,8 @@ theorem counters_nodup {R P N : Nat} (hP : 0 < P) {s : St} (h : Reach R P (init 
     (s.sent.map Prod.snd).Nodup :=
   (inv_reach hP h).nodup
 
-/-- **Runs are ordered by counter**: every counter of a later run is above every
-counter of an earlier one. -/
+/-- **Runs are ordered by counter**: every counter of a later run is above every counter of an
+earlier one. -/
 theorem runs_ordered {R P N : Nat} (hP : 0 < P) {s : St} (h : Reach R P (init N) s) :
     ∀ p ∈ s.sent, ∀ q ∈ s.sent, p.1 < q.1 → p.2 < q.2 :=
   (inv_reach hP h).ordered
@@ -245,6 +200,8 @@ structure InvR (s : St) : Prop where
   /-- No `(run, counter)` pair occurs twice: the result (`pairs_nodup_with_rollback`). -/
   nodup      : s.sent.Nodup
 
+/-- No step breaks the weaker invariant, not even a rollback of the counter file to an arbitrary
+value. -/
 theorem invR_step {R P : Nat} {s s' : St} (hs : InvR s) (h : StepR R P s s') : InvR s' := by
   cases h with
   | rollback v hr => exact ⟨hs.run_le, hs.below_next, hs.nodup⟩
@@ -255,32 +212,29 @@ theorem invR_step {R P : Nat} {s s' : St} (hs : InvR s) (h : StepR R P s s') : I
       · intro p hp; have := hs.run_le p hp; simp; omega
       · intro _ p hp heq; have := hs.run_le p hp; simp at heq; omega
     | send hr hl =>
-      refine ⟨?_, ?_, ?_⟩
-      · intro p hp; simp at hp; rcases hp with rfl | hp
-        · simp
+      refine ⟨?_, ?_, List.nodup_cons.mpr ⟨?_, hs.nodup⟩⟩
+      · intro p hp
+        rcases List.mem_cons.mp hp with rfl | hp
+        · exact Nat.le_refl _
         · exact hs.run_le p hp
-      · intro _ p hp heq; simp at hp; rcases hp with rfl | hp
-        · simp
-        · have := hs.below_next hr p hp heq; simp; omega
-      · refine List.nodup_cons.mpr ⟨?_, hs.nodup⟩
-        intro hmem
-        have := hs.below_next hr _ hmem rfl
-        simp at this
+      · intro _ p hp heq
+        rcases List.mem_cons.mp hp with rfl | hp
+        · exact Nat.lt_succ_self _
+        · exact Nat.lt_succ_of_lt (hs.below_next hr p hp heq)
+      · exact fun hmem => Nat.lt_irrefl _ (hs.below_next hr _ hmem rfl)
     | skip hr =>
-      refine ⟨hs.run_le, ?_, hs.nodup⟩
-      intro _ p hp heq; have := hs.below_next hr p hp heq; simp; omega
+      exact ⟨hs.run_le, fun _ p hp heq => Nat.lt_succ_of_lt (hs.below_next hr p hp heq),
+        hs.nodup⟩
     | write v hr _ => exact ⟨hs.run_le, hs.below_next, hs.nodup⟩
     | publish hr => exact ⟨hs.run_le, hs.below_next, hs.nodup⟩
-    | crash =>
-      refine ⟨hs.run_le, ?_, hs.nodup⟩
-      intro h; simp at h
+    | crash => exact ⟨hs.run_le, nofun, hs.nodup⟩
 
 /-- **No `(run, counter)` pair is sent twice**, even with arbitrary rollbacks of the file. -/
 theorem pairs_nodup_with_rollback {R P N : Nat} {s : St} (h : ReachR R P (init N) s) :
     s.sent.Nodup := by
   have : InvR s := by
     induction h with
-    | refl => exact ⟨by simp [init], by simp [init], by simp [init]⟩
+    | refl => constructor <;> simp [init]
     | step _ hst ih => exact invR_step ih hst
   exact this.nodup
 
@@ -290,26 +244,22 @@ theorem nodup_map_of_inj {α β : Type} (f : α → β) :
   | [], _, _ => by simp
   | a :: l, hnd, hinj => by
     rw [List.nodup_cons] at hnd
-    simp only [List.map_cons, List.nodup_cons]
-    refine ⟨?_, nodup_map_of_inj f l hnd.2 (fun x hx y hy => hinj x (by simp [hx]) y (by simp [hy]))⟩
-    intro hmem
-    simp only [List.mem_map] at hmem
-    obtain ⟨b, hb, hfb⟩ := hmem
-    have := hinj b (by simp [hb]) a (by simp) hfb
-    exact hnd.1 (this ▸ hb)
+    refine List.nodup_cons.mpr ⟨fun hmem => ?_,
+      nodup_map_of_inj f l hnd.2 (fun x hx y hy => hinj x (by simp [hx]) y (by simp [hy]))⟩
+    obtain ⟨b, hb, hfb⟩ := List.mem_map.mp hmem
+    exact hnd.1 (hinj b (by simp [hb]) a (by simp) hfb ▸ hb)
 
 /-- **Nonce uniqueness under rollback.**  `key r c` is the key that seals counter `c` in run
-`r`.  The theorem assumes that keys of different runs differ (`hkey`).  The justification is
-that each key is derived from `root`, which is salted with that run's fresh `run_id`, and
-that HKDF is collision resistant.  Then no `(key, nonce)` pair is ever used twice. -/
+`r`.  Assume that keys of different runs differ (`hkey`), which is justified because each key
+is derived from `root`, salted with that run's fresh `run_id`, and HKDF is collision resistant.
+Then no `(key, nonce)` pair is ever used twice. -/
 theorem nonce_unique_with_rollback {Key : Type} (key : Nat → Nat → Key)
     (hkey : ∀ r r' c c', r ≠ r' → key r c ≠ key r' c')
     {R P N : Nat} {s : St} (h : ReachR R P (init N) s) :
     (s.sent.map (fun p => (key p.1 p.2, p.2))).Nodup := by
   apply nodup_map_of_inj _ _ (pairs_nodup_with_rollback h)
   intro x _ y _ hxy
-  simp only [Prod.mk.injEq] at hxy
-  obtain ⟨hk, hc⟩ := hxy
+  obtain ⟨hk, hc⟩ := Prod.mk.inj hxy
   by_cases hr : x.1 = y.1
   · exact Prod.ext hr hc
   · exact absurd hk (hkey _ _ _ _ hr)

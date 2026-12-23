@@ -1,34 +1,32 @@
 /-!
 # The receive window: a complete block is delivered, not evicted (`block.c`, PROTOCOL-edge.md 4.2)
 
-`Replay` proves the window's *safety*: no block is delivered twice.  This file proves a
-liveness property that `Replay` does not: when a packet far ahead pushes the window forward, a
-block that already holds `k` symbols is delivered rather than discarded.
+`Replay` proves the window's *safety*: no block is delivered twice.  This file proves a liveness
+property: when a packet far ahead pushes the window forward, a block that already holds `k`
+symbols is delivered rather than discarded.
 
 The receiver keeps `W + 1` slots, where `W = REORDER_WINDOW`.  When a packet arrives for a block
 more than `W` blocks past the head (`next`), `rx_window_insert` moves the head forward, dropping
 blocks as it goes.  It used to drop every block it passed, complete or not (finding 7 in
-`formal/README.md`; counterexample `old_insert_can_drop_complete`).  Now it stops when the head
-is complete and returns `RX_DRAIN_FIRST`.  The receiver then drains the window (`rx_window_next`) and
-retries the insert.
+`formal/README.md`).  Now it stops when the head is complete and returns `RX_DRAIN_FIRST`; the
+receiver then drains the window (`rx_window_next`) and retries the insert.
 
 The model keeps only what the loop reads: the head, the highest block seen, and the number of
 symbols each block holds.  The flag `waited` stands for the loss timeout of `rx_window_next`
-(`later_packets >= LOSS_TIMEOUT_BLOCKS * m`).  It is left free here: any value is allowed.
+(`later_packets >= LOSS_TIMEOUT_BLOCKS * m`) and may take any value.
 
-* `next_gives_up_only_incomplete`: `rx_window_next` gives up only on a block that holds fewer
-  than `k` symbols.
-* `insert_never_evicts_complete`: every block that the insert pushes out held fewer than `k`
-  symbols.
-* `drain_first_head_delivered`: when the insert asks for a drain, the next drain step
-  delivers the head block.
-* `old_insert_can_drop_complete`: the previous loop pushed out a block holding `k`
-  symbols, and from the same state the new loop asks for a drain instead.
+* `next_gives_up_only_incomplete`: `rx_window_next` gives up only on a block holding fewer than
+  `k` symbols.
+* `insert_never_evicts_complete`: every block the insert pushes out held fewer than `k` symbols.
+* `drain_first_head_delivered`: when the insert asks for a drain, the next drain step delivers
+  the head block.
+* `old_insert_can_drop_complete`: the previous loop pushed out a block holding `k` symbols; from
+  the same state the new loop asks for a drain instead.
 
-Not modeled: the two other ways the window moves.  A rejoin (a packet more than
-`REJOIN_BLOCKS` blocks past `high_block`) and the adoption of a run both restart the window with
+Not modeled: the two other ways the window moves, a rejoin (a packet more than `REJOIN_BLOCKS`
+blocks past `high_block`) and the adoption of a run.  Both restart the window with
 `rx_window_reset`, which clears it without draining it, so a complete block still waiting there
-is lost.  The theorems above are about the insert and the drain only.
+is lost.
 -/
 
 namespace CdsLink.Window
@@ -46,8 +44,8 @@ def clear (c : Nat → Nat) (d : Nat) : Nat → Nat := fun x => if x = d then 0 
 /-- The window after the head moves on by one block, wiping the slot it leaves. -/
 def advance (s : Win) : Win := { s with next := s.next + 1, count := clear s.count s.next }
 
-/-- The window after one more symbol of block `b` is placed in it; `high` rises to `b` if it
-was lower. -/
+/-- The window after one more symbol of block `b` is placed; `high` rises to `b` if it was
+lower. -/
 def place (s : Win) (b : Nat) : Win :=
   { s with high := max s.high b, count := fun x => if x = b then s.count x + 1 else s.count x }
 
@@ -59,10 +57,9 @@ inductive Drain | delivered | lost | nothing
 
 /-- `rx_window_insert` for a symbol of block `b`, after the fix.  While `b` is more than `W`
 blocks past the head, the loop drops the head, unless the head holds `k` symbols; in that case
-it raises `high` and asks for a drain.  `fuel` bounds the loop, and `b - next` is enough fuel.
-The model treats the symbol as neither late nor a repeat.  The C answers `RX_LATE` before the
-loop and `RX_REPEATED` after it, and places nothing in either case, whereas `place` here always
-adds a symbol. -/
+it raises `high` and asks for a drain.  `fuel` bounds the loop, and `b - next` is enough.
+Not modeled: a late or repeated symbol.  The C answers `RX_LATE` before the loop and
+`RX_REPEATED` after it and places nothing, whereas `place` here always adds a symbol. -/
 def insertLoop (k W b : Nat) : Nat → Win → Ins × Win
   | 0, s => (.inserted, place s b)
   | fuel + 1, s =>
@@ -76,18 +73,17 @@ def oldInsertLoop (W b : Nat) : Nat → Win → Win
   | 0, s => place s b
   | fuel + 1, s => if s.next + W < b then oldInsertLoop W b fuel (advance s) else place s b
 
-/-- One step of `rx_window_next`.  If the head holds `k` symbols, it is delivered.  Otherwise
-the head is given up if a later block exists and the head is either too far behind
-(`high - next > W`) or has waited too long.  `.delivered` stands for both `RX_DELIVERED` and
-`RX_RECOVERED`, and `.lost` for both `RX_LOST` and `RX_PREJOIN`.  `RX_PREJOIN` is a give-up
-before the join block, which is not counted as a loss. -/
+/-- One step of `rx_window_next`.  A head holding `k` symbols is delivered.  Otherwise the head
+is given up if a later block exists and the head is either too far behind (`high - next > W`)
+or has waited too long.  `.delivered` stands for `RX_DELIVERED` and `RX_RECOVERED`, and `.lost`
+for `RX_LOST` and `RX_PREJOIN` (a give-up before the join block, not counted as a loss). -/
 def next (k W : Nat) (waited : Bool) (s : Win) : Drain × Win :=
   if k ≤ s.count s.next then (.delivered, advance s)
   else if s.next < s.high ∧ (s.next + W < s.high ∨ waited = true) then (.lost, advance s)
   else (.nothing, s)
 
 /-- **The drain gives up only on incomplete blocks**: when a drain step gives up the head, the
-head held fewer than `k` symbols, so a head holding `k` symbols is always delivered. -/
+head held fewer than `k` symbols. -/
 theorem next_gives_up_only_incomplete {k W : Nat} {waited : Bool} {s s' : Win}
     (h : next k W waited s = (.lost, s')) : s.count s.next < k := by
   unfold next at h
@@ -116,16 +112,14 @@ theorem insert_never_evicts_complete (k W b : Nat) :
         by_cases hdn : d = s.next
         · subst hdn
           omega
-        · have hd' : (advance s).next ≤ d := by
-            simp only [advance]
-            omega
-          have := ih (advance s) d hd' hlt
+        · -- `d` is past the old head, so the induction hypothesis applies after the advance
+          have := ih (advance s) d (by simp only [advance]; omega) hlt
           simpa [advance, clear, hdn] using this
     · simp [insertLoop, hfar, place] at hlt
       omega
 
-/-- **A complete block in the way is handed back, then delivered**: when the insert asks
-for a drain, the head holds `k` symbols, so the next drain step delivers the head. -/
+/-- **A complete block in the way is handed back, then delivered**: when the insert asks for a
+drain, the next drain step delivers the head. -/
 theorem drain_first_head_delivered (k W b : Nat) (waited : Bool) :
     ∀ (fuel : Nat) (s : Win), (insertLoop k W b fuel s).1 = .drainFirst →
       (next k W waited (insertLoop k W b fuel s).2).1 = .delivered := by
@@ -143,9 +137,8 @@ theorem drain_first_head_delivered (k W b : Nat) (waited : Bool) :
         exact ih (advance s) h
     · simp [insertLoop, hfar] at h
 
-/-- A small instance of finding 7, with `k = 2` and `W = 1`.  Block 0 holds one
-symbol and is incomplete.  Block 1 holds two, so it is complete and waits behind block 0.  Then a
-packet of block 5 arrives. -/
+/-- A small instance of finding 7, with `k = 2` and `W = 1`: block 0 holds one symbol, block 1
+holds two and so is complete, and a packet of block 5 then arrives. -/
 def example0 : Win :=
   { next := 0, high := 1, count := fun d => if d = 0 then 1 else if d = 1 then 2 else 0 }
 

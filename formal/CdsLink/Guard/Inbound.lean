@@ -3,15 +3,15 @@
 
 At the accelerator guard under a guarded policy, a TLP from the host arrives through the tunnel
 (`unpack` assembles it from DATA cells), waits in the local queue (`from_tunnel`,
-`TLP_QUEUE_BYTES`, 1 MiB) and leaves when the accelerator takes it (`dp_pop_tlp`).  Two things of
-this side reach the host without passing through the governor (`Governor`): the credit that each
+`TLP_QUEUE_BYTES`, 1 MiB) and leaves when the accelerator takes it (`dp_pop_tlp`).  Two things
+here reach the host without passing through the governor (`Governor`): the credit that each
 sealed cell returns to the host guard (`take_credit`), which decides when the host's writes may
 move, and the refusals (*Unsupported Request*, `tlp_build_refusal`) that the guard sends in the
 accelerator's place.  Neither may depend on what the accelerator does.
 
 Before the fix of finding 12 (`formal/README.md`), both did.  Credit for a TLP's bytes was owed
-only once the accelerator took the TLP (`dp_pop_tlp` added its length to `credit_owed`), and the
-TLP was judged by the allow-list in the same step (`gov_inbound`), so a refusal left only when the
+only once the accelerator took it (`dp_pop_tlp` added its length to `credit_owed`), and the
+allow-list judged it in the same step (`gov_inbound`), so a refusal left only when the
 accelerator took the request.  The rules now:
 
 * An inbound TLP is judged by the allow-list when it is assembled from the tunnel.  A refused
@@ -28,23 +28,22 @@ accelerator took the request.  The rules now:
 The model takes any interleaving of four events: an arrival (the inner bytes a DATA cell brings,
 and the TLPs it completes, each with whether the queue toward the tunnel has room for a
 refusal), a take by the accelerator, a sealed cell going out, and a restart (`dp_restart`).
-What the host sees is the list of outputs: the credit of each cell, and the refusals queued
-between cells.  Left out: HELLO cells, which return no credit and do not depend on the takes, and
-the check in `unpack` that ends the run when the host guard sends more than its window, which
-reads only the credit returned.  `bytes` in an arrival is what it adds to the credit owed, so the
+The host sees the list of outputs: the credit of each cell, and the refusals queued between
+cells.  Not modeled: HELLO cells, which return no credit and do not depend on the takes, and the
+check in `unpack` that ends the run when the host guard sends more than its window, which reads
+only the credit returned.  `bytes` in an arrival is what it adds to the credit owed, so the
 results hold whether credit is counted as cells are unpacked or as TLPs are completed.
 
-* `takes_invisible`: **the accelerator's takes show the host nothing.**  Two runs with the same
-  arrivals, room, cells and restarts, in the same order, show the host the same outputs,
-  wherever the takes fall and whatever earlier takes left in the local queue.
+* `takes_invisible`: **the accelerator's takes show the host nothing.**  Two runs that differ
+  only in where the takes fall show the host the same outputs, whatever earlier takes left in
+  the local queue.
 * `credit_returned`: every byte that arrives is given back as credit, and no more, at most 255
   units a cell.  So the host guard's window comes back whether or not the accelerator takes
   anything, and the host guard never sees more credit than it spent, which would end the run
   (5.3).
-* `old_rule_takes_signal`: the finding.  Under the old rule the accelerator could choose, cell
-  by cell, whether a unit of credit came back, sending the host one bit per cell that never
-  passed the governor; refusals could be timed the same way.  Under the rule now, every cell
-  returns one unit.
+* `old_rule_takes_signal`: the finding.  Under the old rule the accelerator sent the host one
+  bit per cell that never passed the governor, and could time refusals the same way.  Under the
+  rule now, every cell returns one unit.
 -/
 
 namespace CdsLink.Guard.Inbound
@@ -161,6 +160,8 @@ def run (rule : Rule) : St → List Ev → St × List Out
     let q := run rule p.1 es
     (q.1, p.2 ++ q.2)
 
+/-- Running two sequences of events in turn is the same as running the joined sequence: the
+second starts where the first ended, and the host sees the first's output, then the second's. -/
 theorem run_append (rule : Rule) (s : St) (xs ys : List Ev) :
     run rule s (xs ++ ys) = ((run rule (run rule s xs).1 ys).1, (run rule s xs).2 ++ (run rule (run rule s xs).1 ys).2) := by
   induction xs generalizing s with
@@ -183,6 +184,8 @@ def view : Nat → List Ev → List Out
   | o, .cell :: es => .credit (units o) :: view (o - units o * creditUnit) es
   | _, .restart :: es => view 0 es
 
+/-- Under the rule now, judging the TLPs of one arrival leaves the credit owed unchanged, and the
+host sees of it exactly the refusals that `refusals` lists. -/
 theorem admitAll_spec (s : St) (tlps : List (Tlp × Bool)) :
     (admitAll s tlps).1.owed = s.owed ∧ (admitAll s tlps).2 = refusals tlps := by
   induction tlps generalizing s with
@@ -192,14 +195,13 @@ theorem admitAll_spec (s : St) (tlps : List (Tlp × Bool)) :
     have h1 : (admit s (t, room)).1.owed = s.owed ∧
         (admit s (t, room)).2 = (if !t.allowed && t.nonPosted && room then [.refusal t] else []) := by
       unfold admit
-      by_cases ha : t.allowed = true
-      · by_cases hu : used s.queue + t.bytes ≤ queueBytes <;> simp [ha, hu]
-      · by_cases hn : t.nonPosted = true
-        · cases room <;> simp [ha, hn]
-        · simp [ha, hn]
+      repeat' split
+      all_goals simp_all
     obtain ⟨ih1, ih2⟩ := ih (admit s (t, room)).1
     exact ⟨ih1.trans h1.1, by simp only [admitAll, refusals, ih2, h1.2]⟩
 
+/-- Under the rule now, what the host sees can be computed from the credit owed and the events
+alone, without looking at the local queue. -/
 theorem run_view (s : St) (es : List Ev) : (run .onArrival s es).2 = view s.owed es := by
   induction es generalizing s with
   | nil => rfl
@@ -211,20 +213,20 @@ theorem run_view (s : St) (es : List Ev) : (run .onArrival s es).2 = view s.owed
     | take =>
       simp only [run, step, view]
       split <;> simp [ih]
-    | cell => simp [run, step, view, ih]
-    | restart => simp [run, step, view, ih]
+    | cell | restart => simp [run, step, view, ih]
 
+/-- Removing the accelerator's takes from the events leaves what the host sees unchanged. -/
 theorem view_takes (o : Nat) (es : List Ev) : view o es = view o (es.filter fun e => !e.isTake) := by
   induction es generalizing o with
   | nil => rfl
   | cons e es ih =>
     cases e <;> simp [view, Ev.isTake, ih]
 
-/-- **The accelerator's takes show the host nothing.**  Take two sequences of events whose
-arrivals, room, cells and restarts are the same and in the same order, and which differ only in
-where the accelerator's takes fall.  From two states that owe the same credit, whatever their
-local queues hold, the host sees the same thing: the same credit in every cell and the same
-refusals between the same cells. -/
+/-- **The accelerator's takes show the host nothing.**  Take two sequences of events with the
+same arrivals, room, cells and restarts in the same order, differing only in where the
+accelerator's takes fall.  From two states that owe the same credit, whatever their local queues
+hold, the host sees the same credit in every cell and the same refusals between the same
+cells. -/
 theorem takes_invisible (s s' : St) (hs : s.owed = s'.owed) (es es' : List Ev)
     (h : es.filter (fun e => !e.isTake) = es'.filter (fun e => !e.isTake)) :
     (run .onArrival s es).2 = (run .onArrival s' es').2 := by
@@ -242,11 +244,13 @@ def arrived : List Ev → Nat
   | .arrive b _ :: es => b + arrived es
   | _ :: es => arrived es
 
+/-- The credit in two stretches of output adds up when they are joined. -/
 theorem creditOut_append (a b : List Out) : creditOut (a ++ b) = creditOut a + creditOut b := by
   induction a with
   | nil => simp [creditOut]
   | cons o os ih => cases o <;> simp [creditOut, ih] <;> omega
 
+/-- Refusals carry no credit. -/
 theorem creditOut_refusals (tlps : List (Tlp × Bool)) : creditOut (refusals tlps) = 0 := by
   induction tlps with
   | nil => rfl
@@ -255,20 +259,19 @@ theorem creditOut_refusals (tlps : List (Tlp × Bool)) : creditOut (refusals tlp
     simp only [refusals, creditOut_append, ih]
     split <;> rfl
 
+/-- A cell never returns more credit than is owed, and never more than 255 units. -/
 theorem units_le (o : Nat) : units o * 64 ≤ o ∧ units o ≤ 255 := by
   unfold units creditUnit creditMax
   constructor <;> omega
 
+/-- No credit appears among the refusals of an arrival. -/
 theorem credit_not_mem_refusals (u : Nat) (tlps : List (Tlp × Bool)) : Out.credit u ∉ refusals tlps := by
   induction tlps with
-  | nil => intro h; cases h
+  | nil => simp [refusals]
   | cons x xs ih =>
     obtain ⟨t, room⟩ := x
-    intro h
-    simp only [refusals] at h
-    rcases List.mem_append.mp h with h | h
-    · split at h <;> simp at h
-    · exact ih h
+    simp only [refusals, List.mem_append, not_or]
+    exact ⟨by split <;> simp, ih⟩
 
 /-- **Every byte that arrives is given back as credit, and no more.**  Over a stretch with no
 restart, `64 ×` the units returned plus the bytes still owed are the bytes owed at the start plus
@@ -290,9 +293,7 @@ theorem credit_returned (s : St) (es : List Ev) (hr : Ev.restart ∉ es) :
       rw [h1] at ih1
       dsimp only at ih1
       refine ⟨by omega, fun u hu => ?_⟩
-      rcases List.mem_append.mp hu with hu | hu
-      · exact absurd hu (credit_not_mem_refusals u tlps)
-      · exact ih2 u hu
+      exact ih2 u ((List.mem_append.mp hu).resolve_left (credit_not_mem_refusals u tlps))
     | take =>
       obtain ⟨ih1, ih2⟩ := ih (step .onArrival s .take).1 hr'
       have ho : (step .onArrival s .take).1.owed = s.owed ∧ (step .onArrival s .take).2 = [] := by
@@ -305,8 +306,8 @@ theorem credit_returned (s : St) (es : List Ev) (hr : Ev.restart ∉ es) :
       have hu := units_le s.owed
       simp only [run, step, creditOut, arrived, List.cons_append, List.nil_append,
         List.mem_cons, Out.credit.injEq, creditUnit, creditMax] at ih1 ih2 ⊢
-      refine ⟨by rw [Nat.mul_add]; omega, fun u hu' => ?_⟩
-      rcases hu' with rfl | hu'
+      refine ⟨by rw [Nat.mul_add]; omega, ?_⟩
+      rintro u (rfl | hu')
       · exact hu.2
       · exact ih2 u hu'
     | restart => exact absurd (List.mem_cons_self ..) hr
@@ -326,6 +327,9 @@ def round (b : Bool) : List Ev := .arrive 64 [(write, true)] :: (if b then [.tak
 /-- The whole signal, one round per bit. -/
 def signal (bits : List Bool) : List Ev := bits.flatMap round
 
+/-- Under the old rule, one round showed the host one bit: the cell returned one unit of credit
+if the accelerator took a write, and none if it did not.  The round left nothing owed and only
+writes queued, so the next round could do the same. -/
 theorem round_old (b : Bool) (s : St) (ho : s.owed = 0) (hq : ∀ t ∈ s.queue, t = write) :
     (run .onTake s (round b)).2 = [.credit (if b then 1 else 0)] ∧ (run .onTake s (round b)).1.owed = 0 ∧
       ∀ t ∈ (run .onTake s (round b)).1.queue, t = write := by
@@ -335,9 +339,7 @@ theorem round_old (b : Bool) (s : St) (ho : s.owed = 0) (hq : ∀ t ∈ s.queue,
     simp only [round, run, step, units, ho, creditUnit, creditMax, Bool.false_eq_true, ite_false]
     refine ⟨rfl, rfl, fun t ht => ?_⟩
     simp only [List.map_cons, List.map_nil, List.mem_append, List.mem_singleton] at ht
-    rcases ht with ht | ht
-    · exact hq t ht
-    · exact ht
+    exact ht.elim (hq t) id
   | true =>
     -- the take finds a write at the head of the queue
     cases hsq : s.queue with
@@ -352,10 +354,10 @@ theorem round_old (b : Bool) (s : St) (ho : s.owed = 0) (hq : ∀ t ∈ s.queue,
         ite_true, units, ho, creditUnit, creditMax]
       refine ⟨rfl, rfl, fun t ht => ?_⟩
       simp only [List.mem_append, List.mem_singleton] at ht
-      rcases ht with ht | ht
-      · exact hq t (by rw [hsq]; exact List.mem_cons_of_mem _ ht)
-      · exact ht
+      exact ht.elim (fun ht => hq t (by rw [hsq]; exact List.mem_cons_of_mem _ ht)) id
 
+/-- **The finding: under the old rule the accelerator could signal the host.**  By taking or not
+taking a write before each cell, it made the credit in the cells spell out any bits it chose. -/
 theorem signal_old (bits : List Bool) :
     ∀ s : St, s.owed = 0 → (∀ t ∈ s.queue, t = write) →
       (run .onTake s (signal bits)).2 = bits.map fun b => .credit (if b then 1 else 0) := by
@@ -364,22 +366,20 @@ theorem signal_old (bits : List Bool) :
   | cons b bits ih =>
     intro s ho hq
     obtain ⟨h1, h2, h3⟩ := round_old b s ho hq
-    have hs : signal (b :: bits) = round b ++ signal bits := by simp [signal]
-    rw [hs, run_append, h1, ih _ h2 h3]
+    rw [show signal (b :: bits) = round b ++ signal bits from rfl, run_append, h1, ih _ h2 h3]
     rfl
 
+/-- **Under the rule now the same signal shows nothing**: every cell returns one unit of credit,
+whatever the bits. -/
 theorem signal_now (bits : List Bool) :
     (run .onArrival St.init (signal bits)).2 = bits.map fun _ => .credit 1 := by
   rw [run_view]
-  suffices h : ∀ o, o = 0 → view o (signal bits) = bits.map fun _ => .credit 1 from h _ rfl
+  show view 0 (signal bits) = _
   induction bits with
-  | nil => intro _ _; rfl
+  | nil => rfl
   | cons b bits ih =>
-    intro o ho
-    subst ho
-    have hs : signal (b :: bits) = round b ++ signal bits := by simp [signal]
-    rw [hs]
-    cases b <;> simp [round, view, refusals, write, units, creditUnit, creditMax] <;> exact ih 0 rfl
+    rw [show signal (b :: bits) = round b ++ signal bits from rfl]
+    cases b <;> simp [round, view, refusals, write, units, creditUnit, creditMax] <;> exact ih
 
 /-- **Finding 12: under the old rule the accelerator's takes signal the host.**  With the host
 sending one 64-byte write per cell, the arrivals and cells are the same whatever the
