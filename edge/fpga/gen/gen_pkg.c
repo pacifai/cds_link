@@ -5,8 +5,8 @@
  * A package is for one end of the link at one pair of packet rates.  TX_
  * constants describe the channel that end sends, RX_ constants the channel it
  * receives, worked out as peer_start() does.  The rest come from constants.h,
- * exchange.h, schedule.h, kdf.h and the primitives' headers.  Compiling this file also checks every
- * _Static_assert in those headers.
+ * exchange.h, schedule.h, kdf.h, wire.h and the primitives' headers.
+ * Compiling this file also checks every _Static_assert in those headers.
  *
  * It refuses (exit status 1) any configuration that peer_start() refuses, and
  * any packet rate at which the largest snapshot could not cross its link in
@@ -37,6 +37,7 @@
 #include "sha256.h"
 #include "schedule.h"
 #include "session.h"
+#include "wire.h"
 
 /* Prints one line of the package: type, name, value, and a comment if there is one. */
 static void line(const char *type, const char *name, const char *value, const char *comment)
@@ -205,16 +206,27 @@ int main(int argc, char **argv)
     put("RUN_ID_BYTES", RUN_ID_BYTES, "");
     put("COUNTER_BYTES", COUNTER_BYTES, "");
     put("TAG_BYTES", TAG_BYTES, "the AEAD's tag");
+    put("RESERVED_BYTES", RESERVED_BYTES, "always 0");
+    put("RESERVED2_BYTES", RESERVED2_BYTES, "always 0");
     put("OFFSET_VERSION", OFFSET_VERSION, "");
-    put("OFFSET_RESERVED", OFFSET_RESERVED, "3 bytes, always 0");
+    put("OFFSET_RESERVED", OFFSET_RESERVED, "");
     put("OFFSET_RUN_ID", OFFSET_RUN_ID, "");
     put("OFFSET_COUNTER", OFFSET_COUNTER, "");
-    put("OFFSET_RESERVED2", OFFSET_RESERVED2, "4 bytes, always 0");
-    put("HEADER_BYTES", HEADER_BYTES, "also the AEAD's associated data");
+    put("OFFSET_RESERVED2", OFFSET_RESERVED2, "");
+    put("HEADER_BYTES", HEADER_BYTES, "");
+    put("OFFSET_CIPHERTEXT", OFFSET_CIPHERTEXT, "the sealed symbol follows the header");
+    put("AAD_BYTES", AAD_BYTES, "the AEAD's associated data is the header");
     put("OVERHEAD_BYTES", OVERHEAD_BYTES, "header and tag");
 
+    section("What wire_unpack_header returns (wire.h, wire_result_t)");
+    put("WIRE_OK", WIRE_OK, "");
+    put("WIRE_WRONG_SIZE", WIRE_WRONG_SIZE, "not exactly the channel's packet size");
+    put("WIRE_BAD_VERSION", WIRE_BAD_VERSION, "byte 0 is not WIRE_VERSION");
+    put("WIRE_BAD_RESERVED", WIRE_BAD_RESERVED, "a reserved byte is not zero");
+
     section("The symbol (PROTOCOL-edge.md 1)");
-    put("SYMBOL_HEADER_BYTES", SYMBOL_HEADER_BYTES, "length (2), type (1)");
+    put("SYMBOL_LENGTH_BYTES", SYMBOL_LENGTH_BYTES, "the length field, big-endian");
+    put("SYMBOL_HEADER_BYTES", SYMBOL_HEADER_BYTES, "length, then type (1)");
     put("T_APP", T_APP, "type: application data");
     put("T_KEY", T_KEY, "type: a key frame");
     put("T_DUMMY", T_DUMMY, "type: a decoy");

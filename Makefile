@@ -54,7 +54,7 @@
 #   make fpga-pkg    regenerate the FPGA's RTL package (edge/fpga/rtl/pkg/cds_edge_pkg.sv) from the C headers;
 #                    `make fpga-pkg-check` fails if the committed package is out of date
 #   make fpga-sim    the FPGA's checks and Verilator tests (edge/fpga/README.md): the package check,
-#                    lint, then each RTL module of edge/fpga/rtl/prim against the C it copies, and a
+#                    lint, then each written RTL module of edge/fpga/rtl against the C it copies, and a
 #                    summary report like `make tests`'.  Needs Verilator, on PATH or in ~/homebrew/bin
 #                    (VERILATOR=...); part of `make tests`
 #   make fpga-sync   each RTL module whose copied C file has changed since the module was last checked

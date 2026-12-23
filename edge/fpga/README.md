@@ -16,10 +16,10 @@ Two other documents go with this one:
 
 | Path | What it holds |
 | --- | --- |
-| `rtl/` | The RTL. `rtl/pkg` holds the generated package of constants, and `rtl/prim` the primitives: the cipher, the hashes and the Reed-Solomon code. The other folders hold the rest of the design. |
+| `rtl/` | The RTL. `rtl/pkg` holds the generated package of constants, `rtl/prim` the primitives (the cipher, the hashes and the Reed-Solomon code), and `rtl/wire` the packet format. The other folders hold the rest of the design. |
 | `gen/` | `gen_pkg.c`, the C program that prints the package of constants from the C headers. |
 | `sim/` | The testbenches, `tb_NAME.cpp`, and `tb_common.h`, which they share. Builds go to `sim/obj/`. |
-| `board/zcu106/` | The Phase 1 Vivado checks: the transceiver clocks (decision 19), and each primitive built on the ZCU106's part ([board/zcu106/README.md](board/zcu106/README.md)). |
+| `board/zcu106/` | The Vivado checks: the transceiver clocks (decision 19), and each primitive built on the ZCU106's part ([board/zcu106/README.md](board/zcu106/README.md)). |
 | `ref/` | RTL written by others, used only in simulation as a second check ([ref/README.md](ref/README.md)). |
 | `SYNC`, `sync.sh` | The record of which C each module copies, and the script that compares that record with the current C. |
 | `Makefile` | The commands described below. |
@@ -110,14 +110,14 @@ package is regenerated, for example `PKG_ARGS="--role external --pps 2000 --peer
 - **Verilator** is the one on `PATH`, or else `~/homebrew/bin/verilator`. `VERILATOR=...` names
   another.
 - **Verible** is the one on `PATH`, or else `~/homebrew/bin/verible-verilog-format`.
-  `VERIBLE=...` names another. It checks `rtl/prim/*.sv` and the wrappers in `ref/`, one file at
-  a time. It is optional: without it, the format check prints that it was skipped.
+  `VERIBLE=...` names another. It checks the RTL (not the generated package) and the wrappers in
+  `ref/`, one file at a time. It is optional: without it, the format check prints that it was skipped.
 
 ### What a testbench does
 
 A testbench is one program that compares a module with the C it copies. It is built from the
 module, from `sim/tb_NAME.cpp`, and from the C files it compares with, which come from
-`core/primitives/src` and are compiled as C. It can also include the test vectors in
+`core/primitives/src` and `edge/src` and are compiled as C. It can also include the test vectors in
 `core/primitives/tests/vectors/`.
 
 Its output has the form of the C test programs:
@@ -248,27 +248,43 @@ the Makefile writes in `sim/obj/`:
 
 ## From the C to the RTL
 
-The table lists the modules written so far, all in `rtl/prim`. For each it gives the C functions
-the module copies and the testbench that compares the two.
+The table lists the modules written so far. For each it gives the C functions the module copies
+and the testbench that compares the two. The C files of the primitives are in
+`core/primitives/src`, and `wire.c` is in `edge/src`.
 
-| Module (`rtl/prim`) | C functions it copies | Testbench | Status |
+| Module | C functions it copies | Testbench | Status |
 | --- | --- | --- | --- |
-| `gf256_pkg.sv` | `gf256.c`: `gf256_init`, `gf_mul_bitwise`, `gf_mul_add_row`, `gf_inv`; `rs.c`: the Cauchy entry of `rs_init` | through `tb_gf256_mul.cpp`, `tb_rs_encode_add.cpp`, `tb_rs_decode.cpp` | written |
-| `gf256_mul.sv` | `gf256.c`: `gf_mul_bitwise` (through `gf256_pkg`) | `tb_gf256_mul.cpp` | written |
-| `ram.sv` | none: the memory that holds what the C keeps in arrays | `tb_ram.cpp` | written |
-| `chacha20_block.sv` | `chacha20.c`: `chacha20_block` | `tb_chacha20_block.cpp` | written |
-| `poly1305.sv` | `poly1305.c`: `poly1305_init`, `absorb`, `poly1305_update`, `poly1305_final` | `tb_poly1305.cpp` | written |
-| `aead_chacha20poly1305.sv` | `chacha20poly1305.c`: `compute_tag`, `chacha20poly1305_seal`, `chacha20poly1305_open`; `chacha20.c`: `chacha20_xor` | `tb_aead_chacha20poly1305.cpp` | written |
-| `sha256.sv` | `sha256.c`: `compress`, `sha256_init`, `sha256_update`, `sha256_final` | `tb_sha256.cpp` | written |
-| `hkdf_sha256.sv` | `hmac_sha256.c`: `hmac_sha256_init`, `hmac_sha256_update`, `hmac_sha256_final`; `hkdf_sha256.c`: `hkdf_sha256` | `tb_hkdf_sha256.cpp` | written |
-| `rs_encode_add.sv` | `rs.c`: `rs_init`, `rs_encode_add`; `gf256.c`: `gf_mul_add_row` | `tb_rs_encode_add.cpp` | written |
-| `rs_decode.sv` | `rs.c`: `rs_init`, `rs_decode`, `invert`, `copy_source`; `gf256.c`: `gf_mul_add_row`, `gf_inv` | `tb_rs_decode.cpp` | written |
+| `prim/gf256_pkg.sv` | `gf256.c`: `gf256_init`, `gf_mul_bitwise`, `gf_mul_add_row`, `gf_inv`; `rs.c`: the Cauchy entry of `rs_init` | through `tb_gf256_mul.cpp`, `tb_rs_encode_add.cpp`, `tb_rs_decode.cpp` | written |
+| `prim/gf256_mul.sv` | `gf256.c`: `gf_mul_bitwise` (through `gf256_pkg`) | `tb_gf256_mul.cpp` | written |
+| `prim/ram.sv` | none: the memory that holds what the C keeps in arrays | `tb_ram.cpp` | written |
+| `prim/chacha20_block.sv` | `chacha20.c`: `chacha20_block` | `tb_chacha20_block.cpp` | written |
+| `prim/poly1305.sv` | `poly1305.c`: `poly1305_init`, `absorb`, `poly1305_update`, `poly1305_final` | `tb_poly1305.cpp` | written |
+| `prim/aead_chacha20poly1305.sv` | `chacha20poly1305.c`: `compute_tag`, `chacha20poly1305_seal`, `chacha20poly1305_open`; `chacha20.c`: `chacha20_xor` | `tb_aead_chacha20poly1305.cpp` | written |
+| `prim/sha256.sv` | `sha256.c`: `compress`, `sha256_init`, `sha256_update`, `sha256_final` | `tb_sha256.cpp` | written |
+| `prim/hkdf_sha256.sv` | `hmac_sha256.c`: `hmac_sha256_init`, `hmac_sha256_update`, `hmac_sha256_final`; `hkdf_sha256.c`: `hkdf_sha256` | `tb_hkdf_sha256.cpp` | written |
+| `prim/rs_encode_add.sv` | `rs.c`: `rs_init`, `rs_encode_add`; `gf256.c`: `gf_mul_add_row` | `tb_rs_encode_add.cpp` | written |
+| `prim/rs_decode.sv` | `rs.c`: `rs_init`, `rs_decode`, `invert`, `copy_source`; `gf256.c`: `gf_mul_add_row`, `gf_inv` | `tb_rs_decode.cpp` | written |
+| `wire/wire_pack_header.sv` | `wire.c`: `wire_pack_header` | `tb_wire_pack_header.cpp` | written |
+| `wire/wire_unpack_header.sv` | `wire.c`: `wire_unpack_header` | `tb_wire_unpack_header.cpp` | written |
+| `wire/symbol_make.sv` | `wire.c`: `symbol_make` | `tb_symbol_make.cpp` | written |
+| `wire/symbol_parse.sv` | `wire.c`: `symbol_parse` | `tb_symbol_parse.cpp` | written |
+| `wire/wire_seal.sv` | `wire.c`: `wire_seal`; `kdf.c`: `nonce_from_counter` | `tb_wire_seal.cpp` | written |
+| `wire/wire_open.sv` | `wire.c`: `wire_open`; `kdf.c`: `nonce_from_counter` | `tb_wire_open.cpp` | written |
 
 The two Reed-Solomon modules are each built and tested twice. The link's two channels have
 different block sizes. By default `rs_encode_add.sv` is built at the block size of the channel
 this end sends, and `rs_decode.sv` at that of the channel it receives. The other end of the link
 uses them the other way round, so each is also built at the other channel's block size:
 `rs_encode_add_rx` and `rs_decode_tx` are those second builds.
+
+The modules of `rtl/wire` that depend on a channel's size are built and tested twice in the same
+way. `symbol_make.sv` and `wire_seal.sv` are built by default at the symbol size of the channel
+this end sends, and `wire_unpack_header.sv`, `symbol_parse.sv` and `wire_open.sv` at the sizes of
+the channel it receives. The second builds are `symbol_make_rx`, `wire_seal_rx`,
+`wire_unpack_header_tx`, `symbol_parse_tx` and `wire_open_tx`. `wire_seal.sv` and `wire_open.sv`
+have a third build each, `wire_seal_py` and `wire_open_py`, at the size of the one packet that the
+Python reference sealed for the tests (a symbol of 64 bytes): there the module must produce, and
+open, the Python's bytes.
 
 ## Differences from the C
 
@@ -359,3 +375,50 @@ here. Most are of five kinds:
 - Each step handles a word: one cycle for the `memset` and three for `gf_mul_add_row`, because
   the symbol memory has one address.
 - Bytes past `length` are not written.
+
+**`wire_pack_header.sv`**
+
+- It is combinational, and `out` is a signal of 32 bytes.
+
+**`wire_unpack_header.sv`**
+
+- It is combinational, and `packet` is a signal of the packet's first 32 bytes.
+- `packet_bytes` is the parameter `PACKET_BYTES`.
+- `header_run_id` and `header_counter` always hold the packet's bytes. The C leaves `header`
+  untouched when it rejects a packet.
+
+**`symbol_make.sv`**
+
+- `payload_bytes` is the parameter `PAYLOAD_BYTES`.
+- One pass writes a word of the symbol in each cycle. In the C, the header, the data and the
+  padding are written one after the other.
+- A word of the body that holds no data is not read. Bytes past `PAYLOAD_BYTES` are not written.
+- `type` is `symbol_type`, because `type` is a keyword.
+
+**`symbol_parse.sv`**
+
+- It is combinational, and `symbol` is a signal of the symbol's first three bytes.
+- `payload_bytes` is the parameter `PAYLOAD_BYTES`.
+- There is no `body` output: the data starts at byte `SYMBOL_HEADER_BYTES` of the symbol.
+- `symbol_type` and `length` always hold the symbol's bytes. The C leaves its outputs untouched
+  when it returns false.
+- `type` is `symbol_type`, because `type` is a keyword.
+
+**`wire_seal.sv`**
+
+- The packet is in three pieces: `header` and `tag` are output registers, and the symbol is
+  encrypted in place, in its memory. In the C the packet is one buffer.
+- `payload_bytes` is the parameter `PAYLOAD_BYTES`.
+- The AEAD reads the associated data from `header`.
+
+**`wire_open.sv`**
+
+- The packet arrives in three pieces: `packet_header` and `packet_tag` are inputs, and the
+  encrypted symbol is written to a memory through the module, where it is decrypted in place.
+- The C writes zeros to `symbol` when a packet fails. Here the memory keeps the encrypted bytes
+  but cannot be read: only this module reaches it, and its read port gives zeros unless the
+  packet in the memory authenticated. So a caller sees what the C's caller sees.
+- The read port also gives zeros before the first packet, while the module is busy, once a word
+  of the next packet has been written, and for a word past the symbol.
+- `packet_bytes` is the parameter `PACKET_BYTES`.
+- The AEAD reads the associated data from a copy of `packet_header` taken at start.

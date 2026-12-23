@@ -2,9 +2,9 @@
 #
 #   make pkg        regenerate rtl/pkg/cds_edge_pkg.sv from the C (gen/gen_pkg.c)
 #   make pkg-check  fail if the committed package differs from a fresh one
-#   make lint       verilator --lint-only -Wall on each written module of rtl/prim, one at a time
-#   make format     check the formatting of rtl/prim/*.sv and of the wrappers in ref/ with Verible;
-#                   skipped if Verible is not installed
+#   make lint       verilator --lint-only -Wall on each written module of rtl/, one at a time
+#   make format     check the formatting of the RTL (not the generated package) and of the wrappers
+#                   in ref/ with Verible; skipped if Verible is not installed
 #   make sim        pkg-check, lint and format, then build and run every testbench, each even when one
 #                   before it failed; ends with a summary report like `make tests`' (logs in sim/obj/logs)
 #   make sim-NAME   build and run one testbench, sim/tb_NAME.cpp (e.g. make sim-gf256_mul)
@@ -16,10 +16,10 @@
 #
 # Verilator is the one on PATH, else $(HOME)/homebrew/bin/verilator; VERILATOR=... names another.
 # Each testbench is built under sim/obj/NAME from its RTL (RTL_NAME, under rtl/), the C files it
-# compares with (C_NAME, under core/primitives/src, compiled as C) and sim/tb_NAME.cpp.  A
-# testbench not yet written is skipped, as is the lint of a module whose file says "Not yet written".
-# rs_encode_add_rx and rs_decode_tx build the Reed-Solomon modules a second time, at the block size
-# of the other channel, as the other end of the link uses them.
+# compares with (C_NAME, under core/primitives/src, and EDGE_C_NAME, under edge/src, compiled as C)
+# and sim/tb_NAME.cpp.  A testbench not yet written is skipped, as is the lint of a module whose
+# file says "Not yet written".  A NAME that ends in _rx or _tx builds a module a second time, at the
+# size of the other channel, as the other end of the link uses it.
 
 CC      = cc
 CFLAGS  = -std=c11 -O2 -Wall -Wextra -I../include -I../../core/include -I../../core/primitives/include
@@ -52,9 +52,10 @@ $(LIBCRYPTO): force
 force:
 
 # ---------------------------------------------------------------------------------------------------
-# Testbenches.  Each NAME is a module of rtl/prim and a testbench sim/tb_NAME.cpp.  RTL_NAME lists its
+# Testbenches.  Each NAME is a module of rtl/ and a testbench sim/tb_NAME.cpp.  RTL_NAME lists its
 # SystemVerilog files in compile order (packages first), C_NAME the C files of core/primitives/src it
-# calls, VFLAGS_NAME extra Verilator options (also used by lint) and TBFLAGS_NAME extra C++ flags.
+# calls, EDGE_C_NAME those of edge/src, VFLAGS_NAME extra Verilator options (also used by lint) and
+# TBFLAGS_NAME extra C++ flags.
 # When NAME is a second build of a module, TOP_NAME names that module, and the testbench is that
 # module's, sim/tb_MODULE.cpp.
 
@@ -65,7 +66,10 @@ OBJ     = sim/obj
 PKG_SV  = pkg/cds_edge_pkg.sv
 
 TESTBENCHES = gf256_mul ram chacha20_block chacha20_block_ref poly1305 poly1305_ref aead_chacha20poly1305 \
-              sha256 sha256_ref hkdf_sha256 rs_encode_add rs_decode rs_encode_add_rx rs_decode_tx
+              sha256 sha256_ref hkdf_sha256 rs_encode_add rs_decode rs_encode_add_rx rs_decode_tx \
+              wire_pack_header wire_unpack_header wire_unpack_header_tx \
+              symbol_make symbol_make_rx symbol_parse symbol_parse_tx \
+              wire_seal wire_seal_rx wire_seal_py wire_open wire_open_tx wire_open_py
 
 # The value of a constant of the generated package, e.g. $(call pkg_value,RX_K).
 pkg_value = $(or $(shell sed -n 's/^ *localparam int unsigned *$(1) *= *\([0-9][0-9]*\);.*/\1/p' $(PKG)), \
@@ -131,13 +135,107 @@ RTL_rs_decode_tx          = $(RTL_rs_decode)
 C_rs_decode_tx            = $(C_rs_decode)
 VFLAGS_rs_decode_tx       = -GK=$(call pkg_value,TX_K) -GR=$(call pkg_value,TX_R)
 
+# The packet's header and the symbol inside it (rtl/wire), against edge/src/wire.c.  wire.c also seals
+# and opens, so it needs the AEAD and nonce_from_counter of kdf.c, and kdf.c what hkdf_sha256 lists.
+C_WIRE                    = chacha20.c poly1305.c chacha20poly1305.c $(C_hkdf_sha256)
+
+RTL_wire_pack_header      = $(PKG_SV) wire/wire_pack_header.sv
+C_wire_pack_header        = $(C_WIRE)
+EDGE_C_wire_pack_header   = wire.c
+
+RTL_wire_unpack_header    = $(PKG_SV) wire/wire_unpack_header.sv
+C_wire_unpack_header      = $(C_WIRE)
+EDGE_C_wire_unpack_header = wire.c
+
+RTL_symbol_make           = $(PKG_SV) wire/symbol_make.sv
+C_symbol_make             = $(C_WIRE)
+EDGE_C_symbol_make        = wire.c
+
+RTL_symbol_parse          = $(PKG_SV) wire/symbol_parse.sv
+C_symbol_parse            = $(C_WIRE)
+EDGE_C_symbol_parse       = wire.c
+
+RTL_AEAD                  = prim/chacha20_block.sv prim/poly1305.sv prim/aead_chacha20poly1305.sv
+RTL_wire_seal             = $(PKG_SV) $(RTL_AEAD) wire/wire_pack_header.sv wire/wire_seal.sv
+C_wire_seal               = $(C_WIRE)
+EDGE_C_wire_seal          = wire.c
+
+RTL_wire_open             = $(PKG_SV) $(RTL_AEAD) wire/wire_open.sv
+C_wire_open               = $(C_WIRE)
+EDGE_C_wire_open          = wire.c
+
+# The defaults are this end's: wire_unpack_header, symbol_parse and wire_open at the size of the
+# channel it receives, symbol_make and wire_seal at the size of the channel it sends.  Each is also
+# built at the other size.  (wire_pack_header has no size.)  wire_seal and wire_open are built a
+# third time, as wire_seal_py and wire_open_py, at the size of the packet the Python sealed
+# (aead_vectors.h: a symbol of 64 bytes).  A testbench is given its build's size as PACKET_BYTES or
+# PAYLOAD_BYTES.
+PY_PAYLOAD_BYTES          = 64
+PY_PACKET_BYTES           = $(shell expr $(PY_PAYLOAD_BYTES) + $(call pkg_value,OVERHEAD_BYTES))
+TBFLAGS_wire_unpack_header    = -DPACKET_BYTES=$(call pkg_value,RX_PACKET_BYTES)
+TBFLAGS_symbol_make           = -DPAYLOAD_BYTES=$(call pkg_value,TX_PAYLOAD_BYTES)
+TBFLAGS_symbol_parse          = -DPAYLOAD_BYTES=$(call pkg_value,RX_PAYLOAD_BYTES)
+
+TOP_wire_unpack_header_tx     = wire_unpack_header
+RTL_wire_unpack_header_tx     = $(RTL_wire_unpack_header)
+C_wire_unpack_header_tx       = $(C_wire_unpack_header)
+EDGE_C_wire_unpack_header_tx  = $(EDGE_C_wire_unpack_header)
+VFLAGS_wire_unpack_header_tx  = -GPACKET_BYTES=$(call pkg_value,TX_PACKET_BYTES)
+TBFLAGS_wire_unpack_header_tx = -DPACKET_BYTES=$(call pkg_value,TX_PACKET_BYTES)
+
+TOP_symbol_make_rx            = symbol_make
+RTL_symbol_make_rx            = $(RTL_symbol_make)
+C_symbol_make_rx              = $(C_symbol_make)
+EDGE_C_symbol_make_rx         = $(EDGE_C_symbol_make)
+VFLAGS_symbol_make_rx         = -GPAYLOAD_BYTES=$(call pkg_value,RX_PAYLOAD_BYTES)
+TBFLAGS_symbol_make_rx        = -DPAYLOAD_BYTES=$(call pkg_value,RX_PAYLOAD_BYTES)
+
+TOP_symbol_parse_tx           = symbol_parse
+RTL_symbol_parse_tx           = $(RTL_symbol_parse)
+C_symbol_parse_tx             = $(C_symbol_parse)
+EDGE_C_symbol_parse_tx        = $(EDGE_C_symbol_parse)
+VFLAGS_symbol_parse_tx        = -GPAYLOAD_BYTES=$(call pkg_value,TX_PAYLOAD_BYTES)
+TBFLAGS_symbol_parse_tx       = -DPAYLOAD_BYTES=$(call pkg_value,TX_PAYLOAD_BYTES)
+
+TBFLAGS_wire_seal = -DPAYLOAD_BYTES=$(call pkg_value,TX_PAYLOAD_BYTES)
+TBFLAGS_wire_open = -DPACKET_BYTES=$(call pkg_value,RX_PACKET_BYTES)
+
+TOP_wire_seal_rx = wire_seal
+RTL_wire_seal_rx = $(RTL_wire_seal)
+C_wire_seal_rx = $(C_wire_seal)
+EDGE_C_wire_seal_rx = $(EDGE_C_wire_seal)
+VFLAGS_wire_seal_rx = -GPAYLOAD_BYTES=$(call pkg_value,RX_PAYLOAD_BYTES)
+TBFLAGS_wire_seal_rx = -DPAYLOAD_BYTES=$(call pkg_value,RX_PAYLOAD_BYTES)
+
+TOP_wire_seal_py = wire_seal
+RTL_wire_seal_py = $(RTL_wire_seal)
+C_wire_seal_py = $(C_wire_seal)
+EDGE_C_wire_seal_py = $(EDGE_C_wire_seal)
+VFLAGS_wire_seal_py = -GPAYLOAD_BYTES=$(PY_PAYLOAD_BYTES)
+TBFLAGS_wire_seal_py = -DPAYLOAD_BYTES=$(PY_PAYLOAD_BYTES)
+
+TOP_wire_open_tx = wire_open
+RTL_wire_open_tx = $(RTL_wire_open)
+C_wire_open_tx = $(C_wire_open)
+EDGE_C_wire_open_tx = $(EDGE_C_wire_open)
+VFLAGS_wire_open_tx = -GPACKET_BYTES=$(call pkg_value,TX_PACKET_BYTES)
+TBFLAGS_wire_open_tx = -DPACKET_BYTES=$(call pkg_value,TX_PACKET_BYTES)
+
+TOP_wire_open_py = wire_open
+RTL_wire_open_py = $(RTL_wire_open)
+C_wire_open_py = $(C_wire_open)
+EDGE_C_wire_open_py = $(EDGE_C_wire_open)
+VFLAGS_wire_open_py = -GPACKET_BYTES=$(PY_PACKET_BYTES)
+TBFLAGS_wire_open_py = -DPACKET_BYTES=$(PY_PACKET_BYTES)
+
 # The generated package holds every constant and each module uses a few, so its unused parameters are
 # not warned about.  The vendored reference cores of ref/ (ref/README.md) are not linted at all: they
 # are others' code, used only in simulation.  This Verilator configuration file is the only waiver.
 VLT = $(OBJ)/cds_edge_pkg.vlt
 
 # A C++ testbench includes the C headers, tb_common.h and the vectors (vectors/NAME_vectors.h).
-TB_CXXFLAGS = -I$(CURDIR)/sim -I$(CURDIR)/$(PRIM)/include -I$(CURDIR)/$(PRIM)/tests
+TB_CXXFLAGS = -I$(CURDIR)/sim -I$(CURDIR)/$(PRIM)/include -I$(CURDIR)/$(PRIM)/tests -I$(CURDIR)/../include \
+              -I$(CURDIR)/../../core/include
 C_CFLAGS    = -std=c11 -O2 -Wall -Wextra -I$(PRIM)/include -I$(PRIM)/tests
 PRIM_HEADERS = $(wildcard $(PRIM)/include/*.h)
 PRIM_VECTORS = $(wildcard $(PRIM)/tests/vectors/*.h)
@@ -151,10 +249,11 @@ $(VLT): Makefile
 	@printf '%s\n' '`verilator_config' 'lint_off -rule UNUSEDPARAM -file "*cds_edge_pkg.sv"' \
 	    'lint_off -file "*/ref/secworks_*"' > $@
 
-# One testbench's module: skipped while its file says "Not yet written", else linted with the files
-# and parameters of that build.
+# One testbench's module: skipped while its file (the one of RTL_NAME named after the module) says
+# "Not yet written", else linted with the files and parameters of that build.
 define lint_one
-	if grep -qs "Not yet written" rtl/prim/$(or $(TOP_$(1)),$(1)).sv; then echo "lint $(1): skipped, not yet written"; \
+	if grep -qs "Not yet written" $(filter %/$(or $(TOP_$(1)),$(1)).sv,$(addprefix rtl/,$(RTL_$(1)))) /dev/null; \
+	then echo "lint $(1): skipped, not yet written"; \
 	elif "$(VERILATOR)" --lint-only -Wall --quiet --top-module $(or $(TOP_$(1)),$(1)) $(VFLAGS_$(1)) $(VLT) \
 	    $(addprefix rtl/,$(RTL_$(1))); \
 	then echo "lint $(1): ok"; else echo "lint $(1): FAILED"; status=1; fi;
@@ -168,13 +267,13 @@ lint: verilator-check $(VLT)
 # checked too; the vendored cores are not.
 VERIBLE      ?= $(shell command -v verible-verilog-format 2>/dev/null || echo $(HOME)/homebrew/bin/verible-verilog-format)
 VERIBLE_FLAGS = --indentation_spaces=4 --column_limit=110
-FORMAT_FILES  = $(wildcard rtl/prim/*.sv ref/*.sv)
+FORMAT_FILES  = $(filter-out rtl/pkg/%,$(wildcard rtl/*/*.sv)) $(wildcard ref/*.sv)
 
 format:
 	@if [ -x "$(VERIBLE)" ]; then status=0; \
 	    for f in $(FORMAT_FILES); do "$(VERIBLE)" --verify $(VERIBLE_FLAGS) "$$f" >/dev/null 2>&1 || \
 	        { echo "format: $$f is not formatted (see: $(VERIBLE) $(VERIBLE_FLAGS) $$f | diff $$f -)"; status=1; }; \
-	    done; [ $$status -eq 0 ] && echo "format: rtl/prim and ref are formatted"; exit $$status; \
+	    done; [ $$status -eq 0 ] && echo "format: rtl and ref are formatted"; exit $$status; \
 	else echo "format: skipped, Verible (verible-verilog-format) is not installed"; fi
 
 # Each step of `make sim` runs even when one before it failed, with its output, exit status and time
@@ -197,16 +296,21 @@ sim-%: verilator-check
 	    $(MAKE) --no-print-directory $(OBJ)/$*/tb && echo "#### sim-$*" && ./$(OBJ)/$*/tb; \
 	else echo "sim-$*: skipped, sim/tb_$(or $(TOP_$*),$*).cpp not yet written"; fi
 
-# The C files that the testbenches compare with, compiled as C and shared by every testbench.
+# The C files that the testbenches compare with, compiled as C and shared by every testbench: those
+# of core/primitives/src in sim/obj/c, those of edge/src in sim/obj/c/edge.
 # `c_objects NAME` lists the object files of one testbench.
-c_objects = $(addprefix $(OBJ)/c/,$(patsubst %.c,%.o,$(C_$(1))))
+c_objects = $(addprefix $(OBJ)/c/,$(patsubst %.c,%.o,$(C_$(1)))) \
+            $(addprefix $(OBJ)/c/edge/,$(patsubst %.c,%.o,$(EDGE_C_$(1))))
 $(OBJ)/c/%.o: $(PRIM)/src/%.c $(PRIM_HEADERS)
 	@mkdir -p $(OBJ)/c
 	$(CC) $(C_CFLAGS) -c $< -o $@
+$(OBJ)/c/edge/%.o: ../src/%.c $(HEADERS)
+	@mkdir -p $(OBJ)/c/edge
+	$(CC) $(CFLAGS) -c $< -o $@
 
 .SECONDEXPANSION:
 $(OBJ)/%/tb: $$(addprefix rtl/,$$(RTL_$$*)) sim/tb_$$(or $$(TOP_$$*),$$*).cpp sim/tb_common.h \
-             $$(call c_objects,$$*) $(PRIM_HEADERS) $(PRIM_VECTORS) $(VLT) Makefile
+             $$(call c_objects,$$*) $(HEADERS) $(PRIM_VECTORS) $(VLT) Makefile
 	"$(VERILATOR)" --cc --exe --build -j 0 -Wall --assert --quiet -MAKEFLAGS -s \
 	    --top-module $(or $(TOP_$*),$*) $(VFLAGS_$*) -Mdir $(OBJ)/$* -o tb \
 	    -CFLAGS "$(TB_CXXFLAGS) $(TBFLAGS_$*)" $(VLT) $(addprefix rtl/,$(RTL_$*)) \
@@ -214,7 +318,7 @@ $(OBJ)/%/tb: $$(addprefix rtl/,$$(RTL_$$*)) sim/tb_$$(or $$(TOP_$$*),$$*).cpp si
 	    $(addprefix $(CURDIR)/,$(call c_objects,$*))
 
 # Kept between runs, so that only what changed is rebuilt.
-.PRECIOUS: $(OBJ)/c/%.o $(OBJ)/%/tb
+.PRECIOUS: $(OBJ)/c/%.o $(OBJ)/c/edge/%.o $(OBJ)/%/tb
 
 sync:
 	@sh ./sync.sh check

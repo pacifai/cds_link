@@ -17,16 +17,27 @@ package cds_edge_pkg;
     localparam int unsigned     RUN_ID_BYTES               = 16;
     localparam int unsigned     COUNTER_BYTES              = 8;
     localparam int unsigned     TAG_BYTES                  = 16;  // the AEAD's tag
+    localparam int unsigned     RESERVED_BYTES             = 3;  // always 0
+    localparam int unsigned     RESERVED2_BYTES            = 4;  // always 0
     localparam int unsigned     OFFSET_VERSION             = 0;
-    localparam int unsigned     OFFSET_RESERVED            = 1;  // 3 bytes, always 0
+    localparam int unsigned     OFFSET_RESERVED            = 1;
     localparam int unsigned     OFFSET_RUN_ID              = 4;
     localparam int unsigned     OFFSET_COUNTER             = 20;
-    localparam int unsigned     OFFSET_RESERVED2           = 28;  // 4 bytes, always 0
-    localparam int unsigned     HEADER_BYTES               = 32;  // also the AEAD's associated data
+    localparam int unsigned     OFFSET_RESERVED2           = 28;
+    localparam int unsigned     HEADER_BYTES               = 32;
+    localparam int unsigned     OFFSET_CIPHERTEXT          = 32;  // the sealed symbol follows the header
+    localparam int unsigned     AAD_BYTES                  = 32;  // the AEAD's associated data is the header
     localparam int unsigned     OVERHEAD_BYTES             = 48;  // header and tag
 
+    // What wire_unpack_header returns (wire.h, wire_result_t)
+    localparam int unsigned     WIRE_OK                    = 0;
+    localparam int unsigned     WIRE_WRONG_SIZE            = 1;  // not exactly the channel's packet size
+    localparam int unsigned     WIRE_BAD_VERSION           = 2;  // byte 0 is not WIRE_VERSION
+    localparam int unsigned     WIRE_BAD_RESERVED          = 3;  // a reserved byte is not zero
+
     // The symbol (PROTOCOL-edge.md 1)
-    localparam int unsigned     SYMBOL_HEADER_BYTES        = 3;  // length (2), type (1)
+    localparam int unsigned     SYMBOL_LENGTH_BYTES        = 2;  // the length field, big-endian
+    localparam int unsigned     SYMBOL_HEADER_BYTES        = 3;  // length, then type (1)
     localparam int unsigned     T_APP                      = 0;  // type: application data
     localparam int unsigned     T_KEY                      = 1;  // type: a key frame
     localparam int unsigned     T_DUMMY                    = 2;  // type: a decoy

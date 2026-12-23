@@ -83,7 +83,7 @@ Nineteen of the twenty decisions are taken, including the board (an AMD ZCU106),
 | --- | --- | --- | --- |
 | **0. Prepare the C** | Changes to the C, the spec and the Lean models that change no packet ([steps below](#phase-0-step-by-step)) | All existing tests pass and no packet has changed | Done: all 8 steps |
 | **1. Primitives** | ChaCha20, Poly1305, the AEAD, GF(2^8), Reed-Solomon encode and decode, SHA-256, HKDF. A check in Vivado of the transceiver clocks (decision 19) | Level 1 passes. Cycle counts are measured and this plan's estimates updated. The clocks are confirmed or decision 19 changed | Done. Every module passes level 1 (`make fpga-sim`), and the estimates below are updated. In Vivado 2026.1 for the ZCU106's part (`edge/fpga/board/zcu106/`), each primitive placed and routed on its own meets the 62.5 MHz clock, the slowest (Poly1305) with room for 120 MHz, and the clock check confirms decision 19 |
-| **2. Wire, blocks, key frames, Ethernet** | Header and symbol, seal and open, the transmit block, the reorder window, key-frame reassembly, the fixed-rate links, the application FIFOs, the two Ethernet halves, the receive queue | Level 2 passes | Not started |
+| **2. Wire, blocks, key frames, Ethernet** | Header and symbol, seal and open, the transmit block, the reorder window, key-frame reassembly, the fixed-rate links, the application FIFOs, the two Ethernet halves, the receive queue | Level 2 passes | In progress. Written, and equal to the C in their testbenches at both channels' sizes: the header (`wire_pack_header`, `wire_unpack_header`), the symbol (`symbol_make`, `symbol_parse`), and seal and open (`wire_seal`, `wire_open`, which also reproduce and open the Python's packet). The rest is not started |
 | **3. The two diodes** | `tick_timer`, `sender`, `receiver`, `rx_era_keys`, `rx_stall`, `rx_flood`, `rx_trial`, the two register blocks, and the top-level modules `tx_diode` and `rx_diode` | Level 3 passes in all three pairings, and the isolation check passes | Not started |
 | **4. Formal proofs** | The assertions of Phases 1 to 3, proved with SymbiYosys. The two-copy proofs. `Store.lean`. The checks that tie the RTL to the Lean | Level 4 passes: every property is proved for a run of any length (or the README states the bound reached), each old rule gives its counterexample, and `make proofs` passes with the new files | Not started |
 | **5. Engine firmware** | The unchanged C, bare-metal on one Arm core, with the default crypto backend. `engine_io` over registers. The random source, the timer and the FRAM. Key provisioning, with the two PSK shares stored apart. Firmware in read-only memory. Then a simulation of the whole peer | Level 5 passes on the target, and each era's snapshot is published within half its deadline | Not started |
@@ -530,7 +530,7 @@ Three rules make the proofs trustworthy:
 
 | Lean (`formal/CdsLink/`) | RTL | Property proved on the RTL |
 | --- | --- | --- |
-| `Position`: `counter_of_position`, `index_lt`, `rowKind_spec`, `era_of_block` | `tx_build.sv`, `wire_header.sv` | The block, index and era registers always equal the values obtained from the counter by division. Every index is exactly one of key row, data row and repair |
+| `Position`: `counter_of_position`, `index_lt`, `rowKind_spec`, `era_of_block` | `tx_build.sv`, `wire_pack_header.sv` | The block, index and era registers always equal the values obtained from the counter by division. Every index is exactly one of key row, data row and repair |
 | `Carousel`: `slot_lt`, `fragAt`, `fragment_repeats_from` | `tx_era.sv`, `tx_build.sv` | Key-row slot `s` of an era carries fragment `(s − s0) mod cycle` of the snapshot in use. The fragment index stays inside that snapshot |
 | `KeySchedule`: `no_app_under_K0`, and the sender's half of `key_choice_exact` | `sender.sv`, `tx_build.sv` | A symbol holding application bytes is never in a key row and never sealed under `K0` |
 | `KeySchedule`: `eraKey_sound`, `eraKey_retired`, `eraKey_evicts` | `rx_era_keys.sv` | A lookup returns a key only from a slot whose stored era equals the era requested. After a retire at era `e`, no slot holds an era `KEEP_ERAS` or more behind `e`. A retired slot is zero |
@@ -696,7 +696,7 @@ All dates are in December 2026. The reasons follow the table.
 
 Every C function of the edge link goes to one of three places: an RTL module, the firmware unchanged, or the firmware through a small adapter.
 
-**The C that becomes RTL** is named in the RTL itself. Each file under `edge/fpga/rtl/` starts with a comment giving the C functions it copies, the spec section and the tests. The files exist now and hold only these comments, which are the first version of the sync manifest.
+**The C that becomes RTL** is named in the RTL itself. Each file under `edge/fpga/rtl/` starts with a comment giving the C functions it copies, the spec section and the tests. A file that is not written yet holds only this comment.
 
 **The C that does not become RTL:**
 

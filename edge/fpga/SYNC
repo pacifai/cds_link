@@ -24,3 +24,11 @@ edge/fpga/rtl/prim/rs_encode_add.sv  core/primitives/src/rs.c  rs_init, rs_encod
 edge/fpga/rtl/prim/rs_encode_add.sv  core/primitives/src/gf256.c  gf_mul_add_row  b82315ea0ce1e588a518cb47c98790e200fd05bb
 edge/fpga/rtl/prim/rs_decode.sv  core/primitives/src/rs.c  rs_init, rs_decode, invert, copy_source  85ebaadc6c89ce82d2b2827ca9638541c97c153c
 edge/fpga/rtl/prim/rs_decode.sv  core/primitives/src/gf256.c  gf_mul_add_row, gf_inv  b82315ea0ce1e588a518cb47c98790e200fd05bb
+edge/fpga/rtl/wire/wire_pack_header.sv  edge/src/wire.c  wire_pack_header  687c4c9ed70b72d4b5838aa34d71d9ce4eb42af3
+edge/fpga/rtl/wire/wire_unpack_header.sv  edge/src/wire.c  wire_unpack_header  687c4c9ed70b72d4b5838aa34d71d9ce4eb42af3
+edge/fpga/rtl/wire/symbol_make.sv  edge/src/wire.c  symbol_make  687c4c9ed70b72d4b5838aa34d71d9ce4eb42af3
+edge/fpga/rtl/wire/symbol_parse.sv  edge/src/wire.c  symbol_parse  687c4c9ed70b72d4b5838aa34d71d9ce4eb42af3
+edge/fpga/rtl/wire/wire_seal.sv  edge/src/wire.c  wire_seal  687c4c9ed70b72d4b5838aa34d71d9ce4eb42af3
+edge/fpga/rtl/wire/wire_seal.sv  core/primitives/src/kdf.c  nonce_from_counter  043ffc25abcd26689d1190fc2632409893c92ff1
+edge/fpga/rtl/wire/wire_open.sv  edge/src/wire.c  wire_open  687c4c9ed70b72d4b5838aa34d71d9ce4eb42af3
+edge/fpga/rtl/wire/wire_open.sv  core/primitives/src/kdf.c  nonce_from_counter  043ffc25abcd26689d1190fc2632409893c92ff1
