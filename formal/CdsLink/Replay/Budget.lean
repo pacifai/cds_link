@@ -58,9 +58,9 @@ theorem budget_inv (m : Nat) :
 
 /-- **At most one trial per `m` datagrams, plus one**, for each kind, whatever arrives and
 whatever spacings of at least `m` are chosen. -/
-theorem trials_le (m : Nat) (xs : List (Bool × Nat)) (hg : ∀ x ∈ xs, m ≤ x.2) :
+theorem trials_le (m : Nat) (xs : List (Bool × Nat)) (hSpacing : ∀ x ∈ xs, m ≤ x.2) :
     ((Budget.init m).run xs).trials * m ≤ m + xs.length := by
-  have := budget_inv m xs (Budget.init m) hg (by simp [Budget.init]) (Nat.zero_le _)
+  have := budget_inv m xs (Budget.init m) hSpacing (by simp [Budget.init]) (Nat.zero_le _)
     (Nat.le_refl _)
   simp only [Budget.init] at this ⊢
   omega
@@ -68,12 +68,12 @@ theorem trials_le (m : Nat) (xs : List (Bool × Nat)) (hg : ∀ x ∈ xs, m ≤ 
 /-- **At most two trials per `m` datagrams, plus two**, for the two kinds together: key rows and
 data rows have a budget each.  Hence a made-up run id costs "no more than a flood of bad tags"
 (5.3). -/
-theorem two_kinds_trials_le (m : Nat) (xs xs' : List (Bool × Nat)) (hg : ∀ x ∈ xs, m ≤ x.2)
-    (hg' : ∀ x ∈ xs', m ≤ x.2) (h : xs'.length = xs.length) :
+theorem two_kinds_trials_le (m : Nat) (xs xs' : List (Bool × Nat)) (hSpacing : ∀ x ∈ xs, m ≤ x.2)
+    (hSpacing' : ∀ x ∈ xs', m ≤ x.2) (hSameLength : xs'.length = xs.length) :
     (((Budget.init m).run xs).trials + ((Budget.init m).run xs').trials) * m
       ≤ 2 * (m + xs.length) := by
-  have h1 := trials_le m xs hg
-  have h2 := trials_le m xs' hg'
+  have h1 := trials_le m xs hSpacing
+  have h2 := trials_le m xs' hSpacing'
   rw [Nat.add_mul]
   omega
 

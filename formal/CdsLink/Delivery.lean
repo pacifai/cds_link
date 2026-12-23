@@ -123,29 +123,29 @@ def deliverFixed {k : Nat} (C : Code Sym k) (b : Block Sym) (j : Nat) : Option S
   | _ => if C.enough (eraOnly b) then some (C.dec (eraOnly b) j) else none
 
 /-- A row rebuilt from `K_g` symbols alone, when there are enough of them, is the sender's. -/
-theorem rebuilt_sound {k : Nat} (C : Code Sym k) (cw : Nat → Sym) (hcw : C.isCodeword cw)
-    (b : Block Sym) (hg : EraGenuine cw b) (j : Nat) (hj : j < k)
-    (hen : C.enough (eraOnly b) = true) : C.dec (eraOnly b) j = cw j := by
-  apply C.correct cw hcw (eraOnly b) hen _ j hj
+theorem rebuilt_sound {k : Nat} (C : Code Sym k) (cw : Nat → Sym) (hCodeword : C.isCodeword cw)
+    (b : Block Sym) (hGenuine : EraGenuine cw b) (j : Nat) (hj : j < k)
+    (hEnough : C.enough (eraOnly b) = true) : C.dec (eraOnly b) j = cw j := by
+  apply C.correct cw hCodeword (eraOnly b) hEnough _ j hj
   intro i s hi
   unfold eraOnly at hi
   split at hi
-  · cases hi; exact hg i _ ‹_›
+  · cases hi; exact hGenuine i _ ‹_›
   · cases hi
 
 /-- **Every row the fixed rule delivers is the sender's**, for any correct decoder and whatever
 the holder of `K0` puts in key rows or anywhere else. -/
-theorem fixed_rule_sound {k : Nat} (C : Code Sym k) (cw : Nat → Sym) (hcw : C.isCodeword cw)
-    (b : Block Sym) (hg : EraGenuine cw b) (j : Nat) (hj : j < k) (s : Sym)
-    (h : deliverFixed C b j = some s) : s = cw j := by
-  unfold deliverFixed at h
-  split at h
+theorem fixed_rule_sound {k : Nat} (C : Code Sym k) (cw : Nat → Sym) (hCodeword : C.isCodeword cw)
+    (b : Block Sym) (hGenuine : EraGenuine cw b) (j : Nat) (hj : j < k) (s : Sym)
+    (hDelivered : deliverFixed C b j = some s) : s = cw j := by
+  unfold deliverFixed at hDelivered
+  split at hDelivered
   · -- the row opened under `K_g`
-    cases h; exact hg j _ ‹_›
+    cases hDelivered; exact hGenuine j _ ‹_›
   · -- the row was rebuilt, or nothing was delivered
-    split at h
-    · cases h; exact rebuilt_sound C cw hcw b hg j hj ‹_›
-    · cases h
+    split at hDelivered
+    · cases hDelivered; exact rebuilt_sound C cw hCodeword b hGenuine j hj ‹_›
+    · cases hDelivered
 
 /-- In an era sealed under `K0` nothing opens under `K_g`, so the fixed rule delivers nothing,
 whatever arrives, provided the code cannot decode from no symbols at all (`hne`).  This keeps

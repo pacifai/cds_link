@@ -72,23 +72,23 @@ structure DkInv (d : Dk) : Prop where
   ahead  : d.prepared ≤ d.tx + 1
   base_le : d.base ≤ d.prepared
 
-/-- The table at the start of a run (`peer_start`): the run's first era `e0` is prepared, and
+/-- The table at the start of a run (`peer_start`): the run's first era `firstEra` is prepared, and
 the transmit thread is in it. -/
-def dkInit (e0 : Nat) : Dk :=
-  { slot := fun i => if i = e0 % (keepDk + 1) then some e0 else none,
-    prepared := e0, tx := e0, base := e0 }
+def dkInit (firstEra : Nat) : Dk :=
+  { slot := fun i => if i = firstEra % (keepDk + 1) then some firstEra else none,
+    prepared := firstEra, tx := firstEra, base := firstEra }
 
 /-! ### Supporting lemmas -/
 
 /-- The invariant holds at the start of a run, when the table holds only the first era's key
 pair. -/
-theorem dkInv_init (e0 : Nat) : DkInv (dkInit e0) := by
+theorem dkInv_init (firstEra : Nat) : DkInv (dkInit firstEra) := by
   refine ⟨?_, ?_, by simp [dkInit], by simp [dkInit]⟩
   · intro i j h
     simp only [dkInit] at h ⊢
     split at h <;> simp_all
   · intro j h1 h2 _
-    have : j = e0 := Nat.le_antisymm h2 h1
+    have : j = firstEra := Nat.le_antisymm h2 h1
     simp [dkInit, this]
 
 /-- Every step keeps the invariant of the `dk` table: preparing the next era, entering the next
@@ -135,14 +135,16 @@ inductive DkReach (d0 : Dk) : Dk → Prop
   | step : DkReach d0 d → DkStep d d' → DkReach d0 d'
 
 /-- So the invariant holds in every state the `dk` table can reach during a run. -/
-theorem dkInv_reach {e0 : Nat} {d : Dk} (h : DkReach (dkInit e0) d) : DkInv d := by
-  induction h with
-  | refl => exact dkInv_init e0
+theorem dkInv_reach {firstEra : Nat} {d : Dk} (hReach : DkReach (dkInit firstEra) d) :
+    DkInv d := by
+  induction hReach with
+  | refl => exact dkInv_init firstEra
   | step _ hs ih => exact dkInv_step ih hs
 
 /-- No step changes the run's first era. -/
-theorem base_eq {e0 : Nat} {d : Dk} (h : DkReach (dkInit e0) d) : d.base = e0 := by
-  induction h with
+theorem base_eq {firstEra : Nat} {d : Dk} (hReach : DkReach (dkInit firstEra) d) :
+    d.base = firstEra := by
+  induction hReach with
   | refl => rfl
   | step _ hs ih => cases hs <;> exact ih
 
@@ -151,18 +153,18 @@ theorem base_eq {e0 : Nat} {d : Dk} (h : DkReach (dkInit e0) d) : d.base = e0 :=
 /-- **Once prepared, `dk_j` is held from own era `j` through own era `j + KEEP_DK - 1`**, so a
 `CT` that arrives within `KEEP_DK - 1` own eras of `EK(j)` can be opened (PROTOCOL-edge.md 4.1,
 "Era lengths and `KEEP_DK`").  The timing side is `Params.keep_dk_margin`. -/
-theorem dk_available {e0 : Nat} {d : Dk} (h : DkReach (dkInit e0) d) (j : Nat)
-    (hb : e0 ≤ j) (hp : j ≤ d.prepared) (ht : d.tx ≤ j + (keepDk - 1)) : lookupDk d j :=
+theorem dk_available {firstEra : Nat} {d : Dk} (hReach : DkReach (dkInit firstEra) d) (j : Nat)
+    (hb : firstEra ≤ j) (hp : j ≤ d.prepared) (ht : d.tx ≤ j + (keepDk - 1)) : lookupDk d j :=
   ⟨j % (keepDk + 1), Nat.mod_lt _ (by decide),
-    (dkInv_reach h).avail j (base_eq h ▸ hb) hp ht⟩
+    (dkInv_reach hReach).avail j (base_eq hReach ▸ hb) hp ht⟩
 
 /-- **Each key pair sits in the slot of its era**: slot `i` holds only eras `j` with
 `j mod 4 = i` (`schedule_prepare` writes era `j` to slot `j mod 4`).  Before era `j` is
 prepared, its slot may still hold era `j - 4`, so a lookup by slot index alone is not sound.
 The C lookup, `schedule_on_peer_ct`, also matches the stored era (`dks[i].j == j`). -/
-theorem dk_sound {e0 : Nat} {d : Dk} (h : DkReach (dkInit e0) d) (i j : Nat)
+theorem dk_sound {firstEra : Nat} {d : Dk} (hReach : DkReach (dkInit firstEra) d) (i j : Nat)
     (hs : d.slot i = some j) : j % (keepDk + 1) = i :=
-  ((dkInv_reach h).tag i j hs).1
+  ((dkInv_reach hReach).tag i j hs).1
 
 /-! ## Peer era keys at the receiver (`receiver_t.era_keys`)
 

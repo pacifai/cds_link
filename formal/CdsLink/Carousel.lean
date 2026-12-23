@@ -36,24 +36,25 @@ def slot (keyRows b i : Nat) : Nat := b * keyRows + i
 def fragAt (cycle s : Nat) : Nat := s % cycle
 
 /-- The slot of the key row with counter `c` (PROTOCOL-edge.md 1), for block size `m` and eras
-of `E` blocks.  The row's block within its era is `block mod era_blocks`. -/
-def slotOfCounter (m E keyRows c : Nat) : Nat := slot keyRows (c / m % E) (c % m)
+of `eraBlocks` blocks.  The row's block within its era is `block mod era_blocks`. -/
+def slotOfCounter (m eraBlocks keyRows c : Nat) : Nat := slot keyRows (c / m % eraBlocks) (c % m)
 
 /-! ## Supporting lemmas -/
 
 /-- Every key row of a block inside the era has a slot number below the era's total of
-`E * keyRows` slots. -/
-theorem slot_lt (keyRows E b i : Nat) (hb : b < E) (hi : i < keyRows) :
-    slot keyRows b i < E * keyRows := by
+`eraBlocks * keyRows` slots. -/
+theorem slot_lt (keyRows eraBlocks b i : Nat) (hb : b < eraBlocks) (hi : i < keyRows) :
+    slot keyRows b i < eraBlocks * keyRows := by
   unfold slot
   calc b * keyRows + i < b * keyRows + keyRows := Nat.add_lt_add_left hi _
     _ = (b + 1) * keyRows := by rw [Nat.succ_mul]
-    _ ≤ E * keyRows := Nat.mul_le_mul_right _ hb
+    _ ≤ eraBlocks * keyRows := Nat.mul_le_mul_right _ hb
 
 /-- Every key row of an era lands in one of the era's `era_blocks × key_rows` slots. -/
-theorem slotOfCounter_lt (m E keyRows c : Nat) (hE : 0 < E) (hi : c % m < keyRows) :
-    slotOfCounter m E keyRows c < E * keyRows :=
-  slot_lt _ _ _ _ (Nat.mod_lt _ hE) hi
+theorem slotOfCounter_lt (m eraBlocks keyRows c : Nat) (hEraBlocks : 0 < eraBlocks)
+    (hi : c % m < keyRows) :
+    slotOfCounter m eraBlocks keyRows c < eraBlocks * keyRows :=
+  slot_lt _ _ _ _ (Nat.mod_lt _ hEraBlocks) hi
 
 /-- Slot `p * cycle + f` carries fragment `f`, because every pass repeats the whole cycle. -/
 theorem fragment_in_pass (cycle f p : Nat) (hf : f < cycle) : fragAt cycle (p * cycle + f) = f := by
@@ -110,30 +111,31 @@ theorem two_passes_from (cycle slots s0 : Nat) (hc : 0 < cycle) (h : s0 + 2 * cy
 
 /-! ## Reassembly across passes -/
 
-/-- Whether fragment `i` got through in at least one of the first `P` passes, where `lost p i`
+/-- Whether fragment `i` got through in at least one of the first `passes` passes, where `lost p i`
 says that fragment `i` was lost in pass `p`. -/
-def got (lost : Nat → Nat → Bool) (P i : Nat) : Bool := (List.range P).any (fun p => !lost p i)
+def got (lost : Nat → Nat → Bool) (passes i : Nat) : Bool :=
+  (List.range passes).any (fun p => !lost p i)
 
-/-- Whether an object of `total` fragments is complete after `P` passes: every fragment got
+/-- Whether an object of `total` fragments is complete after `passes` passes: every fragment got
 through. -/
-def complete (lost : Nat → Nat → Bool) (P total : Nat) : Bool :=
-  (List.range total).all (fun i => got lost P i)
+def complete (lost : Nat → Nat → Bool) (passes total : Nat) : Bool :=
+  (List.range total).all (fun i => got lost passes i)
 
-/-- A fragment got through exactly when one of the first `P` passes did not lose it. -/
-theorem got_iff (lost : Nat → Nat → Bool) (P i : Nat) :
-    got lost P i = true ↔ ∃ p, p < P ∧ lost p i = false := by
+/-- A fragment got through exactly when one of the first `passes` passes did not lose it. -/
+theorem got_iff (lost : Nat → Nat → Bool) (passes i : Nat) :
+    got lost passes i = true ↔ ∃ p, p < passes ∧ lost p i = false := by
   simp [got]
 
 /-- **An object is complete exactly when each of its fragments got through in some pass**,
 whatever was lost in the others. -/
-theorem complete_iff (lost : Nat → Nat → Bool) (P total : Nat) :
-    complete lost P total = true ↔ ∀ i, i < total → ∃ p, p < P ∧ lost p i = false := by
+theorem complete_iff (lost : Nat → Nat → Bool) (passes total : Nat) :
+    complete lost passes total = true ↔ ∀ i, i < total → ∃ p, p < passes ∧ lost p i = false := by
   simp [complete, got_iff]
 
 /-- A pass with no loss completes the object. -/
-theorem complete_of_clean_pass (lost : Nat → Nat → Bool) (P total p : Nat) (hp : p < P)
-    (h : ∀ i, i < total → lost p i = false) : complete lost P total = true :=
-  (complete_iff lost P total).mpr (fun i hi => ⟨p, hp, h i hi⟩)
+theorem complete_of_clean_pass (lost : Nat → Nat → Bool) (passes total p : Nat) (hp : p < passes)
+    (h : ∀ i, i < total → lost p i = false) : complete lost passes total = true :=
+  (complete_iff lost passes total).mpr (fun i hi => ⟨p, hp, h i hi⟩)
 
 /-- **A receiver that misses a fragment in one pass needs only that fragment from the next**:
 if the second pass delivers every fragment that the first lost, two passes complete the
@@ -146,9 +148,10 @@ theorem second_pass_fills (lost : Nat → Nat → Bool) (total : Nat)
   · exact ⟨0, by omega, h0⟩
   · exact ⟨1, by omega, h i hi h0⟩
 
-/-- An object that is complete after `P` passes is complete after any `P' ≥ P` passes. -/
-theorem complete_mono (lost : Nat → Nat → Bool) (P P' total : Nat) (h : P ≤ P')
-    (hc : complete lost P total = true) : complete lost P' total = true := by
+/-- An object that is complete after `passes` passes is complete after any `passes' ≥ passes`
+passes. -/
+theorem complete_mono (lost : Nat → Nat → Bool) (passes passes' total : Nat) (h : passes ≤ passes')
+    (hc : complete lost passes total = true) : complete lost passes' total = true := by
   rw [complete_iff] at hc ⊢
   intro i hi
   obtain ⟨p, hp, hl⟩ := hc i hi

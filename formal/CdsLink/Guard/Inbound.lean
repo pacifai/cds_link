@@ -111,8 +111,9 @@ inductive Rule
   /-- Now: when it arrives. -/
   | onArrival
 
-/-- The units a cell returns when `o` bytes are owed (`take_credit`): whole units, at most 255. -/
-def units (o : Nat) : Nat := min (o / creditUnit) creditMax
+/-- The units a cell returns when `owed` bytes are owed (`take_credit`): whole units, at most
+255. -/
+def units (owed : Nat) : Nat := min (owed / creditUnit) creditMax
 
 /-- One TLP as it is assembled, under the rule now.  Allowed: it joins the local queue if it
 fits, else is dropped and counted.  Refused and expecting an answer: its refusal is queued for
@@ -182,9 +183,9 @@ def refusals : List (Tlp × Bool) → List Out
 no part in it. -/
 def view : Nat → List Ev → List Out
   | _, [] => []
-  | o, .arrive b tlps :: es => refusals tlps ++ view (o + b) es
-  | o, .take :: es => view o es
-  | o, .cell :: es => .credit (units o) :: view (o - units o * creditUnit) es
+  | owed, .arrive b tlps :: es => refusals tlps ++ view (owed + b) es
+  | owed, .take :: es => view owed es
+  | owed, .cell :: es => .credit (units owed) :: view (owed - units owed * creditUnit) es
   | _, .restart :: es => view 0 es
 
 /-! ### Supporting lemmas -/
@@ -221,8 +222,9 @@ theorem run_view (s : St) (es : List Ev) : (run .onArrival s es).2 = view s.owed
     | cell | restart => simp [run, step, view, ih]
 
 /-- Removing the accelerator's takes from the events leaves what the host sees unchanged. -/
-theorem view_takes (o : Nat) (es : List Ev) : view o es = view o (es.filter fun e => !e.isTake) := by
-  induction es generalizing o with
+theorem view_takes (owed : Nat) (es : List Ev) :
+    view owed es = view owed (es.filter fun e => !e.isTake) := by
+  induction es generalizing owed with
   | nil => rfl
   | cons e es ih =>
     cases e <;> simp [view, Ev.isTake, ih]
@@ -269,7 +271,7 @@ theorem creditOut_refusals (tlps : List (Tlp × Bool)) : creditOut (refusals tlp
     split <;> rfl
 
 /-- A cell never returns more credit than is owed, and never more than 255 units. -/
-theorem units_le (o : Nat) : units o * 64 ≤ o ∧ units o ≤ 255 := by
+theorem units_le (owed : Nat) : units owed * 64 ≤ owed ∧ units owed ≤ 255 := by
   unfold units creditUnit creditMax
   constructor <;> omega
 
