@@ -7,28 +7,30 @@ At each interval the bucket gains `refill` bytes, up to `burst`, and then the qu
 from its head.  A sealed record passes, up to `maxS` per interval (`SEALED_PER_INTERVAL_MAX`).
 A readable TLP `t` passes if the bucket covers `|t| + 3` bytes (the 3 is
 `READABLE_TLP_CHARGE_BYTES`), up to `maxR` per interval (`READABLE_PER_INTERVAL_MAX`).  The
-release may stop at any point (the C stops when the tunnel is backed up, a limit is reached, or
-the next readable TLP does not fit).  In the C, `refill` is
+release may stop at any point: the C stops when the tunnel is backed up, a limit is reached, or
+the next readable TLP does not fit.  In the C, `refill` is
 `readable_bytes_per_era / release_intervals_per_era − RELEASE_PATTERN_CHARGE_BYTES` (`csr.c`
-`csr_policy_load`), and `interval_cells` is rounded up so that an era holds at most
+`csr_policy_load`).  `interval_cells` is rounded up so that an era holds at most
 `release_intervals_per_era` intervals (`Params.intervals_per_era_le`).  The bounds here count
 intervals, not eras.
 
-* `released_in_order`: within a run, the items released, followed by the items still waiting,
-  are exactly the items submitted, in order.
+Main results, most important first:
+
+* `window_bound`: between any two moments, restarts included, at most `burst + k · refill` bytes
+  are charged, where `k` is the number of intervals between them.
 * `charged_le`: the total charged since power-on, plus the bucket, is at most the bucket at
   power-on plus `refill` for each interval, restarts included.  A bucket that starts at or below
   `burst` never exceeds it.
-* `window_bound`: between any two moments, restarts included, at most `burst + k · refill` bytes
-  are charged, where `k` is the number of intervals between them.
-* `view_round_trip`, `view_length`: what the host can see of one interval's release (the order
-  of the sealed records and readable TLPs, and the bytes of the readable TLPs) can be recovered
-  exactly from a string of `5 + Σ (|t| + 3)` bytes: two bytes for the number of readable TLPs;
-  for each readable TLP, three bytes for its place among the sealed records, then the TLP
-  itself; and three bytes for the number of sealed records after the last TLP.  That length is
-  the pattern charge (the 5, taken off the refill) plus the per-TLP charge, so the bucket pays
-  for every byte of the view, and `views_le` bounds the view bytes over any span of intervals by
-  the cap.
+* `view_round_trip`, `view_length`: the host's view of one interval's release is the order of
+  the sealed records and readable TLPs, and the bytes of the readable TLPs.  The view can be
+  recovered exactly from a string of `5 + Σ (|t| + 3)` bytes: two bytes for the number of
+  readable TLPs; for each readable TLP, three bytes for its place among the sealed records, then
+  the TLP itself; and three bytes for the number of sealed records after the last TLP.  That
+  length is the pattern charge (the 5, taken off the refill) plus the per-TLP charge, so the
+  bucket pays for every byte of the view.  `views_le` bounds the view bytes over any span of
+  intervals by the cap.
+* `released_in_order`: within a run, the items released, followed by the items still waiting,
+  are exactly the items submitted, in order.
 
 All sealed records have the same length and header, and each is written to the window's next
 address (see `seal_record`, and the threat `Signaling through sealed traffic` in the threat suite
@@ -38,23 +40,24 @@ its length follows from its first four bytes (`tlp_total_bytes`).
 
 Restarts.  `gov_restart` (called by `dp_restart` when a run ends) and `Step.restart` empty the
 queue but keep the bucket and the release clock.  `fw.c` loads the same policy in every run, and
-reloading it changes neither.  A restart charges and releases nothing, and `dp_restart` also
-empties `to_tunnel`, so what leaves for the tunnel is at most what was released.  So
-`charged_le`, `window_bound` and `views_le` hold with restarts at any point: their invariant
-(`Rel2`) concerns only the bucket, the clock and the view.  `released_in_order` is about one
-run: a restart drops the queued items and starts the run's record again.
+reloading it changes neither the bucket nor the clock.  A restart charges and releases nothing,
+and `dp_restart` also empties `to_tunnel`, so what leaves for the tunnel is at most what was
+released.  So `charged_le`, `window_bound` and `views_le` hold with restarts at any point: their
+invariant (`Rel2`) concerns only the bucket, the clock and the view.  `released_in_order` is
+about one run: a restart drops the queued items and starts the run's record again.
 
 Not modeled: sealed records are alike only if their addresses are.  A record takes its place in
 the window when it is released (`gov_tick`), so a record dropped by a restart takes none.
 (Before the review of 2026-12-03 the place was fixed at sealing, so the next run's records
 showed the host how many had been dropped: up to about 8 bits per forced restart.)  The model
-has no addresses; `test_places_after_restart` in `guard/tests/test_governor.c` checks this.
+has no addresses; the C test `test_places_after_restart` in `guard/tests/test_governor.c` checks
+the places.
 
 The inbound side (`gov_inbound`: the allow-list, the refusals that the guard sends in place of
 the accelerator, and the credit returned to the far guard) is modeled in `Inbound.lean`.  Not
 modeled: `restore`, and a second, different policy loaded within a run.  `csr_policy_load`
-accepts one: it replaces `refill`, `burst` and the interval, and only ever lowers the bucket.
-Here `Cfg` is fixed, so the bounds hold for a stretch of time under one policy.
+accepts such a policy: it replaces `refill`, `burst` and the interval, and only ever lowers the
+bucket.  Here `Cfg` is fixed, so the bounds hold for a stretch of time under one policy.
 -/
 
 namespace CdsLink.Guard.Governor
@@ -214,6 +217,8 @@ theorem view_round_trip (len : LenFn) (v : View) (h : Valid len v) : decode len 
     unbe3, be3, View.mk.injEq, true_and] at htr ⊢
   omega
 
+/-! ### Supporting lemmas -/
+
 /-- The encoding of the readable TLPs takes each TLP's length plus 3 bytes. -/
 theorem encSegs_length (segs : List (Nat × List Nat)) :
     (encSegs segs).length = (segs.map fun p => p.2.length + 3).sum := by
@@ -241,8 +246,10 @@ plus 3. -/
 theorem charge_toItems (v : View) : charge (toItems v) = (v.segs.map fun p => p.2.length + 3).sum := by
   rw [toItems, charge_append, charge_segs, charge_replicate_sealed, Nat.add_zero]
 
-/-- **The view costs what the bucket is charged**: its encoding takes 5 bytes for the interval
-plus, for each readable TLP, the TLP's length and 3. -/
+/-! ### Results -/
+
+/-- **The view costs what the bucket is charged**: the view's encoding takes 5 bytes for the
+interval plus, for each readable TLP, the TLP's length plus 3. -/
 theorem view_length (v : View) : (encode v).length = 5 + charge (toItems v) := by
   rw [charge_toItems]
   simp only [encode, List.length_append, be2, be3, encSegs_length, List.length_cons, List.length_nil]
@@ -305,6 +312,8 @@ structure Rel2 (c : Cfg) (g0 g : Gov) : Prop where
   since each interval's view is 5 bytes plus its charge (`view_length`). -/
   views  : g.viewed + g0.charged + 5 * g0.intervals = g0.viewed + g.charged + 5 * g.intervals
 
+/-! ### Supporting lemmas -/
+
 /-- The accounting holds trivially between a state and itself. -/
 theorem rel2_refl (c : Cfg) (g : Gov) : Rel2 c g g :=
   ⟨by simp, Nat.le_refl _, Nat.le_refl _, id, by omega⟩
@@ -338,6 +347,8 @@ theorem order_step {c : Cfg} {g g' : Gov} (h : g.released ++ g.queue = g.submitt
   | submit items => simp only; rw [← List.append_assoc, h]
   | interval out rest tok' hr => simp only; rw [List.append_assoc, ← hr.split, h]
   | restart => rfl
+
+/-! ### Results -/
 
 /-- **Order is kept**: the items released in this run, followed by those still queued, are
 exactly the items submitted in this run, in order.  A restart drops what is queued and starts a
@@ -406,9 +417,10 @@ theorem release_view_valid (len : LenFn) {maxS maxR tok q out rest tok'}
   have := h3 p hp
   exact ⟨by omega, this.2⟩
 
-/-- **Every interval's view is recovered from `5 + charge` bytes**: decoding the encoding of a
-release gives back the items released, and the encoding is `5 + charge out` bytes long.  The
-bucket pays for each of those bytes, the pattern charge of 5 included. -/
+/-- **Every interval's view is recovered from `5 + charge` bytes**: under the assumptions of
+`release_view_valid`, decoding the encoding of a release gives back the items released, and the
+encoding is `5 + charge out` bytes long.  The bucket pays for each of those bytes, the pattern
+charge of 5 included. -/
 theorem interval_view (len : LenFn) {maxS maxR tok q out rest tok'}
     (hS : maxS ≤ 16777215) (hR : maxR ≤ 65535)
     (h : Rel maxS maxR tok 0 0 q out rest tok') (hwf : ∀ t, Item.readable t ∈ out → WellFormed len t) :
@@ -420,9 +432,10 @@ theorem interval_view (len : LenFn) {maxS maxR tok q out rest tok'}
 
 /-- **The cap, in view bytes**: if the bucket started at or below `burst`, then over any `k`
 intervals the views shown to the host take at most `burst + k · (refill + 5)` bytes.  Here
-`viewed` counts each interval's view as encoded in `interval_view`.  With
-`refill = cap / intervals - 5`, the bound is `burst + k · cap / intervals`, as stated in the
-header comment of `governor.c`. -/
+`viewed` counts each interval's view as encoded in `interval_view`.  The C sets
+`refill = cap / intervals - 5`, rounding the division down, and `policy_check` refuses a cap
+below 5 bytes per interval.  So `refill + 5` is `cap / intervals` rounded down, and the bound is
+at most the `burst + k · cap / intervals` stated in the header comment of `governor.c`. -/
 theorem views_le {c : Cfg} {tok0 : Nat} (hb : tok0 ≤ c.burst) {g1 g2 : Gov}
     (h1 : Reach c (start tok0) g1) (h12 : Reach c g1 g2) :
     g2.viewed - g1.viewed ≤ c.burst + (g2.intervals - g1.intervals) * (c.refill + 5) := by

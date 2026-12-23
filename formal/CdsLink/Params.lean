@@ -7,12 +7,27 @@ Every figure that the protocol note states about the two presets is checked by e
 the kernel (`decide`).  The `KEEP_DK` inequality over whole ranges of rates (section 3.1 below)
 also needs a monotonicity argument (`stretchesOk_sound`).  The presets are copied from
 `edge/include/constants.h` (`CHANNEL_FORWARD`, `CHANNEL_BACKWARD`).
+
+Main results, most important first:
+
+* `keep_dk_margin`: decapsulation keys are kept long enough.  At each end and in both modes,
+  `KEEP_DK - 1` own eras last longer than one own era plus one carousel cycle in each direction.
+* `keep_dk_forward_rates`, `keep_dk_backward_rates`, `keep_dk_slow_fails`: with eras sized by the
+  rule of section 3.1, that inequality holds at every forward rate from 400 to 50,000 packets per
+  second and every backward rate from 250 to 4,000.  In quantum-safe mode it fails with the
+  backward channel at 200 or the forward channel at 250.
+* `two_passes`, `two_passes_at`: every era has room for two carousel passes, at the presets and
+  at every rate.
+* `late_snapshot_two_passes`, `late_snapshot_every_fragment_twice`: a snapshot at most
+  `lateSlack` blocks late still has every fragment sent twice.
+* The tables of sections 1, 3.2, 3.3, 5.1 and 5.5 (`m_values`, `cycle_table`, `goodput_table`,
+  `reserve_minutes` and the rest): each figure the protocol note states, checked at the presets.
 -/
 
 namespace CdsLink
 
-/-- The parameters of one channel (`channel_t`).  What the C derives from them, such as the
-payload, is a function below. -/
+/-- The parameters of one channel (`channel_t`).  Values the C code derives from them, such as the
+payload, are functions below. -/
 structure Channel where
   packetBytes      : Nat   -- bytes on the wire per packet, header and tag included
   k                : Nat   -- source rows per block (key rows and data rows)
@@ -177,8 +192,8 @@ theorem two_passes (c : Channel) (hc : c = forward ∨ c = backward) (mode : Mod
     2 * cycle c mode ≤ c.eraBlocks * keyRows c mode := by
   rcases hc with rfl | rfl <;> cases mode <;> decide
 
-/-- The latest block of its era in which a snapshot can arrive and still leave room for two
-whole passes of its carousel: `(era_blocks × key_rows − 2 × cycle) / key_rows`. -/
+/-- The latest block of an era in which a snapshot can arrive and still leave room for two whole
+passes of the snapshot's carousel: `(era_blocks × key_rows − 2 × cycle) / key_rows`. -/
 def lateSlack (c : Channel) (mode : Mode) : Nat :=
   (c.eraBlocks * keyRows c mode - 2 * cycle c mode) / keyRows c mode
 
@@ -228,7 +243,7 @@ def keepDk : Nat := 3
 
 /-- **Decapsulation keys are kept long enough.**  At each end and in both modes, `KEEP_DK - 1`
 own eras last longer than one own era plus one carousel cycle in each direction: the time the
-peer may need to receive the `EK` and to get its `CT` back. -/
+`EK` may take to reach the peer and the peer's `CT` to come back. -/
 theorem keep_dk_margin (mode : Mode) :
     -- the external
     (keepDk - 1) * forward.eraUs > forward.eraUs + carouselUs forward mode + carouselUs backward mode ∧
@@ -242,7 +257,7 @@ theorem carousel_lengths :
     carouselUs forward .classical = 33000 ∧ carouselUs forward .pq = 99000 ∧
     carouselUs backward .classical = 72000 ∧ carouselUs backward .pq = 432000 := by decide
 
-/-- Every carousel takes less than half the backward era (0.96 s, the shorter of the two; the
+/-- Every carousel takes less than half the backward era, the shorter of the two (0.96 s; the
 forward era is 0.99 s).  So `keep_dk_margin` holds with room to spare: its right side is less
 than an era plus two half eras, and its left side is two eras. -/
 theorem carousels_short (mode : Mode) :
@@ -251,7 +266,7 @@ theorem carousels_short (mode : Mode) :
 
 /-! ## Section 3.1: eras at other rates
 
-`era_channel_at_rate` (C) and `era_blocks_at_rate` (Python) size the era at another rate: it
+`era_channel_at_rate` (C) and `era_blocks_at_rate` (Python) size the era at another rate.  The era
 keeps the preset's length in seconds, rounded half up, but always has room for two carousel
 passes in the more demanding mode.  Times here are in nanoseconds, so that the packet interval
 is exact at every rate that divides 10^9. -/
@@ -411,7 +426,7 @@ theorem keep_dk_slow_fails : ¬ keepDkAt .pq 2000 200 ∧ ¬ keepDkAt .pq 250 50
 
 /-! ## Section 5.5: goodput -/
 
-/-- The goodput at the presets is about 10.6 Mbit/s forward in either mode, and backward about
+/-- The goodput at the presets is about 10.6 Mbit/s forward in either mode.  Backward it is about
 480 kbit/s in classical mode and about 410 kbit/s in quantum-safe mode, where a second key row
 takes the place of a data row. -/
 theorem goodput_table :

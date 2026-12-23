@@ -13,10 +13,10 @@ nothing within a run, since a lost cell ends the run (`Tunnel`):
 The steps follow `fw.c` and `datapath.c`:
 
 * `offer` (`prepare_era`, when a run becomes keyed and at each era boundary): `S` makes a new
-  key, numbered above every earlier one, puts it in its transmit lane's next slot, and sends its
-  CT.  The new key may replace an unconfirmed pending key, but never a confirmed one.  The C
-  offers only when it holds the peer's EK and the control queue accepts the CT; the model may
-  offer at any time.
+  key, numbered above every earlier one, puts it in its transmit lane's next slot, and sends the
+  key's CT.  The new key may replace an unconfirmed pending key, but never a confirmed one.  The
+  C offers only when it holds the peer's EK and the control queue accepts the CT; the model may
+  offer whenever no confirmed key is pending.
 * `recvCt` (`on_ctrl`, `CTRL_CT`): `R` decapsulates the CT, writes the key into its receive
   lane's next slot (overwriting any key there), and sends `READY`.
 * `recvReady` (`on_ctrl`, `CTRL_READY`): a `READY` for the pending key confirms it; any other
@@ -29,7 +29,7 @@ The steps follow `fw.c` and `datapath.c`:
 Left out: a CT that `schedule_on_peer_ct` refuses, and a `READY` that the control queue cannot
 accept.  Either one leaves its key unconfirmed, since only a `READY` confirms a key.
 
-Results on the hand-over:
+Main results on the hand-over, most important first:
 
 * `switch_only_to_held_key`: when `S` switches to a key, `R`'s next slot holds that key.
 * `first_cell_finds_its_key`: the first cell under a new key finds that key in `R`'s next slot.
@@ -46,8 +46,8 @@ Results on the datapath (`dp_tx_cell`, `key_cells_max`):
 
 `fw_datapath_config` sets `key_cells_max` to `(1 + grace_eras) · era_cells`, the figure that
 `Params.grace_fits_usage_limit` checks.  With no grace eras (`GRACE_ERAS_GEN7`) that is exactly
-one era of cells.  Since `era_boundary` starts each era when firmware notices the boundary, a
-late firmware pass makes the datapath wipe the key and end the run (`ALARM_KEY_EXHAUSTED`): the
+one era of cells.  `era_boundary` starts each era when firmware notices the boundary.  So if a
+firmware pass is late, the datapath wipes the key and ends the run (`ALARM_KEY_EXHAUSTED`): the
 bound still holds, at the cost of the run.
 -/
 
@@ -74,7 +74,7 @@ structure St where
   rNext  : Option Nat             -- the next slot of `R`'s receive lane
   toR    : List Msg               -- messages in flight to `R`, oldest first
   toS    : List Nat               -- `READY`s in flight to `S`, oldest first
-  armed  : List Nat               -- ghost: keys `S`'s transmit lane has armed, oldest first
+  armed  : List Nat               -- ghost (proof only): keys `S`'s lane has armed, oldest first
 
 /-- The state at the start of a run: both lanes use `K0` (number 0), and nothing is pending.
 `derive_run` gives the receive lane its `K0`, and `become_keyed` arms the transmit lane's. -/
@@ -127,6 +127,8 @@ structure Inv (s : St) : Prop where
   armed_pend : ∀ id b, s.pend = some (id, b) → ∀ a ∈ s.armed, a < id
   /-- No key has been armed twice. -/
   armed_nd   : s.armed.Nodup
+
+/-! ## Supporting lemmas -/
 
 /-- The invariant holds at the start of a run. -/
 theorem inv_init : Inv init := by
@@ -298,6 +300,8 @@ theorem inv_reach {s : St} (h : Reach s) : Inv s := by
   | init => exact inv_init
   | step _ hst ih => exact inv_step ih hst
 
+/-! ## Results -/
+
 /-- **The sender switches only to a key the receiver holds**: a confirmed key is in the
 receiver's next slot, and nothing is in flight that could replace it. -/
 theorem switch_only_to_held_key {s : St} (h : Reach s) (id : Nat) (hp : s.pend = some (id, true)) :
@@ -305,7 +309,8 @@ theorem switch_only_to_held_key {s : St} (h : Reach s) (id : Nat) (hp : s.pend =
   ((inv_reach h).pend_true id hp).symm
 
 /-- **The first cell under a new key finds that key waiting**: when that cell is the next to
-reach the receiver, the receiver's next slot holds its key, which the sender is sealing under. -/
+reach the receiver, the receiver's next slot holds the cell's key, and the sender is sealing
+under that key. -/
 theorem first_cell_finds_its_key {s : St} (h : Reach s) (id : Nat) (rest : List Msg)
     (hr : s.toR = .sw id :: rest) : s.rNext = some id ∧ s.sCur = id :=
   (inv_reach h).sw_head id rest hr
@@ -314,22 +319,22 @@ theorem first_cell_finds_its_key {s : St} (h : Reach s) (id : Nat) (rest : List 
 theorem lanes_agree {s : St} (h : Reach s) (hn : ∀ id rest, s.toR ≠ .sw id :: rest) : s.sCur = s.rCur :=
   (inv_reach h).no_sw hn
 
-/-- **No key is armed twice**: `K0` and the keys that `S` then switches to are all distinct,
-because each new key is numbered above every earlier one, and a confirmed key is cleared from
-`pend` when it is armed. -/
+/-- **No key is armed twice**: `K0` and the keys that `S` then switches to are all distinct.
+This holds because each new key is numbered above every earlier one, and a confirmed key is
+cleared from `pend` when it is armed. -/
 theorem armed_nodup {s : St} (h : Reach s) : s.armed.Nodup :=
   (inv_reach h).armed_nd
 
 /-! ## The datapath's own limit on one key (`dp_tx_cell`, `key_cells_max`)
 
 The transmit lane counts the cells sealed since its key was armed, and wipes the key once the
-count reaches `key_cells_max`.  That bounds the cells *per arming*, and the cells *per key* only
-if no key is armed twice, since a key armed again starts a fresh count (`rearm_exceeds`).  The
-lane's ghost state records which key each arming installed and which key sealed each cell, so
-that the per-key bound can be stated (`cells_per_key_le`). -/
+count reaches `key_cells_max`.  That bounds the cells *per arming*.  It bounds the cells *per
+key* only if no key is armed twice, since a key armed again starts a fresh count
+(`rearm_exceeds`).  The lane's ghost state records which key each arming installed and which key
+sealed each cell, so that the per-key bound can be stated (`cells_per_key_le`). -/
 
 /-- A transmit lane, over one run.  `key` and `count` are the datapath's state; `armed` and
-`cells` are ghost history. -/
+`cells` are ghost history, kept only for the proofs. -/
 structure Lane where
   key   : Option Nat   -- the armed key, if any
   count : Nat          -- cells sealed since that key was armed (`lane->counter`)
@@ -340,12 +345,12 @@ structure Lane where
 def Lane.init : Lane := { key := none, count := 0, armed := [], cells := [] }
 
 inductive LaneStep (max : Nat) : Lane → Lane → Prop
-  /-- Firmware arms key `k` (`SLOT_ARM`), at any time, and the count restarts (`lane_switch`
+  /-- Firmware may arm key `k` at any time (`SLOT_ARM`).  The count then restarts (`lane_switch`
   zeroes `lane->counter`). -/
   | arm (l : Lane) (k : Nat) :
       LaneStep max l { l with key := some k, count := 0, armed := l.armed ++ [k] }
-  /-- A key at its limit is wiped before the next cell, regardless of when, or whether, firmware
-  next acts (`dp_tx_cell`: `lane_reset`, `ALARM_KEY_EXHAUSTED`). -/
+  /-- A key at its limit is wiped before the next cell, no matter when firmware next acts, or
+  whether it acts at all (`dp_tx_cell`: `lane_reset`, `ALARM_KEY_EXHAUSTED`). -/
   | wipe (l : Lane) (h : max ≤ l.count) : LaneStep max l { l with key := none }
   /-- A cell is sealed only under an armed key whose count is below the limit. -/
   | sealCell (l : Lane) (k : Nat) (hk : l.key = some k) (h : l.count < max) :
@@ -355,7 +360,7 @@ inductive LaneReach (max : Nat) : Lane → Prop
   | init : LaneReach max Lane.init
   | step {l l'} : LaneReach max l → LaneStep max l l' → LaneReach max l'
 
-/-- The lane's invariant.  The last two fields need the keys armed so far to be distinct. -/
+/-- The lane's invariant.  The last two fields assume that the keys armed so far are distinct. -/
 structure LaneInv (max : Nat) (l : Lane) : Prop where
   /-- The count since arming never exceeds the limit. -/
   count_le  : l.count ≤ max
@@ -368,6 +373,8 @@ structure LaneInv (max : Nat) (l : Lane) : Prop where
   current   : l.armed.Nodup → ∀ k, l.key = some k → l.cells.count k = l.count
   /-- With distinct keys, no key has sealed more than `max` cells. -/
   bounded   : l.armed.Nodup → ∀ j, l.cells.count j ≤ max
+
+/-! ### Supporting lemmas -/
 
 /-- The lane's invariant holds at the start of a run. -/
 theorem laneInv_init (max : Nat) : LaneInv max Lane.init := by
@@ -408,6 +415,8 @@ theorem laneInv_reach {max : Nat} {l : Lane} (h : LaneReach max l) : LaneInv max
   induction h with
   | init => exact laneInv_init max
   | step _ hst ih => exact laneInv_step ih hst
+
+/-! ### Results -/
 
 /-- **At most `max` cells per arming**, in any order of firmware actions.  This is all the
 datapath guarantees on its own. -/

@@ -1,26 +1,28 @@
 /-!
 # The guard's numbers (PROTOCOL-guard.md 1, 2.5, 4.3, 6.3; `guard_constants.h`, `tools/rcalc.py`)
 
-Every figure in the guard's specification and `tools/rcalc.py`, checked by evaluation in the
+Every figure in the guard's specification and `tools/rcalc.py`, checked by computation in Lean's
 kernel.  The constants are copied from `guard/include/guard_constants.h`.
 
-* `cell_layout`, `objects_fit`, `credit_covers_a_cell`: the cell's layout, and what a cell must
-  hold.
+Main results, most important first:
+
+* `cells_per_era_table`, `grace_fits_usage_limit`, `grace_is_largest`: the cells one key seals in
+  an era at PCIe 5.0, 6.0 and 7.0 x16, and the grace eras (eras a sender may go on using a key
+  when the next one is late) that keep one key under 2^34.5 AES blocks (the TLS 1.3 figure).  With
+  `KeySwitch.handover_cells_per_key_le`, no key ever exceeds that figure.
+* `seal_epoch_within_limit`: a seal sub-key, which seals at most 2^24 records
+  (`Nonce.records_per_key_le`), stays under the same figure.
+* `k0_within_one_era`, `bringup_ms`: the bootstrap key seals at most one era's worth of cells,
+  and bring-up takes 31.25 ms at one-second eras.
 * `r_table`, `r_at_least_099`, `r_2048_falls_short`: the throughput ratio R of a guarded link to
   a plain one: the table that `tools/rcalc.py` prints, R ≥ 0.99 for every payload size the
   accelerator may use, and why the cell is 4,096 bytes and not 2,048.
-* `cells_per_era_table`, `grace_fits_usage_limit`, `grace_is_largest`: the cells one key seals in
-  an era at PCIe 5.0, 6.0 and 7.0 x16, and the grace eras that keep one key under 2^34.5 AES
-  blocks (the TLS 1.3 figure).  With `KeySwitch.handover_cells_per_key_le`, no key ever exceeds
-  that figure.
-* `k0_within_one_era`, `bringup_ms`: the bootstrap key seals at most one era's worth of cells,
-  and bring-up takes 31.25 ms at one-second eras.
-* `seal_epoch_within_limit`: a seal sub-key, which seals at most 2^24 records
-  (`Nonce.records_per_key_le`), stays under the same figure.
-* `charges_name_the_counts`, `default_cap_figures`: the bytes the governor charges each interval
-  can name the counts they pay for, and the figures of the default cap.
 * `intervals_per_era_le`: with the release interval rounded up, an era holds at most the
   declared number of release intervals, so the bucket gains at most the cap in an era.
+* `charges_name_the_counts`, `default_cap_figures`: the bytes the governor charges each interval
+  can name the counts they pay for, and the figures of the default cap.
+* `cell_layout`, `objects_fit`, `credit_covers_a_cell`: the cell's layout, and what a cell must
+  hold.
 -/
 
 namespace CdsLink.Guard.Params
@@ -35,15 +37,18 @@ def innerHeaderBytes : Nat := 16      -- the header of a 64-bit memory write
 def bodyBytes : Nat := sealedBytes - tagBytes - cellHeaderBytes
 def wireBytes : Nat := tlpHeaderBytes + sealedBytes
 
-/-- The layout of a cell: its body is 4,076 bytes, a whole number of 4-byte words (1,019 of them,
-under 1,023), and the cell takes 4,108 bytes on the wire with its TLP header. -/
+/-- The layout of a cell: its body is 4,076 bytes, a whole number of 4-byte words, and the cell
+takes 4,108 bytes on the wire with its TLP header.  The body has 1,019 words, so a word index
+never reaches 1,023 (`CELL_NO_TLP`), the 10-bit value that marks a cell in which no TLP begins. -/
 theorem cell_layout :
     bodyBytes = 4076 ∧ bodyBytes % 4 = 0 ∧ bodyBytes / 4 = 1019 ∧ bodyBytes / 4 < 1023 ∧ 1023 < 1024 ∧
     wireBytes = 4108 := by decide
 
 /-- The encapsulation key (EK) and ciphertext (CT) sizes for X25519 with ML-KEM-1024 (`exchange.h`
-`EX_EK_PQ1024_BYTES`, `EX_CT_PQ1024_BYTES`): 32 + `MLKEM1024_EK_BYTES` + `MLKEM1024_CT_BYTES` and
-32 + 2 · `MLKEM1024_CT_BYTES` bytes, where both ML-KEM-1024 sizes are 1,568 bytes. -/
+`EX_EK_PQ1024_BYTES`, `EX_CT_PQ1024_BYTES`).  An EK is an X25519 public key (32 bytes), an ML-KEM
+encapsulation key, and an ML-KEM ciphertext to the sender's static key.  A CT is an X25519 public
+key and two ML-KEM ciphertexts, one to the EK and one to the receiver's static key.  An
+ML-KEM-1024 encapsulation key and a ciphertext are 1,568 bytes each. -/
 def ekBytes : Nat := 32 + 1568 + 1568
 def ctBytes : Nat := 32 + 1568 + 1568
 /-- `CTRL_PAYLOAD_MAX`: what is left of a cell body after the control header
@@ -134,8 +139,8 @@ theorem grace_fits_usage_limit :
     withinLimit ((1 + 5) * gen5 * blocksPerCell) ∧ withinLimit ((1 + 2) * gen6 * blocksPerCell) ∧
     withinLimit ((1 + 0) * gen7 * blocksPerCell) := by decide
 
-/-- **One more grace era would not**: at each of the three generations, a key used for one era
-more would exceed the limit. -/
+/-- **One more grace era would break the limit**: at each of the three generations, a key used
+for one more era would exceed it. -/
 theorem grace_is_largest :
     ¬ withinLimit ((1 + 6) * gen5 * blocksPerCell) ∧ ¬ withinLimit ((1 + 3) * gen6 * blocksPerCell) ∧
     ¬ withinLimit ((1 + 1) * gen7 * blocksPerCell) := by decide
@@ -157,14 +162,14 @@ theorem seal_epoch_within_limit :
 def bringupDivisor : Nat := 64      -- BRINGUP_ERA_DIVISOR
 def k0ErasMax : Nat := 32           -- K0_ERAS_MAX
 
-/-- **K0 seals at most one era's worth of cells**, for any era length: it seals for at most
-`K0_ERAS_MAX` bring-up eras of `era_cells / BRINGUP_ERA_DIVISOR` cells each.  (`fw.c`
-`k0_eras_max` also caps the number of bring-up eras at `era_cells / bringup_era_cells`, which
-gives the same bound whatever the length of a bring-up era.) -/
+/-- **K0, the bootstrap key, seals at most one era's worth of cells**, for any era length: K0
+seals for at most `K0_ERAS_MAX` bring-up eras of `era_cells / BRINGUP_ERA_DIVISOR` cells each.
+(`fw.c` `k0_eras_max` also caps the number of bring-up eras at `era_cells / bringup_era_cells`,
+which gives the same bound whatever the length of a bring-up era.) -/
 theorem k0_within_one_era (eraCells : Nat) : k0ErasMax * (eraCells / bringupDivisor) ≤ eraCells := by
   simp only [k0ErasMax, bringupDivisor]; omega
 
-/-- At one-second eras, two short eras last 31.25 ms (stated here in microseconds). -/
+/-- At one-second eras, two bring-up eras last 31.25 ms (stated here in microseconds). -/
 theorem bringup_ms : 2 * 1000000 / bringupDivisor = 31250 := by decide
 
 /-! ## The governor -/

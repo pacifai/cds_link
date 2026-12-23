@@ -8,20 +8,23 @@ which a late snapshot arrives.  (Strictly, slots count only the key rows of bloc
 `build_block` builds.  A block whose every tick is skipped is never built, so the carousel
 resumes where it left off and the era has fewer slots.)
 
+Main results, most important first:
+
 * `fragment_repeats`: **every fragment of every object appears in every pass**, and an era
   of `slots` key rows holds `slots / cycle` whole passes (`Params.repeatsPerEra`, at least two
   by `Params.two_passes`).
-* `fragment_repeats_from`, `two_passes_from`: the same for a carousel that starts at slot `s0`,
-  which has `(slots − s0) / cycle` passes.  Two passes still fit if `s0 + 2 · cycle ≤ slots`.
-  `Params.late_snapshot_two_passes` turns this into a bound on how late the snapshot may be, and
-  `Params.late_snapshot_slack` evaluates that bound at the presets.
 * `complete_iff`, `second_pass_fills`, `complete_of_clean_pass`, `complete_mono`: **an object's
   fragments reassemble across passes**.  A fragment missed in one pass is needed only from some
   later pass, and a pass with no loss completes the object.  `keyframe.c` keeps a bitmask for
   each object (`kf_reasm_feed`) while the object keeps its reassembly slot.  There are
-  `REASM_SLOTS` (6) of these.  `take_slot` evicts the lowest-numbered object when all are taken,
+  `REASM_SLOTS` (6) such slots.  `take_slot` evicts the lowest-numbered object when all are taken,
   and `kf_reasm_prune` drops the objects of eras left behind.  The model assumes that the object
   keeps its slot.
+* `fragment_repeats_from`, `two_passes_from`: `fragment_repeats` for a carousel that starts at
+  slot `s0`; such a carousel has `(slots − s0) / cycle` passes.  Two passes still fit if
+  `s0 + 2 · cycle ≤ slots`.  `Params.late_snapshot_two_passes` turns this condition into a bound
+  on how late the snapshot may be, and `Params.late_snapshot_slack` evaluates that bound at the
+  presets.
 -/
 
 namespace CdsLink.Carousel
@@ -35,6 +38,8 @@ def fragAt (cycle s : Nat) : Nat := s % cycle
 /-- The slot of the key row with counter `c` (PROTOCOL-edge.md 1), for block size `m` and eras
 of `E` blocks.  The row's block within its era is `block mod era_blocks`. -/
 def slotOfCounter (m E keyRows c : Nat) : Nat := slot keyRows (c / m % E) (c % m)
+
+/-! ## Supporting lemmas -/
 
 /-- Every key row of a block inside the era has a slot number below the era's total of
 `E * keyRows` slots. -/
@@ -63,6 +68,8 @@ theorem pass_slot_in_era (cycle slots f p : Nat) (hf : f < cycle) (hp : p < slot
   rw [Nat.succ_mul] at h1
   omega
 
+/-! ## Results -/
+
 /-- **Every fragment appears at least `slots / cycle` times in an era**: once in each pass,
 and each time in a different slot. -/
 theorem fragment_repeats (cycle slots f : Nat) (hf : f < cycle) :
@@ -74,8 +81,8 @@ theorem fragment_repeats (cycle slots f : Nat) (hf : f < cycle) :
 /-! ## A late snapshot
 
 If the era's snapshot is late, `begin_era` keeps the previous carousel and reads the box again at
-each block.  When the snapshot arrives it resets `carousel_pos`, so the era's carousel starts at
-the first slot `s0` of that block (3.3, 6.3). -/
+each block.  When the snapshot arrives the sender resets `carousel_pos`, so the era's carousel
+starts at the first slot `s0` of that block (3.3, 6.3). -/
 
 /-- The fragment in slot `s ≥ s0` of a carousel that starts at slot `s0`. -/
 def fragFrom (s0 cycle s : Nat) : Nat := (s - s0) % cycle

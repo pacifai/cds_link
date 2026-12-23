@@ -12,6 +12,8 @@ goes back from the receiving side to the sending side.
 The model takes any interleaving of three events: the sending side puts a message in its queue,
 a slot passes, and the receiving side takes the message at the head of its queue.
 
+Main results, most important first:
+
 * `in_order`: **messages arrive in order, and none arrives twice.**
 * `accounted`, `lost_only_when_full`: **a message is lost only at a full queue, and the one lost
   is the oldest waiting there.**  Every message put is taken, waiting or lost, exactly once.
@@ -22,11 +24,11 @@ a slot passes, and the receiving side takes the message at the head of its queue
 * `takes_invisible`: **the sending side sees nothing of the receiving side.**  This is the
   one-way property, as `Guard.Inbound.takes_invisible` is for the guard.
 * `dated_within_two_slots`: **a key object dated by slot count is dated to within two slots.**
-  The engine's date is less than two slots before, and less than one slot after, the moment
-  `cdslink` would read the transmit counter.
+  The engine's date is less than two slots before the moment `cdslink` would read the transmit
+  counter, and less than one slot after it.
 * `keep_dk_margin_with_links`: the `KEEP_DK` inequality of 4.1 (`Params.keep_dk_margin`) still
-  holds at both presets with 400 slots (0.4 s) added to its right side, so the links fit in the
-  room the presets leave.
+  holds at both ends and in both modes with 400 slots (0.4 s) added to its right side, so the
+  links fit in the room the presets leave.
 -/
 
 namespace CdsLink.Links
@@ -99,6 +101,8 @@ def slots {α : Type} : List (Ev α) → Nat
 /-- Everything still in the link or taken from it, oldest first. -/
 def St.kept {α : Type} (s : St α) : List α := s.taken ++ s.inq ++ s.outq
 
+/-! ### Supporting lemmas -/
+
 /-- Adding a message to a queue keeps the old messages in order with the new one last; at most
 the oldest is gone. -/
 theorem push_sublist {α : Type} (cap : Nat) (q : List α) (m : α) : push cap q m <+ q ++ [m] := by
@@ -107,8 +111,8 @@ theorem push_sublist {α : Type} (cap : Nat) (q : List α) (m : α) : push cap q
   · exact .refl _
   · exact (List.tail_sublist q).append (.refl _)
 
-/-- One event never reorders or duplicates messages: what the link holds or has delivered
-afterwards is what it had before plus any message just put, in the same order, less anything
+/-- One event never reorders or duplicates messages.  Afterwards, what the link holds or has
+delivered is what it had before plus any message just put, in the same order, less anything
 dropped. -/
 theorem step_kept {α : Type} (capS capR : Nat) (s : St α) (e : Ev α) :
     (step capS capR s e).kept <+ s.kept ++ puts [e] := by
@@ -135,6 +139,8 @@ theorem run_kept {α : Type} (capS capR : Nat) (s : St α) (es : List (Ev α)) :
   | cons e es ih =>
     rw [run, puts_cons, ← List.append_assoc]
     exact (ih _).trans ((step_kept capS capR s e).append (.refl _))
+
+/-! ### Results -/
 
 /-- **Messages arrive in order, and none arrives twice.**  What the receiving side has taken
 from a link that started idle is a sublist of what the sending side put: the same messages in
@@ -276,6 +282,8 @@ theorem paced_loses_only_at_receiver {α : Type} (capS capR : Nat) (hc : 0 < cap
 
 /-! ## Waiting -/
 
+/-! ### Supporting lemmas -/
+
 /-- Adding a message to a queue gives the old queue with the new message at the end, less at
 most one message from the front. -/
 theorem push_drop {α : Type} (cap : Nat) (q : List α) (m : α) :
@@ -287,9 +295,9 @@ theorem push_drop {α : Type} (cap : Nat) (q : List α) (m : α) :
     | nil => exact ⟨0, by simp⟩
     | cons x q => exact ⟨1, by simp⟩
 
-/-- After `slots es` slots, at least that many of the messages that were in the sending queue
-have left it, or all of them: the queue is what was there followed by the new puts, less a front
-part at least that long. -/
+/-- After the events `es`, the sending queue is what it held followed by the new puts, less `d`
+messages from the front.  `d` is at least the number of slots in `es`, or at least the number of
+messages held at the start if that is smaller. -/
 theorem outq_after {α : Type} (capS capR : Nat) (es : List (Ev α)) :
     ∀ s : St α, ∃ d, (run capS capR s es).outq = (s.outq ++ puts es).drop d ∧
       min (slots es) s.outq.length ≤ d := by
@@ -335,6 +343,8 @@ theorem drop_past {α : Type} (ahead : List α) (m : α) (rest : List α) (k : N
     (ahead ++ m :: rest).drop (ahead.length + 1 + k) = rest.drop k := by
   rw [Nat.add_assoc, ← List.drop_drop, List.drop_left, Nat.add_comm, List.drop_succ_cons]
 
+/-! ### Results -/
+
 /-- **A message waits at most one slot, plus one slot for each message ahead of it.**  Let `m`
 be in the sending queue with the messages `ahead` in front of it.  After any events that include
 `ahead.length + 1` slots, `m` and everything ahead of it have left the sending queue: what
@@ -376,6 +386,8 @@ def runSnd {α : Type} (capS : Nat) : Snd α → List (Ev α) → Snd α
   | v, [] => v
   | v, e :: es => runSnd capS (stepSnd capS v e) es
 
+/-! ### Supporting lemmas -/
+
 /-- What the sending side sees after one event depends only on what it saw before and on the
 event, not on the receiving queue. -/
 theorem step_snd {α : Type} (capS capR : Nat) (s : St α) (e : Ev α) :
@@ -404,6 +416,8 @@ theorem runSnd_takes {α : Type} (capS : Nat) (v : Snd α) (es : List (Ev α)) :
   | nil => rfl
   | cons e es ih => cases e <;> simp [runSnd, stepSnd, Ev.isTake, ih]
 
+/-! ### Results -/
+
 /-- **The sending side sees nothing of the receiving side.**  Take two sequences of events
 that differ only in where the receiving side's takes fall, and two states whose sending sides
 agree.  Whatever the receiving queues hold or their capacities, the sending side ends the same:
@@ -418,9 +432,10 @@ theorem takes_invisible {α : Type} (capS capR capR' : Nat) (s s' : St α) (hs :
 Times are in any one unit.  `S` is the length of a slot.  The receive diode's slot count at time
 `t` is `(t + φ) / S`, where `φ` is the phase of its own slot clock, which the engine does not
 know.  A key object completes at `tc`, and the diode stamps it with its slot count then.  The
-engine takes the object at `te` and reads the diode's current slot count, and the transmit
-counter as sampled at the transmit diode's last slot boundary, `tx` (so `tx ≤ te < tx + S`).
-It dates the object at `tx` less its age, `age × S`.  `cdslink` dates it at `tc` exactly. -/
+engine takes the object at `te`.  It then reads the diode's current slot count, and the transmit
+counter as sampled at the transmit diode's last slot boundary `tx`, so `tx ≤ te < tx + S`.  The
+object's `age` is the difference of the two slot counts, and the engine dates the object at
+`tx` less `age × S`.  `cdslink` dates it at `tc` exactly. -/
 
 /-- **A key object dated by slot count is dated to within two slots.**  The engine's date
 `tx − age × S` is less than two slots before `tc` and less than one slot after it, whatever the
@@ -443,8 +458,8 @@ def slotUs : Nat := 1000
 
 /-- **The links fit in the room `KEEP_DK` leaves.**  The inequality of 4.1 holds at both ends,
 in both modes, with 400 slots (0.4 s) added to its right side.  The links add far less: a date
-up to two slots off (`dated_within_two_slots`), and for a key object, an era key or a status
-value one slot of waiting plus one for each message ahead of it (`waits_at_most`). -/
+up to two slots off (`dated_within_two_slots`) and, for a key object, an era key or a status
+value, a wait of one slot plus one for each message ahead of it (`waits_at_most`). -/
 theorem keep_dk_margin_with_links (mode : Mode) :
     -- the external
     (keepDk - 1) * forward.eraUs >
