@@ -160,40 +160,40 @@ theorem length_seqs (A n : Nat) : (seqs A n).length = symChoices A ^ n := by
       Nat.pow_succ, Nat.mul_comm]
 
 /-- Every sequence of allowed symbols appears in the list of all sequences of its length. -/
-theorem mem_seqs {A : Nat} (cs : List Symbol) (hv : ∀ c ∈ cs, Valid A c) :
+theorem mem_seqs {A : Nat} (cs : List Symbol) (hValid : ∀ c ∈ cs, Valid A c) :
     cs ∈ seqs A cs.length := by
   induction cs with
   | nil => simp [seqs]
   | cons c cs ih =>
     simp only [seqs, List.length_cons, List.mem_flatMap, List.mem_map]
-    exact ⟨c, mem_upTo (hv c (by simp)), cs, ih (fun x hx => hv x (by simp [hx])), rfl⟩
+    exact ⟨c, mem_upTo (hValid c (by simp)), cs, ih (fun x hx => hValid x (by simp [hx])), rfl⟩
 
 /-! ## The sender -/
 
-/-- The trusted sender of one channel, with the environment fixed.  On tick `t`, with `h` the
-packets sent so far (oldest first), it sends `dataRow t h c` on a data row, where `c` is the
-malware's symbol, and `other t h` on any other row.  The functions are arbitrary: they contain
-the environment, and since they read `h`, the environment can react to what has been sent. -/
+/-- The trusted sender of one channel, with the environment fixed.  On tick `t`, with `sent` the
+packets sent so far (oldest first), it sends `dataRow t sent c` on a data row, where `c` is the
+malware's symbol, and `other t sent` on any other row.  The functions are arbitrary: they contain
+the environment, and since they read `sent`, the environment can react to what has been sent. -/
 structure Sender where
   isData  : Nat → Bool
   dataRow : Nat → List Packet → Symbol → Packet
   other   : Nat → List Packet → Packet
 
-/-- The packets after `n` ticks starting at tick `t`, following the packets `h`.  The malware's
+/-- The packets after `n` ticks starting at tick `t`, following the packets `sent`.  The malware's
 strategy `σ` picks each symbol from the tick number and the packets sent so far, which is more
 than the malware can actually see and so only helps it. -/
 def runA (s : Sender) (σ : Nat → List Packet → Symbol) : Nat → List Packet → Nat → List Packet
-  | _, h, 0 => h
-  | t, h, n + 1 =>
-    if s.isData t then runA s σ (t + 1) (h ++ [s.dataRow t h (σ t h)]) n
-    else runA s σ (t + 1) (h ++ [s.other t h]) n
+  | _, sent, 0 => sent
+  | t, sent, n + 1 =>
+    if s.isData t then runA s σ (t + 1) (sent ++ [s.dataRow t sent (σ t sent)]) n
+    else runA s σ (t + 1) (sent ++ [s.other t sent]) n
 
 /-- The same run with the symbols fixed in advance: one symbol per data row, in order. -/
 def run (s : Sender) : Nat → List Packet → Nat → List Symbol → List Packet
-  | _, h, 0, _ => h
-  | t, h, n + 1, cs =>
-    if s.isData t then run s (t + 1) (h ++ [s.dataRow t h (cs.headD [])]) n cs.tail
-    else run s (t + 1) (h ++ [s.other t h]) n cs
+  | _, sent, 0, _ => sent
+  | t, sent, n + 1, cs =>
+    if s.isData t then run s (t + 1) (sent ++ [s.dataRow t sent (cs.headD [])]) n cs.tail
+    else run s (t + 1) (sent ++ [s.other t sent]) n cs
 
 /-- The number of data rows among the `n` ticks starting at tick `t`. -/
 def dataCount (s : Sender) : Nat → Nat → Nat
@@ -203,30 +203,30 @@ def dataCount (s : Sender) : Nat → Nat → Nat
 /-- Whatever the strategy, its run equals the run on some fixed list of valid symbols, so
 counting the lists bounds the number of runs. -/
 theorem realize (s : Sender) {A : Nat} (σ : Nat → List Packet → Symbol)
-    (hv : ∀ t h, Valid A (σ t h)) (n : Nat) :
-    ∀ t h, ∃ cs : List Symbol, cs.length = dataCount s t n ∧ (∀ c ∈ cs, Valid A c) ∧
-      run s t h n cs = runA s σ t h n := by
+    (hValid : ∀ t sent, Valid A (σ t sent)) (n : Nat) :
+    ∀ t sent, ∃ cs : List Symbol, cs.length = dataCount s t n ∧ (∀ c ∈ cs, Valid A c) ∧
+      run s t sent n cs = runA s σ t sent n := by
   induction n with
-  | zero => intro t h; exact ⟨[], rfl, by simp, rfl⟩
+  | zero => intro t sent; exact ⟨[], rfl, by simp, rfl⟩
   | succ n ih =>
-    intro t h
+    intro t sent
     by_cases hd : s.isData t
-    · obtain ⟨cs, hl, hcs, hr⟩ := ih (t + 1) (h ++ [s.dataRow t h (σ t h)])
-      exact ⟨σ t h :: cs, by simp [dataCount, hd, hl]; omega,
-        List.forall_mem_cons.mpr ⟨hv t h, hcs⟩, by simp [run, runA, hd, hr]⟩
-    · obtain ⟨cs, hl, hcs, hr⟩ := ih (t + 1) (h ++ [s.other t h])
+    · obtain ⟨cs, hl, hcs, hr⟩ := ih (t + 1) (sent ++ [s.dataRow t sent (σ t sent)])
+      exact ⟨σ t sent :: cs, by simp [dataCount, hd, hl]; omega,
+        List.forall_mem_cons.mpr ⟨hValid t sent, hcs⟩, by simp [run, runA, hd, hr]⟩
+    · obtain ⟨cs, hl, hcs, hr⟩ := ih (t + 1) (sent ++ [s.other t sent])
       exact ⟨cs, by simp [dataCount, hd, hl], hcs, by simp [run, runA, hd, hr]⟩
 
 /-- **The bound.**  Fix the environment `s`.  Whatever the secret `x`, and whatever strategy
 `σ x` picks the symbols, the `n` ticks starting at `t` produce one of the views in a single list
-`L` of `symChoices A ^ d` views, where `d` is the number of data rows among those ticks. -/
+`views` of `symChoices A ^ d` views, where `d` is the number of data rows among those ticks. -/
 theorem exfil_bound (s : Sender) (A t n : Nat) {Secret : Type}
-    (σ : Secret → Nat → List Packet → Symbol) (hv : ∀ x t h, Valid A (σ x t h)) :
-    ∃ L : List (List Packet), L.length = symChoices A ^ dataCount s t n ∧
-      ∀ x, runA s (σ x) t [] n ∈ L := by
+    (σ : Secret → Nat → List Packet → Symbol) (hValid : ∀ x t sent, Valid A (σ x t sent)) :
+    ∃ views : List (List Packet), views.length = symChoices A ^ dataCount s t n ∧
+      ∀ x, runA s (σ x) t [] n ∈ views := by
   refine ⟨(seqs A (dataCount s t n)).map (run s t [] n), by simp [length_seqs], ?_⟩
   intro x
-  obtain ⟨cs, hl, hcs, hr⟩ := realize s (σ x) (hv x) n t []
+  obtain ⟨cs, hl, hcs, hr⟩ := realize s (σ x) (hValid x) n t []
   rw [← hr, ← hl]
   exact List.mem_map.mpr ⟨cs, mem_seqs cs hcs, rfl⟩
 
@@ -269,7 +269,7 @@ theorem dataCount_split (s : Sender) (a : Nat) : ∀ t b,
 /-- The number of data rows among `n` rows of one block, starting at row `i`: the rows that fall
 in `[kr, k)`. -/
 theorem dataCount_in_block (s : Sender) (m kr k b : Nat)
-    (hs : s.isData = isDataRow m kr k) (n : Nat) :
+    (hLayout : s.isData = isDataRow m kr k) (n : Nat) :
     ∀ i, i + n ≤ m →
       dataCount s (m * b + i) n =
         (min (i + n) k - min (i + n) kr) - (min i k - min i kr) := by
@@ -280,20 +280,20 @@ theorem dataCount_in_block (s : Sender) (m kr k b : Nat)
     have hmod : (m * b + i) % m = i := by
       rw [Nat.mul_add_mod]; exact Nat.mod_eq_of_lt (by omega)
     have hrow := (Position.rowKind_spec kr k i).2.1
-    rw [dataCount, show m * b + i + 1 = m * b + (i + 1) by omega, ih (i + 1) (by omega), hs]
+    rw [dataCount, show m * b + i + 1 = m * b + (i + 1) by omega, ih (i + 1) (by omega), hLayout]
     simp only [isDataRow, hmod]
     by_cases hd : Position.rowKind kr k i = .data <;> simp [hd] at hrow ⊢ <;> omega
 
 /-- `B` whole blocks hold `B · (k − key_rows)` data rows. -/
 theorem dataCount_blocks (s : Sender) (m kr k : Nat) (hm : k ≤ m)
-    (hs : s.isData = isDataRow m kr k) (B : Nat) :
+    (hLayout : s.isData = isDataRow m kr k) (B : Nat) :
     ∀ b, dataCount s (m * b) (m * B) = B * (k - kr) := by
   induction B with
   | zero => intro b; simp [dataCount]
   | succ B ih =>
     intro b
     rw [Nat.mul_succ, Nat.add_comm, dataCount_split, ← Nat.mul_succ, ih (b + 1)]
-    have := dataCount_in_block s m kr k b hs m 0 (by omega)
+    have := dataCount_in_block s m kr k b hLayout m 0 (by omega)
     simp only [Nat.add_zero, Nat.zero_add] at this
     rw [this, Nat.succ_mul]
     omega
@@ -303,15 +303,15 @@ theorem dataCount_blocks (s : Sender) (m kr k : Nat) (hm : k ≤ m)
 /-- **The bound over time**: over `B` whole blocks of a channel, at most
 `B · (k − key_rows) · (8A + 1)` bits leak, where `A = appPerSymbol`. -/
 theorem channel_bound (c : Channel) (mode : Mode) (s : Sender)
-    (hs : s.isData = isDataRow c.m (keyRows c mode) c.k)
+    (hLayout : s.isData = isDataRow c.m (keyRows c mode) c.k)
     (B b : Nat) {Secret : Type} (σ : Secret → Nat → List Packet → Symbol)
-    (hv : ∀ x t h, Valid c.appPerSymbol (σ x t h)) :
-    ∃ L : List (List Packet),
-      L.length ≤ 2 ^ ((8 * c.appPerSymbol + 1) * (B * (c.k - keyRows c mode))) ∧
-      ∀ x, runA s (σ x) (c.m * b) [] (c.m * B) ∈ L := by
-  obtain ⟨L, hl, hL⟩ := exfil_bound s c.appPerSymbol (c.m * b) (c.m * B) σ hv
-  refine ⟨L, ?_, hL⟩
-  rw [hl, dataCount_blocks s c.m (keyRows c mode) c.k (by simp [Channel.m]) hs B b]
+    (hValid : ∀ x t sent, Valid c.appPerSymbol (σ x t sent)) :
+    ∃ views : List (List Packet),
+      views.length ≤ 2 ^ ((8 * c.appPerSymbol + 1) * (B * (c.k - keyRows c mode))) ∧
+      ∀ x, runA s (σ x) (c.m * b) [] (c.m * B) ∈ views := by
+  obtain ⟨views, hl, hViews⟩ := exfil_bound s c.appPerSymbol (c.m * b) (c.m * B) σ hValid
+  refine ⟨views, ?_, hViews⟩
+  rw [hl, dataCount_blocks s c.m (keyRows c mode) c.k (by simp [Channel.m]) hLayout B b]
   exact views_le_bits _ _
 
 /-- The bound in bits per second: `(k − key_rows) · (8A + 1) · pps / m`.  In quantum-safe mode it
@@ -337,49 +337,50 @@ every byte of every packet, so the bound is the wire rate. -/
 /-- The gate as a `Sender`: every tick is a data row, and the symbol is the whole packet. -/
 def gate (S : Nat) (filler : Nat → List Packet → Packet) : Sender where
   isData  := fun _ => true
-  dataRow := fun t h c => if c.length = S then c else filler t h
+  dataRow := fun t sent c => if c.length = S then c else filler t sent
   other   := filler
 
 /-- If every tick is a data row, as at the gate, then `n` ticks hold `n` data rows. -/
-theorem dataCount_all (s : Sender) (hs : ∀ t, s.isData t = true) (n : Nat) :
+theorem dataCount_all (s : Sender) (hAllData : ∀ t, s.isData t = true) (n : Nat) :
     ∀ t, dataCount s t n = n := by
   induction n with
   | zero => intro t; rfl
-  | succ n ih => intro t; simp [dataCount, hs, ih]; omega
+  | succ n ih => intro t; simp [dataCount, hAllData, ih]; omega
 
 /-- Two strategies that produce the same packet on every data row give the same run. -/
 theorem runA_congr (s : Sender) (σ τ : Nat → List Packet → Symbol)
-    (he : ∀ t h, s.dataRow t h (σ t h) = s.dataRow t h (τ t h)) (n : Nat) :
-    ∀ t h, runA s σ t h n = runA s τ t h n := by
+    (he : ∀ t sent, s.dataRow t sent (σ t sent) = s.dataRow t sent (τ t sent)) (n : Nat) :
+    ∀ t sent, runA s σ t sent n = runA s τ t sent n := by
   induction n with
-  | zero => intro t h; rfl
-  | succ n ih => intro t h; simp only [runA, he, ih]
+  | zero => intro t sent; rfl
+  | succ n ih => intro t sent; simp only [runA, he, ih]
 
 /-- **The wire bound.**  Behind the gate, the `n` ticks starting at `t` produce one of at most
 `2 ^ ((8S + 1) · n)` views, whatever bytes the malware offers the gate. -/
 theorem gate_bound (S : Nat) (hS : 0 < S) (filler : Nat → List Packet → Packet) (t n : Nat)
     {Secret : Type} (σ : Secret → Nat → List Packet → Symbol)
-    (hb : ∀ x t h, ∀ b ∈ σ x t h, b < 256) :
-    ∃ L : List (List Packet), L.length ≤ 2 ^ ((8 * S + 1) * n) ∧
-      ∀ x, runA (gate S filler) (σ x) t [] n ∈ L := by
+    (hb : ∀ x t sent, ∀ b ∈ σ x t sent, b < 256) :
+    ∃ views : List (List Packet), views.length ≤ 2 ^ ((8 * S + 1) * n) ∧
+      ∀ x, runA (gate S filler) (σ x) t [] n ∈ views := by
   -- Offering a packet the gate refuses is the same as offering nothing.
   let τ : Secret → Nat → List Packet → Symbol :=
-    fun x t h => if (σ x t h).length = S then σ x t h else []
-  have hv : ∀ x t h, Valid S (τ x t h) := by
-    intro x t h
-    by_cases hl : (σ x t h).length = S
-    · simpa [τ, hl, Valid] using hb x t h
+    fun x t sent => if (σ x t sent).length = S then σ x t sent else []
+  have hValid : ∀ x t sent, Valid S (τ x t sent) := by
+    intro x t sent
+    by_cases hl : (σ x t sent).length = S
+    · simpa [τ, hl, Valid] using hb x t sent
     · simp [τ, hl, Valid]
-  obtain ⟨L, hl, hL⟩ := exfil_bound (gate S filler) S t n τ hv
-  refine ⟨L, ?_, ?_⟩
+  obtain ⟨views, hl, hViews⟩ := exfil_bound (gate S filler) S t n τ hValid
+  refine ⟨views, ?_, ?_⟩
   · rw [hl, dataCount_all _ (fun _ => rfl)]; exact views_le_bits S n
   · intro x
-    have he : ∀ t h,
-        (gate S filler).dataRow t h (σ x t h) = (gate S filler).dataRow t h (τ x t h) := by
-      intro t h
-      by_cases hl : (σ x t h).length = S <;> simp [gate, τ, hl]
+    have he : ∀ t sent,
+        (gate S filler).dataRow t sent (σ x t sent) =
+          (gate S filler).dataRow t sent (τ x t sent) := by
+      intro t sent
+      by_cases hl : (σ x t sent).length = S <;> simp [gate, τ, hl]
       omega
-    rw [runA_congr _ _ _ he]; exact hL x
+    rw [runA_congr _ _ _ he]; exact hViews x
 
 /-- At the backward preset the bound is 1,024,500 bits per second, against a wire rate of
 1,024,000 (128 kB/s). -/

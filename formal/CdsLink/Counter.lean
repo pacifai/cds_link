@@ -40,39 +40,46 @@ structure St where
   first   : Nat               -- ghost: the first counter of the current run
   sent    : List (Nat × Nat)  -- ghost: (run, counter) of every packet sent, newest first
 
-/-- One step of the sender, where `R` is the reserve and `P` the number of packets per era. -/
-inductive Step (R P : Nat) : St → St → Prop
-  /-- Start: read `N` from the file and write `N + R`, sending nothing before that write.  Then
-  begin at the first era boundary at or above `N` (`choose_first_counter`).  `peer_start`
-  hands `N + R` to the sender as `counter_limit`. -/
+section
+/- The model's parameters: `reserve` is the number of counters reserved by each write of the file,
+and `eraPackets` is the number of packets per era. -/
+variable (reserve eraPackets : Nat)
+
+/-- One step of the sender. -/
+inductive Step : St → St → Prop
+  /-- Start: read the value `N` in the file and write `N + reserve`, sending nothing before that
+  write.  Then begin at the first era boundary at or above `N` (`choose_first_counter`).
+  `peer_start` hands `N + reserve` to the sender as `counter_limit`. -/
   | start (s : St) (h : s.running = false) :
-      Step R P s { s with running := true, run := s.run + 1, file := s.file + R,
-                          limit := s.file + R, next := roundUp s.file P,
-                          first := roundUp s.file P }
+      Step s { s with running := true, run := s.run + 1, file := s.file + reserve,
+                      limit := s.file + reserve, next := roundUp s.file eraPackets,
+                      first := roundUp s.file eraPackets }
   /-- Send the packet with counter `next`, allowed only if `next` is below `limit`
   (`sender_thread` sends nothing at or above `counter_limit`). -/
   | send (s : St) (h : s.running = true) (hl : s.next < s.limit) :
-      Step R P s { s with sent := (s.run, s.next) :: s.sent, next := s.next + 1 }
+      Step s { s with sent := (s.run, s.next) :: s.sent, next := s.next + 1 }
   /-- A missed or unreserved tick: the counter moves on and nothing is sent (`skip_tick`). -/
-  | skip (s : St) (h : s.running = true) : Step R P s { s with next := s.next + 1 }
+  | skip (s : St) (h : s.running = true) : Step s { s with next := s.next + 1 }
   /-- A successful durable write: the file gets a value no smaller than the one it holds
   (`persist_write_u64`).  `keep_counter_reserved` writes a value one reserve further on. -/
   | write (s : St) (v : Nat) (h : s.running = true) (hv : s.file ≤ v) :
-      Step R P s { s with file := v }
+      Step s { s with file := v }
   /-- After a successful write, `counter_limit` is raised to what was written
   (`keep_counter_reserved`). -/
-  | publish (s : St) (h : s.running = true) : Step R P s { s with limit := s.file }
+  | publish (s : St) (h : s.running = true) : Step s { s with limit := s.file }
   /-- A crash or stop: everything in memory is lost. -/
-  | crash (s : St) : Step R P s { s with running := false }
+  | crash (s : St) : Step s { s with running := false }
 
-inductive Reach (R P : Nat) (s0 : St) : St → Prop
-  | refl : Reach R P s0 s0
-  | step : Reach R P s0 s → Step R P s s' → Reach R P s0 s'
+inductive Reach (s0 : St) : St → Prop
+  | refl : Reach s0 s0
+  | step : Reach s0 s → Step reserve eraPackets s s' → Reach s0 s'
 
-/-- The state at power-on, with the file holding `N`: stopped, with nothing sent and no run
+end
+
+/-- The state at power-on, with the file holding `fileValue`: stopped, with nothing sent and no run
 yet. -/
-def init (N : Nat) : St :=
-  { file := N, limit := 0, next := 0, running := false, run := 0, first := 0, sent := [] }
+def init (fileValue : Nat) : St :=
+  { file := fileValue, limit := 0, next := 0, running := false, run := 0, first := 0, sent := [] }
 
 /-- The invariant.  Each entry `p` of `sent` is a pair `(run, counter)`. -/
 structure Inv (s : St) : Prop where
@@ -98,16 +105,16 @@ structure Inv (s : St) : Prop where
 /-! ## Supporting lemmas -/
 
 /-- The invariant holds at power-on, when nothing has been sent yet. -/
-theorem inv_init (N : Nat) : Inv (init N) := by
+theorem inv_init (fileValue : Nat) : Inv (init fileValue) := by
   constructor <;> simp [init]
 
 /-- No step of the sender (start, send, missed tick, file write, raising the limit, or crash)
 breaks the invariant. -/
-theorem inv_step {R P : Nat} (hP : 0 < P) {s s' : St} (hs : Inv s) (h : Step R P s s') :
-    Inv s' := by
+theorem inv_step {reserve eraPackets : Nat} (hEraPackets : 0 < eraPackets) {s s' : St}
+    (hs : Inv s) (h : Step reserve eraPackets s s') : Inv s' := by
   cases h with
   | start hr =>
-    have hge := le_roundUp s.file P hP
+    have hge := le_roundUp s.file eraPackets hEraPackets
     refine ⟨?_, fun _ => Nat.le_refl _, ?_, ?_, ?_, ?_, fun _ => Nat.le_refl _, hs.nodup,
       hs.ordered⟩
     · intro p hp; have := hs.below_file p hp; simp; omega
@@ -164,24 +171,27 @@ theorem inv_step {R P : Nat} (hP : 0 < P) {s s' : St} (hs : Inv s) (h : Step R P
     exact ⟨hs.below_file, nofun, nofun, hs.run_le, nofun, nofun, nofun, hs.nodup, hs.ordered⟩
 
 /-- So the invariant holds in every state the sender can reach from power-on. -/
-theorem inv_reach {R P N : Nat} (hP : 0 < P) {s : St} (h : Reach R P (init N) s) : Inv s := by
-  induction h with
-  | refl => exact inv_init N
-  | step _ hst ih => exact inv_step hP ih hst
+theorem inv_reach {reserve eraPackets fileValue : Nat} (hEraPackets : 0 < eraPackets) {s : St}
+    (hReach : Reach reserve eraPackets (init fileValue) s) : Inv s := by
+  induction hReach with
+  | refl => exact inv_init fileValue
+  | step _ hst ih => exact inv_step hEraPackets ih hst
 
 /-! ## Results -/
 
 /-- **No counter is sent twice**, whatever the interleaving of sends, missed ticks,
 reservations and crashes, as long as the counter file is never rolled back. -/
-theorem counters_nodup {R P N : Nat} (hP : 0 < P) {s : St} (h : Reach R P (init N) s) :
+theorem counters_nodup {reserve eraPackets fileValue : Nat} (hEraPackets : 0 < eraPackets)
+    {s : St} (hReach : Reach reserve eraPackets (init fileValue) s) :
     (s.sent.map Prod.snd).Nodup :=
-  (inv_reach hP h).nodup
+  (inv_reach hEraPackets hReach).nodup
 
 /-- **Runs are ordered by counter**: every counter of a later run is above every counter of an
 earlier one. -/
-theorem runs_ordered {R P N : Nat} (hP : 0 < P) {s : St} (h : Reach R P (init N) s) :
+theorem runs_ordered {reserve eraPackets fileValue : Nat} (hEraPackets : 0 < eraPackets)
+    {s : St} (hReach : Reach reserve eraPackets (init fileValue) s) :
     ∀ p ∈ s.sent, ∀ q ∈ s.sent, p.1 < q.1 → p.2 < q.2 :=
-  (inv_reach hP h).ordered
+  (inv_reach hEraPackets hReach).ordered
 
 /-! ## Rollback of the counter file
 
@@ -189,13 +199,18 @@ While the sender is stopped, an administrator (or a lost directory `fsync`) may 
 in the file.  Counters may then repeat.  But each start uses a fresh `run_id`, and every key
 depends on it (section 2.2), so `(key, nonce)` pairs stay unique. -/
 
-inductive StepR (R P : Nat) : St → St → Prop
-  | ok (s s' : St) : Step R P s s' → StepR R P s s'
-  | rollback (s : St) (v : Nat) (h : s.running = false) : StepR R P s { s with file := v }
+section
+variable (reserve eraPackets : Nat)
 
-inductive ReachR (R P : Nat) (s0 : St) : St → Prop
-  | refl : ReachR R P s0 s0
-  | step : ReachR R P s0 s → StepR R P s s' → ReachR R P s0 s'
+inductive StepR : St → St → Prop
+  | ok (s s' : St) : Step reserve eraPackets s s' → StepR s s'
+  | rollback (s : St) (v : Nat) (h : s.running = false) : StepR s { s with file := v }
+
+inductive ReachR (s0 : St) : St → Prop
+  | refl : ReachR s0 s0
+  | step : ReachR s0 s → StepR reserve eraPackets s s' → ReachR s0 s'
+
+end
 
 /-- The invariant with rollbacks: weaker than `Inv`, since counters may now repeat across runs. -/
 structure InvR (s : St) : Prop where
@@ -208,7 +223,8 @@ structure InvR (s : St) : Prop where
 
 /-- No step breaks the weaker invariant, not even a rollback of the counter file to an arbitrary
 value. -/
-theorem invR_step {R P : Nat} {s s' : St} (hs : InvR s) (h : StepR R P s s') : InvR s' := by
+theorem invR_step {reserve eraPackets : Nat} {s s' : St} (hs : InvR s)
+    (h : StepR reserve eraPackets s s') : InvR s' := by
   cases h with
   | rollback v hr => exact ⟨hs.run_le, hs.below_next, hs.nodup⟩
   | ok _ hst =>
@@ -236,10 +252,11 @@ theorem invR_step {R P : Nat} {s s' : St} (hs : InvR s) (h : StepR R P s s') : I
     | crash => exact ⟨hs.run_le, nofun, hs.nodup⟩
 
 /-- **No `(run, counter)` pair is sent twice**, even with arbitrary rollbacks of the file. -/
-theorem pairs_nodup_with_rollback {R P N : Nat} {s : St} (h : ReachR R P (init N) s) :
+theorem pairs_nodup_with_rollback {reserve eraPackets fileValue : Nat} {s : St}
+    (hReach : ReachR reserve eraPackets (init fileValue) s) :
     s.sent.Nodup := by
   have : InvR s := by
-    induction h with
+    induction hReach with
     | refl => constructor <;> simp [init]
     | step _ hst ih => exact invR_step ih hst
   exact this.nodup
@@ -255,19 +272,20 @@ theorem nodup_map_of_inj {α β : Type} (f : α → β) :
     obtain ⟨b, hb, hfb⟩ := List.mem_map.mp hmem
     exact hnd.1 (hinj b (by simp [hb]) a (by simp) hfb ▸ hb)
 
-/-- **Nonce uniqueness under rollback.**  `key r c` is the key that seals counter `c` in run
-`r`.  Assume that keys of different runs differ (`hkey`).  The assumption is justified because
-each key is derived from `root`, salted with its run's fresh `run_id`, and HKDF is collision
-resistant.  Then no `(key, nonce)` pair is ever used twice. -/
+/-- **Nonce uniqueness under rollback.**  `key r c` is the key that seals counter `c` in run `r`.
+Assume that keys of different runs differ (`hKeysDiffer`).  The assumption is justified because each
+key is derived from `root`, salted with its run's fresh `run_id`, and HKDF is collision resistant.
+Then no `(key, nonce)` pair is ever used twice. -/
 theorem nonce_unique_with_rollback {Key : Type} (key : Nat → Nat → Key)
-    (hkey : ∀ r r' c c', r ≠ r' → key r c ≠ key r' c')
-    {R P N : Nat} {s : St} (h : ReachR R P (init N) s) :
+    (hKeysDiffer : ∀ r r' c c', r ≠ r' → key r c ≠ key r' c')
+    {reserve eraPackets fileValue : Nat} {s : St}
+    (hReach : ReachR reserve eraPackets (init fileValue) s) :
     (s.sent.map (fun p => (key p.1 p.2, p.2))).Nodup := by
-  apply nodup_map_of_inj _ _ (pairs_nodup_with_rollback h)
+  apply nodup_map_of_inj _ _ (pairs_nodup_with_rollback hReach)
   intro x _ y _ hxy
   obtain ⟨hk, hc⟩ := Prod.mk.inj hxy
   by_cases hr : x.1 = y.1
   · exact Prod.ext hr hc
-  · exact absurd hk (hkey _ _ _ _ hr)
+  · exact absurd hk (hKeysDiffer _ _ _ _ hr)
 
 end CdsLink.Counter

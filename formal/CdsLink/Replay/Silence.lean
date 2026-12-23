@@ -94,27 +94,28 @@ inductive SEv where
   | tick
   | dgram (d : Kind)
 
-/-- The number of ticks among `es`. -/
+/-- The number of ticks among `events`. -/
 def ticks : List SEv → Nat
   | [] => 0
-  | .tick :: es => ticks es + 1
-  | .dgram _ :: es => ticks es
+  | .tick :: events => ticks events + 1
+  | .dgram _ :: events => ticks events
 
-/-- The number of datagrams among `es`. -/
+/-- The number of datagrams among `events`. -/
 def dgrams : List SEv → Nat
   | [] => 0
-  | .tick :: es => dgrams es
-  | .dgram _ :: es => dgrams es + 1
+  | .tick :: events => dgrams events
+  | .dgram _ :: events => dgrams events + 1
 
-/-- No packet among `es` is fresh. -/
-def NoFresh (es : List SEv) : Prop := ∀ d, .dgram d ∈ es → d.isFresh = false
+/-- No packet among `events` is fresh. -/
+def NoFresh (events : List SEv) : Prop := ∀ d, .dgram d ∈ events → d.isFresh = false
 
 /-- If no packet in a list of events is fresh, none is fresh after the first event is removed. -/
-theorem NoFresh.tail {e : SEv} {es : List SEv} (h : NoFresh (e :: es)) : NoFresh es :=
+theorem NoFresh.tail {e : SEv} {events : List SEv} (h : NoFresh (e :: events)) : NoFresh events :=
   fun d hd => h d (List.mem_cons_of_mem _ hd)
 
 /-- If no packet in a list of events is fresh, a datagram at the front of the list is not fresh. -/
-theorem NoFresh.head {d : Kind} {es : List SEv} (h : NoFresh (.dgram d :: es)) : d.isFresh = false :=
+theorem NoFresh.head {d : Kind} {events : List SEv} (h : NoFresh (.dgram d :: events)) :
+    d.isFresh = false :=
   h d (List.mem_cons_self ..)
 
 /-- The three rules of the silence clock (see the file header).  `anyDatagram`: the clock
@@ -161,16 +162,17 @@ structure Clocks where
 
 /-- One tick on the silence clock.  The `S`th tick raises the alarm, which restarts both clocks
 (`stall_alarm` sets `stall_seen = seen`) and wipes the keys. -/
-def Clocks.elapse (S : Nat) (k : Clocks) : Clocks :=
-  if S ≤ k.idle + 1 then
-    { idle := 0, count := 0, fresh := false, heard := false, silences := k.silences + 1,
-      wipes := k.wipes + 1 }
-  else { k with idle := k.idle + 1, heard := false }
+def Clocks.elapse (S : Nat) (clocks : Clocks) : Clocks :=
+  if S ≤ clocks.idle + 1 then
+    { idle := 0, count := 0, fresh := false, heard := false, silences := clocks.silences + 1,
+      wipes := clocks.wipes + 1 }
+  else { clocks with idle := clocks.idle + 1, heard := false }
 
 /-- A unit of time.  Under a rule that counts timeouts, a tick is not a timeout if a datagram
 arrived since the last tick. -/
-def Clocks.tick (S : Nat) (rule : SilenceRule) (k : Clocks) : Clocks :=
-  if rule.countsTime = false ∧ k.heard = true then { k with heard := false } else k.elapse S
+def Clocks.tick (S : Nat) (rule : SilenceRule) (clocks : Clocks) : Clocks :=
+  if rule.countsTime = false ∧ clocks.heard = true then { clocks with heard := false }
+  else clocks.elapse S
 
 /-- A datagram (`process_packet`).  First come `seen++` and the count alarm.  The alarm restarts
 the stall clock and, except under `anyDatagram`, wipes the keys if no fresh packet was among the
@@ -179,74 +181,78 @@ adopts a run, restarts the stall clock (`stall_seen = seen`); one under `K0` is 
 (`fresh_seen = seen`), unless the alarm has just restarted the stall clock at this very datagram;
 and the silence clock restarts as the rule says.  (The wipe condition is applied under
 `authenticated` too; nothing proved of that rule depends on it.) -/
-def Clocks.dgram (T : Nat) (rule : SilenceRule) (d : Kind) (k : Clocks) : Clocks where
-  idle     := if rule.restarts d then 0 else k.idle
-  count    := if d = .fresh then 0 else if T < k.count + 1 then 0 else k.count + 1
-  fresh    := if d = .fresh then false else if T < k.count + 1 then false
-              else if d = .freshK0 then true else k.fresh
+def Clocks.dgram (T : Nat) (rule : SilenceRule) (d : Kind) (clocks : Clocks) : Clocks where
+  idle     := if rule.restarts d then 0 else clocks.idle
+  count    := if d = .fresh then 0 else if T < clocks.count + 1 then 0 else clocks.count + 1
+  fresh    := if d = .fresh then false else if T < clocks.count + 1 then false
+              else if d = .freshK0 then true else clocks.fresh
   heard    := true
-  silences := k.silences
-  wipes    := if T < k.count + 1 ∧ rule.countWipes = true ∧ k.fresh = false then k.wipes + 1
-              else k.wipes
+  silences := clocks.silences
+  wipes    := if T < clocks.count + 1 ∧ rule.countWipes = true ∧ clocks.fresh = false then
+                clocks.wipes + 1
+              else clocks.wipes
 
-def Clocks.step (S T : Nat) (rule : SilenceRule) (k : Clocks) : SEv → Clocks
-  | .tick => k.tick S rule
-  | .dgram d => k.dgram T rule d
+def Clocks.step (S T : Nat) (rule : SilenceRule) (clocks : Clocks) : SEv → Clocks
+  | .tick => clocks.tick S rule
+  | .dgram d => clocks.dgram T rule d
 
 def Clocks.run (S T : Nat) (rule : SilenceRule) : Clocks → List SEv → Clocks
-  | k, [] => k
-  | k, e :: es => Clocks.run S T rule (k.step S T rule e) es
+  | clocks, [] => clocks
+  | clocks, e :: events => Clocks.run S T rule (clocks.step S T rule e) events
 
 /-! ## Supporting lemmas -/
 
 /-- Running the clocks over two lists of events one after the other is the same as running them over
 the joined list. -/
 theorem Clocks.run_append (S T : Nat) (rule : SilenceRule) :
-    ∀ (k : Clocks) (a b : List SEv),
-      Clocks.run S T rule k (a ++ b) = Clocks.run S T rule (Clocks.run S T rule k a) b
+    ∀ (clocks : Clocks) (a b : List SEv),
+      Clocks.run S T rule clocks (a ++ b) = Clocks.run S T rule (Clocks.run S T rule clocks a) b
   | _, [], _ => rfl
-  | k, e :: a, b => Clocks.run_append S T rule (k.step S T rule e) a b
+  | clocks, e :: a, b => Clocks.run_append S T rule (clocks.step S T rule e) a b
 
 /-- Under `freshTime`, every tick counts on the silence clock. -/
-theorem tick_freshTime (S : Nat) (k : Clocks) : k.tick S .freshTime = k.elapse S := by
+theorem tick_freshTime (S : Nat) (clocks : Clocks) :
+    clocks.tick S .freshTime = clocks.elapse S := by
   simp [Clocks.tick, SilenceRule.countsTime]
 
 /-- The measure `silences × S + idle` under `freshTime`: every tick raises it by one, and a
 datagram that is not fresh leaves it as it is. -/
 theorem silence_measure (S T : Nat) :
-    ∀ (es : List SEv) (k : Clocks), k.idle < S → NoFresh es →
-      k.silences * S + k.idle + ticks es ≤
-          (Clocks.run S T .freshTime k es).silences * S + (Clocks.run S T .freshTime k es).idle ∧
-        (Clocks.run S T .freshTime k es).idle < S
-  | [], k, hk, _ => by simp only [Clocks.run, ticks, Nat.add_zero]; exact ⟨Nat.le_refl _, hk⟩
-  | e :: es, k, hk, hes => by
-    have hes' : NoFresh es := hes.tail
+    ∀ (events : List SEv) (clocks : Clocks), clocks.idle < S → NoFresh events →
+      clocks.silences * S + clocks.idle + ticks events ≤
+          (Clocks.run S T .freshTime clocks events).silences * S +
+            (Clocks.run S T .freshTime clocks events).idle ∧
+        (Clocks.run S T .freshTime clocks events).idle < S
+  | [], clocks, hk, _ => by simp only [Clocks.run, ticks, Nat.add_zero]; exact ⟨Nat.le_refl _, hk⟩
+  | e :: events, clocks, hk, hes => by
+    have hes' : NoFresh events := hes.tail
     cases e with
     | tick =>
-      have hp : k.silences * S + k.idle + 1 ≤
-            (k.tick S .freshTime).silences * S + (k.tick S .freshTime).idle ∧
-          (k.tick S .freshTime).idle < S := by
+      have hp : clocks.silences * S + clocks.idle + 1 ≤
+            (clocks.tick S .freshTime).silences * S + (clocks.tick S .freshTime).idle ∧
+          (clocks.tick S .freshTime).idle < S := by
         rw [tick_freshTime]
         unfold Clocks.elapse
         split
         · simp only [Nat.add_mul, Nat.one_mul]; omega
         · simp only; omega
-      obtain ⟨h1, h2⟩ := silence_measure S T es (k.tick S .freshTime) hp.2 hes'
+      obtain ⟨h1, h2⟩ := silence_measure S T events (clocks.tick S .freshTime) hp.2 hes'
       simp only [Clocks.run, Clocks.step, ticks]
       exact ⟨by omega, h2⟩
     | dgram d =>
       have hd : d.isFresh = false := hes.head
-      have hi : (k.dgram T .freshTime d).idle = k.idle := by
+      have hi : (clocks.dgram T .freshTime d).idle = clocks.idle := by
         cases d <;> simp_all [Clocks.dgram, SilenceRule.restarts, Kind.isFresh]
-      have hs : (k.dgram T .freshTime d).silences = k.silences := rfl
-      obtain ⟨h1, h2⟩ := silence_measure S T es (k.dgram T .freshTime d) (by omega) hes'
+      have hs : (clocks.dgram T .freshTime d).silences = clocks.silences := rfl
+      obtain ⟨h1, h2⟩ := silence_measure S T events (clocks.dgram T .freshTime d) (by omega) hes'
       rw [hs, hi] at h1
       simp only [Clocks.run, Clocks.step, ticks]
       exact ⟨by omega, h2⟩
 
 /-- Every silence alarm wipes the keys: over one event, under any rule. -/
-theorem step_wipes (S T : Nat) (rule : SilenceRule) (k : Clocks) (e : SEv) :
-    k.wipes + (k.step S T rule e).silences ≤ (k.step S T rule e).wipes + k.silences := by
+theorem step_wipes (S T : Nat) (rule : SilenceRule) (clocks : Clocks) (e : SEv) :
+    clocks.wipes + (clocks.step S T rule e).silences ≤
+      (clocks.step S T rule e).wipes + clocks.silences := by
   cases e with
   | tick =>
     simp only [Clocks.step, Clocks.tick, Clocks.elapse]
@@ -259,12 +265,13 @@ theorem step_wipes (S T : Nat) (rule : SilenceRule) (k : Clocks) (e : SEv) :
 
 /-- Every silence alarm wipes the keys: over a run, under any rule. -/
 theorem wipes_ge (S T : Nat) (rule : SilenceRule) :
-    ∀ (es : List SEv) (k : Clocks),
-      k.wipes + (Clocks.run S T rule k es).silences ≤ (Clocks.run S T rule k es).wipes + k.silences
-  | [], k => by simp only [Clocks.run]; omega
-  | e :: es, k => by
-    have h1 := step_wipes S T rule k e
-    have h2 := wipes_ge S T rule es (k.step S T rule e)
+    ∀ (events : List SEv) (clocks : Clocks),
+      clocks.wipes + (Clocks.run S T rule clocks events).silences ≤
+        (Clocks.run S T rule clocks events).wipes + clocks.silences
+  | [], clocks => by simp only [Clocks.run]; omega
+  | e :: events, clocks => by
+    have h1 := step_wipes S T rule clocks e
+    have h2 := wipes_ge S T rule events (clocks.step S T rule e)
     simp only [Clocks.run]
     omega
 
@@ -274,65 +281,68 @@ theorem wipes_ge (S T : Nat) (rule : SilenceRule) :
 clock below `S`, while no packet is fresh, `t` ticks raise the silence alarm and wipe the era keys
 at least `t / S` times each.  This holds whatever datagrams arrive between the ticks and at
 whatever rate: junk, replays, packets of other runs, or packets of runs not tried. -/
-theorem junk_cannot_silence {S T : Nat} (k : Clocks) (es : List SEv) (hk : k.idle < S)
-    (hes : NoFresh es) :
-    k.silences + ticks es / S ≤ (Clocks.run S T .freshTime k es).silences ∧
-      k.wipes + ticks es / S ≤ (Clocks.run S T .freshTime k es).wipes := by
-  obtain ⟨h1, h2⟩ := silence_measure S T es k hk hes
-  have h3 : k.silences + ticks es / S ≤ (Clocks.run S T .freshTime k es).silences :=
+theorem junk_cannot_silence {S T : Nat} (clocks : Clocks) (events : List SEv)
+    (hIdle : clocks.idle < S)
+    (hNoFresh : NoFresh events) :
+    clocks.silences + ticks events / S ≤ (Clocks.run S T .freshTime clocks events).silences ∧
+      clocks.wipes + ticks events / S ≤ (Clocks.run S T .freshTime clocks events).wipes := by
+  obtain ⟨h1, h2⟩ := silence_measure S T events clocks hIdle hNoFresh
+  have h3 : clocks.silences + ticks events / S ≤
+      (Clocks.run S T .freshTime clocks events).silences :=
     measure_div h2 (by omega)
-  have h4 := wipes_ge S T .freshTime es k
+  have h4 := wipes_ge S T .freshTime events clocks
   exact ⟨h3, by omega⟩
 
 /-- What the stall clock holds toward a wipe besides its count: `T + 1` when no fresh packet is
 among the datagrams counted, so that the next count alarm wipes the keys, and nothing when a
 fresh packet is among them, so that the next alarm spares the keys. -/
-def Clocks.due (T : Nat) (k : Clocks) : Nat := if k.fresh then 0 else T + 1
+def Clocks.due (T : Nat) (clocks : Clocks) : Nat := if clocks.fresh then 0 else T + 1
 
 /-- What the stall clock holds toward a wipe is never more than `T + 1`. -/
-theorem Clocks.due_le (T : Nat) (k : Clocks) : k.due T ≤ T + 1 := by
+theorem Clocks.due_le (T : Nat) (clocks : Clocks) : clocks.due T ≤ T + 1 := by
   unfold Clocks.due; split <;> omega
 
 /-- The measure `wipes × (T + 1) + count + due` under `freshTime`: every datagram that is not
 fresh raises it by one, and a tick never lowers it.  A count alarm that spares the keys, because
 a fresh packet was among the datagrams it counted, moves `T + 1` from `count` to `due`. -/
 theorem count_measure (S T : Nat) :
-    ∀ (es : List SEv) (k : Clocks), k.count ≤ T → NoFresh es →
-      k.wipes * (T + 1) + k.count + k.due T + dgrams es ≤
-          (Clocks.run S T .freshTime k es).wipes * (T + 1) +
-            (Clocks.run S T .freshTime k es).count + (Clocks.run S T .freshTime k es).due T ∧
-        (Clocks.run S T .freshTime k es).count ≤ T
-  | [], k, hk, _ => by simp only [Clocks.run, dgrams, Nat.add_zero]; exact ⟨Nat.le_refl _, hk⟩
-  | e :: es, k, hk, hes => by
-    have hes' : NoFresh es := hes.tail
+    ∀ (events : List SEv) (clocks : Clocks), clocks.count ≤ T → NoFresh events →
+      clocks.wipes * (T + 1) + clocks.count + clocks.due T + dgrams events ≤
+          (Clocks.run S T .freshTime clocks events).wipes * (T + 1) +
+            (Clocks.run S T .freshTime clocks events).count +
+            (Clocks.run S T .freshTime clocks events).due T ∧
+        (Clocks.run S T .freshTime clocks events).count ≤ T
+  | [], clocks, hk, _ => by simp only [Clocks.run, dgrams, Nat.add_zero]; exact ⟨Nat.le_refl _, hk⟩
+  | e :: events, clocks, hk, hes => by
+    have hes' : NoFresh events := hes.tail
     cases e with
     | tick =>
-      have hp : k.wipes * (T + 1) + k.count + k.due T ≤
-            (k.tick S .freshTime).wipes * (T + 1) + (k.tick S .freshTime).count +
-              (k.tick S .freshTime).due T ∧
-          (k.tick S .freshTime).count ≤ T := by
-        have hdue := k.due_le T
+      have hp : clocks.wipes * (T + 1) + clocks.count + clocks.due T ≤
+            (clocks.tick S .freshTime).wipes * (T + 1) + (clocks.tick S .freshTime).count +
+              (clocks.tick S .freshTime).due T ∧
+          (clocks.tick S .freshTime).count ≤ T := by
+        have hdue := clocks.due_le T
         simp only [Clocks.due] at hdue
         rw [tick_freshTime]
         unfold Clocks.elapse
         split
         · simp only [Clocks.due, Nat.add_mul, Nat.one_mul, Bool.false_eq_true, ↓reduceIte]; omega
         · simp only [Clocks.due]; omega
-      obtain ⟨h1, h2⟩ := count_measure S T es (k.tick S .freshTime) hp.2 hes'
+      obtain ⟨h1, h2⟩ := count_measure S T events (clocks.tick S .freshTime) hp.2 hes'
       simp only [Clocks.run, Clocks.step, dgrams]
       exact ⟨by omega, h2⟩
     | dgram d =>
       have hd : d.isFresh = false := hes.head
-      have hp : k.wipes * (T + 1) + k.count + k.due T + 1 ≤
-            (k.dgram T .freshTime d).wipes * (T + 1) + (k.dgram T .freshTime d).count +
-              (k.dgram T .freshTime d).due T ∧
-          (k.dgram T .freshTime d).count ≤ T := by
+      have hp : clocks.wipes * (T + 1) + clocks.count + clocks.due T + 1 ≤
+            (clocks.dgram T .freshTime d).wipes * (T + 1) + (clocks.dgram T .freshTime d).count +
+              (clocks.dgram T .freshTime d).due T ∧
+          (clocks.dgram T .freshTime d).count ≤ T := by
         cases d <;> simp only [Kind.isFresh, Bool.true_eq_false] at hd <;>
-          by_cases h : T < k.count + 1 <;> cases hf : k.fresh <;>
+          by_cases h : T < clocks.count + 1 <;> cases hf : clocks.fresh <;>
           simp only [Clocks.dgram, Clocks.due, h, hf, SilenceRule.countWipes, reduceCtorEq,
             ↓reduceIte, and_self, and_true, and_false, Bool.false_eq_true, Nat.add_mul,
             Nat.one_mul] <;> omega
-      obtain ⟨h1, h2⟩ := count_measure S T es (k.dgram T .freshTime d) hp.2 hes'
+      obtain ⟨h1, h2⟩ := count_measure S T events (clocks.dgram T .freshTime d) hp.2 hes'
       simp only [Clocks.run, Clocks.step, dgrams]
       exact ⟨by omega, h2⟩
 
@@ -343,32 +353,36 @@ keys when a fresh packet, one under `K0`, was among the datagrams it counted
 (`fresh_k0_spares_one_alarm`).  Every later alarm wipes them.  So `2 (T + 1)` datagrams always
 wipe the keys, and if no fresh packet is among those counted at the start, `n` datagrams wipe
 them at least `n / (T + 1)` times. -/
-theorem stale_traffic_wipes_keys {S T : Nat} (k : Clocks) (es : List SEv) (hk : k.count ≤ T)
-    (hes : NoFresh es) :
-    k.wipes + dgrams es / (T + 1) ≤ (Clocks.run S T .freshTime k es).wipes + 1 ∧
-      (k.fresh = false →
-        k.wipes + dgrams es / (T + 1) ≤ (Clocks.run S T .freshTime k es).wipes) := by
-  obtain ⟨h1, h2⟩ := count_measure S T es k hk hes
-  have hdue := (Clocks.run S T .freshTime k es).due_le T
+theorem stale_traffic_wipes_keys {S T : Nat} (clocks : Clocks) (events : List SEv)
+    (hCount : clocks.count ≤ T)
+    (hNoFresh : NoFresh events) :
+    clocks.wipes + dgrams events / (T + 1) ≤ (Clocks.run S T .freshTime clocks events).wipes + 1 ∧
+      (clocks.fresh = false →
+        clocks.wipes + dgrams events / (T + 1) ≤
+          (Clocks.run S T .freshTime clocks events).wipes) := by
+  obtain ⟨h1, h2⟩ := count_measure S T events clocks hCount hNoFresh
+  have hdue := (Clocks.run S T .freshTime clocks events).due_le T
   refine ⟨measure_div (Nat.lt_succ_of_le h2) (by rw [Nat.add_mul, Nat.one_mul]; omega),
     fun hf => ?_⟩
-  have h0 : k.due T = T + 1 := by simp [Clocks.due, hf]
+  have h0 : clocks.due T = T + 1 := by simp [Clocks.due, hf]
   exact measure_div (Nat.lt_succ_of_le h2) (by omega)
 
 /-- Junk that leaves the stall clock at or below `T` raises no count alarm: the count moves on,
 and the keys and the `fresh` flag stay as they are. -/
 theorem junk_counts (S T : Nat) :
-    ∀ (j : Nat) (k : Clocks), k.count + j ≤ T →
-      (Clocks.run S T .freshTime k (List.replicate j (.dgram .junk))).count = k.count + j ∧
-        (Clocks.run S T .freshTime k (List.replicate j (.dgram .junk))).fresh = k.fresh ∧
-        (Clocks.run S T .freshTime k (List.replicate j (.dgram .junk))).wipes = k.wipes
+    ∀ (j : Nat) (clocks : Clocks), clocks.count + j ≤ T →
+      (Clocks.run S T .freshTime clocks (List.replicate j (.dgram .junk))).count =
+          clocks.count + j ∧
+        (Clocks.run S T .freshTime clocks (List.replicate j (.dgram .junk))).fresh = clocks.fresh ∧
+        (Clocks.run S T .freshTime clocks (List.replicate j (.dgram .junk))).wipes = clocks.wipes
   | 0, _, _ => ⟨rfl, rfl, rfl⟩
-  | j + 1, k, hj => by
-    have hn : ¬ T < k.count + 1 := by omega
-    have hc : (k.dgram T .freshTime .junk).count = k.count + 1 := by simp [Clocks.dgram, hn]
-    have hf : (k.dgram T .freshTime .junk).fresh = k.fresh := by simp [Clocks.dgram, hn]
-    have hw : (k.dgram T .freshTime .junk).wipes = k.wipes := by simp [Clocks.dgram, hn]
-    obtain ⟨h1, h2, h3⟩ := junk_counts S T j (k.dgram T .freshTime .junk) (by omega)
+  | j + 1, clocks, hj => by
+    have hn : ¬ T < clocks.count + 1 := by omega
+    have hc : (clocks.dgram T .freshTime .junk).count = clocks.count + 1 := by
+      simp [Clocks.dgram, hn]
+    have hf : (clocks.dgram T .freshTime .junk).fresh = clocks.fresh := by simp [Clocks.dgram, hn]
+    have hw : (clocks.dgram T .freshTime .junk).wipes = clocks.wipes := by simp [Clocks.dgram, hn]
+    obtain ⟨h1, h2, h3⟩ := junk_counts S T j (clocks.dgram T .freshTime .junk) (by omega)
     simp only [List.replicate_succ, Clocks.run, Clocks.step]
     exact ⟨by omega, by rw [h2, hf], by rw [h3, hw]⟩
 
@@ -377,11 +391,13 @@ packet under `K0`, then junk with no time passing.  The count alarm fires at the
 datagram and wipes nothing, since the packet under `K0` was among the datagrams it counted.
 `2 T` junk datagrams leave the keys in place, and the next one wipes them.  So one wipe per
 `T + 1` stale datagrams is not a bound the C meets. -/
-theorem fresh_k0_spares_one_alarm {S T : Nat} (hT : 0 < T) (k : Clocks) (hk : k.count = 0) :
-    (Clocks.run S T .freshTime k
-        (.dgram .freshK0 :: List.replicate (2 * T) (.dgram .junk))).wipes = k.wipes ∧
-      (Clocks.run S T .freshTime k
-        (.dgram .freshK0 :: List.replicate (2 * T + 1) (.dgram .junk))).wipes = k.wipes + 1 := by
+theorem fresh_k0_spares_one_alarm {S T : Nat} (hT : 0 < T) (clocks : Clocks)
+    (hCountZero : clocks.count = 0) :
+    (Clocks.run S T .freshTime clocks
+        (.dgram .freshK0 :: List.replicate (2 * T) (.dgram .junk))).wipes = clocks.wipes ∧
+      (Clocks.run S T .freshTime clocks
+        (.dgram .freshK0 :: List.replicate (2 * T + 1) (.dgram .junk))).wipes =
+          clocks.wipes + 1 := by
   have run_add : ∀ (i j : Nat) (c : Clocks),
       Clocks.run S T .freshTime c (List.replicate (i + j) (.dgram .junk)) =
         Clocks.run S T .freshTime (Clocks.run S T .freshTime c (List.replicate i (.dgram .junk)))
@@ -392,11 +408,14 @@ theorem fresh_k0_spares_one_alarm {S T : Nat} (hT : 0 < T) (k : Clocks) (hk : k.
     fun _ => rfl
   have hn : ¬ T < 1 := by omega
   -- the packet under `K0`: counted, and marked fresh
-  have a_count : (k.dgram T .freshTime .freshK0).count = 1 := by simp [Clocks.dgram, hk, hn]
-  have a_fresh : (k.dgram T .freshTime .freshK0).fresh = true := by simp [Clocks.dgram, hk, hn]
-  have a_wipes : (k.dgram T .freshTime .freshK0).wipes = k.wipes := by simp [Clocks.dgram, hk, hn]
+  have a_count : (clocks.dgram T .freshTime .freshK0).count = 1 := by
+    simp [Clocks.dgram, hCountZero, hn]
+  have a_fresh : (clocks.dgram T .freshTime .freshK0).fresh = true := by
+    simp [Clocks.dgram, hCountZero, hn]
+  have a_wipes : (clocks.dgram T .freshTime .freshK0).wipes = clocks.wipes := by
+    simp [Clocks.dgram, hCountZero, hn]
   simp only [Clocks.run, Clocks.step]
-  generalize k.dgram T .freshTime .freshK0 = a at a_count a_fresh a_wipes ⊢
+  generalize clocks.dgram T .freshTime .freshK0 = a at a_count a_fresh a_wipes ⊢
   -- `T - 1` junk datagrams bring the count to `T`
   obtain ⟨b_count, b_fresh, b_wipes⟩ := junk_counts S T (T - 1) a (by omega)
   generalize hb : Clocks.run S T .freshTime a (List.replicate (T - 1) (.dgram .junk)) = b
@@ -405,7 +424,7 @@ theorem fresh_k0_spares_one_alarm {S T : Nat} (hT : 0 < T) (k : Clocks) (hk : k.
   have hb1 : T < b.count + 1 := by omega
   have c_count : (b.dgram T .freshTime .junk).count = 0 := by simp [Clocks.dgram, hb1]
   have c_fresh : (b.dgram T .freshTime .junk).fresh = false := by simp [Clocks.dgram, hb1]
-  have c_wipes : (b.dgram T .freshTime .junk).wipes = k.wipes := by
+  have c_wipes : (b.dgram T .freshTime .junk).wipes = clocks.wipes := by
     simp [Clocks.dgram, b_fresh, a_fresh, b_wipes, a_wipes]
   generalize hc : b.dgram T .freshTime .junk = c at c_count c_fresh c_wipes
   -- `T` more bring the count to `T` again, and the one after them wipes the keys
@@ -459,23 +478,23 @@ theorem rounds_stale (d : Kind) (j : Nat) (hd : d.isFresh = false) : ∀ n, NoFr
 /-- Under a rule that counts timeouts, ticks that stay below `S` timeouts in a row raise no
 alarm.  A tick just after a datagram is not a timeout. -/
 theorem ticks_quiet (S T : Nat) (rule : SilenceRule) (hr : rule.countsTime = false) :
-    ∀ (j : Nat) (k : Clocks), k.idle + j < S + (if k.heard then 1 else 0) →
-      (Clocks.run S T rule k (List.replicate j .tick)).silences = k.silences ∧
-        (Clocks.run S T rule k (List.replicate j .tick)).wipes = k.wipes
+    ∀ (j : Nat) (clocks : Clocks), clocks.idle + j < S + (if clocks.heard then 1 else 0) →
+      (Clocks.run S T rule clocks (List.replicate j .tick)).silences = clocks.silences ∧
+        (Clocks.run S T rule clocks (List.replicate j .tick)).wipes = clocks.wipes
   | 0, _, _ => ⟨rfl, rfl⟩
-  | j + 1, k, hj => by
+  | j + 1, clocks, hj => by
     simp only [List.replicate_succ, Clocks.run, Clocks.step]
-    cases hh : k.heard with
+    cases hh : clocks.heard with
     | true =>
-      have ht : k.tick S rule = { k with heard := false } := by
+      have ht : clocks.tick S rule = { clocks with heard := false } := by
         simp [Clocks.tick, hr, hh]
       simp only [hh, ↓reduceIte] at hj
       rw [ht]
       exact ticks_quiet S T rule hr j _ (by simp only [Bool.false_eq_true, ↓reduceIte]; omega)
     | false =>
       simp only [hh, Bool.false_eq_true, ↓reduceIte] at hj
-      have hn : ¬ S ≤ k.idle + 1 := by omega
-      have ht : k.tick S rule = { k with idle := k.idle + 1, heard := false } := by
+      have hn : ¬ S ≤ clocks.idle + 1 := by omega
+      have ht : clocks.tick S rule = { clocks with idle := clocks.idle + 1, heard := false } := by
         simp [Clocks.tick, Clocks.elapse, hr, hh, hn]
       rw [ht]
       exact ticks_quiet S T rule hr j _ (by simp only [Bool.false_eq_true, ↓reduceIte]; omega)
@@ -485,17 +504,18 @@ theorem ticks_quiet (S T : Nat) (rule : SilenceRule) (hr : rule.countsTime = fal
 never wiped either. -/
 theorem rounds_quiet (S T : Nat) (rule : SilenceRule) (d : Kind) (hr : rule.countsTime = false)
     (hd : rule.restarts d = true) :
-    ∀ (n : Nat) (k : Clocks),
-      (Clocks.run S T rule k (rounds d (S - 1) n)).silences = k.silences ∧
-        (rule.countWipes = false → (Clocks.run S T rule k (rounds d (S - 1) n)).wipes = k.wipes)
+    ∀ (n : Nat) (clocks : Clocks),
+      (Clocks.run S T rule clocks (rounds d (S - 1) n)).silences = clocks.silences ∧
+        (rule.countWipes = false →
+          (Clocks.run S T rule clocks (rounds d (S - 1) n)).wipes = clocks.wipes)
   | 0, _ => ⟨rfl, fun _ => rfl⟩
-  | n + 1, k => by
-    have e : Clocks.run S T rule k (.dgram d :: List.replicate (S - 1) .tick) =
-        Clocks.run S T rule (k.dgram T rule d) (List.replicate (S - 1) .tick) := rfl
-    obtain ⟨h1, h2⟩ := ticks_quiet S T rule hr (S - 1) (k.dgram T rule d)
+  | n + 1, clocks => by
+    have e : Clocks.run S T rule clocks (.dgram d :: List.replicate (S - 1) .tick) =
+        Clocks.run S T rule (clocks.dgram T rule d) (List.replicate (S - 1) .tick) := rfl
+    obtain ⟨h1, h2⟩ := ticks_quiet S T rule hr (S - 1) (clocks.dgram T rule d)
       (by simp only [Clocks.dgram, hd, ↓reduceIte]; omega)
     obtain ⟨h3, h4⟩ := rounds_quiet S T rule d hr hd n
-      (Clocks.run S T rule (k.dgram T rule d) (List.replicate (S - 1) .tick))
+      (Clocks.run S T rule (clocks.dgram T rule d) (List.replicate (S - 1) .tick))
     simp only [rounds, Clocks.run_append, e]
     refine ⟨by rw [h3, h1]; rfl, fun hw => ?_⟩
     rw [h4 hw, h2]
@@ -508,11 +528,12 @@ One junk datagram every `S - 1` ticks keeps the silence alarm quiet for any numb
 the count alarm, which fires every `T + 1` datagrams, wipes nothing: the keys are never wiped.
 Under `freshTime` the same stream wipes them at least `n × (S - 1) / S` times in `n`
 rounds. -/
-theorem old_rule_junk_keeps_keys {S T : Nat} (n : Nat) (k : Clocks) (hk : k.idle < S) :
-    (Clocks.run S T .anyDatagram k (rounds .junk (S - 1) n)).wipes = k.wipes ∧
-      k.wipes + n * (S - 1) / S ≤ (Clocks.run S T .freshTime k (rounds .junk (S - 1) n)).wipes := by
-  refine ⟨(rounds_quiet S T .anyDatagram .junk rfl rfl n k).2 rfl, ?_⟩
-  have := (junk_cannot_silence (T := T) k (rounds .junk (S - 1) n) hk
+theorem old_rule_junk_keeps_keys {S T : Nat} (n : Nat) (clocks : Clocks) (hIdle : clocks.idle < S) :
+    (Clocks.run S T .anyDatagram clocks (rounds .junk (S - 1) n)).wipes = clocks.wipes ∧
+      clocks.wipes + n * (S - 1) / S ≤
+        (Clocks.run S T .freshTime clocks (rounds .junk (S - 1) n)).wipes := by
+  refine ⟨(rounds_quiet S T .anyDatagram .junk rfl rfl n clocks).2 rfl, ?_⟩
+  have := (junk_cannot_silence (T := T) clocks (rounds .junk (S - 1) n) hIdle
     (rounds_stale .junk (S - 1) rfl n)).2
   rwa [ticks_rounds] at this
 
@@ -521,12 +542,13 @@ of the current run authenticates, so one replay every `S - 1` ticks restarts a c
 an authenticated packet restarts, for any number of rounds.  (Only the count alarm wipes the keys,
 after `T + 1` replays; the statement leaves that out.)  Under `freshTime` the same stream wipes
 them at least `n × (S - 1) / S` times in `n` rounds. -/
-theorem auth_rule_replays_silence {S T : Nat} (n : Nat) (k : Clocks) (hk : k.idle < S) :
-    (Clocks.run S T .authenticated k (rounds .replay (S - 1) n)).silences = k.silences ∧
-      k.wipes + n * (S - 1) / S ≤
-        (Clocks.run S T .freshTime k (rounds .replay (S - 1) n)).wipes := by
-  refine ⟨(rounds_quiet S T .authenticated .replay rfl rfl n k).1, ?_⟩
-  have := (junk_cannot_silence (T := T) k (rounds .replay (S - 1) n) hk
+theorem auth_rule_replays_silence {S T : Nat} (n : Nat) (clocks : Clocks)
+    (hIdle : clocks.idle < S) :
+    (Clocks.run S T .authenticated clocks (rounds .replay (S - 1) n)).silences = clocks.silences ∧
+      clocks.wipes + n * (S - 1) / S ≤
+        (Clocks.run S T .freshTime clocks (rounds .replay (S - 1) n)).wipes := by
+  refine ⟨(rounds_quiet S T .authenticated .replay rfl rfl n clocks).1, ?_⟩
+  have := (junk_cannot_silence (T := T) clocks (rounds .replay (S - 1) n) hIdle
     (rounds_stale .replay (S - 1) rfl n)).2
   rwa [ticks_rounds] at this
 
@@ -535,22 +557,22 @@ theorem auth_rule_replays_silence {S T : Nat} (n : Nat) (k : Clocks) (hk : k.idl
 datagram a tick keeps the silence alarm quiet for any number of ticks, wherever the clock stands.
 (Only the count alarm wipes the keys, after `T + 1` datagrams; the statement leaves that out.)
 Under `freshTime` the same stream wipes them at least `n / S` times in `n` ticks. -/
-theorem timeout_rule_junk_stuck {S T : Nat} (n : Nat) (k : Clocks) (hk : k.idle < S) :
-    (Clocks.run S T .authenticated k (rounds .junk 1 n)).silences = k.silences ∧
-      k.wipes + n / S ≤ (Clocks.run S T .freshTime k (rounds .junk 1 n)).wipes := by
+theorem timeout_rule_junk_stuck {S T : Nat} (n : Nat) (clocks : Clocks) (hIdle : clocks.idle < S) :
+    (Clocks.run S T .authenticated clocks (rounds .junk 1 n)).silences = clocks.silences ∧
+      clocks.wipes + n / S ≤ (Clocks.run S T .freshTime clocks (rounds .junk 1 n)).wipes := by
   refine ⟨?_, ?_⟩
-  · clear hk
-    induction n generalizing k with
+  · clear hIdle
+    induction n generalizing clocks with
     | zero => rfl
     | succ n ih =>
-      have e : Clocks.run S T .authenticated k (rounds .junk 1 (n + 1)) =
+      have e : Clocks.run S T .authenticated clocks (rounds .junk 1 (n + 1)) =
           Clocks.run S T .authenticated
-            { k.dgram T .authenticated .junk with heard := false } (rounds .junk 1 n) := by
+            { clocks.dgram T .authenticated .junk with heard := false } (rounds .junk 1 n) := by
         simp only [rounds, Clocks.run_append]
         rfl
       rw [e]
       exact ih _
-  · have := (junk_cannot_silence (T := T) k (rounds .junk 1 n) hk
+  · have := (junk_cannot_silence (T := T) clocks (rounds .junk 1 n) hIdle
       (rounds_stale .junk 1 rfl n)).2
     rwa [ticks_rounds, Nat.mul_one] at this
 

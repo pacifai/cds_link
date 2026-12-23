@@ -53,8 +53,8 @@ Assumptions (the hypotheses of the model, not proved here):
   from the era after the one in which that `EK` arrives.  The ghost field `floor` records this:
   `floor` is above every era delivered before the last restart, and a key is gained only for an era
   at or above `floor`.
-* `W ≤ J` (`REORDER_WINDOW ≤ REJOIN_BLOCKS`, `presets_window_le_rejoin`), so that a rejoin never
-  moves the window below a block already delivered.
+* `windowBlocks ≤ rejoinGap` (`REORDER_WINDOW ≤ REJOIN_BLOCKS`, `presets_window_le_rejoin`), so
+  that a rejoin never moves the window below a block already delivered.
 -/
 
 namespace CdsLink.Replay
@@ -79,9 +79,9 @@ structure Rx where
   floor     : Nat                -- ghost: above every era delivered before the last restart
   data      : List (Nat × Nat)   -- ghost: (run, block) pairs whose app data was ever delivered
 
-/-- A fresh receiver whose high-water file holds `h0` (`none` if the file holds nothing). -/
-def init (h0 : Option Nat) : Rx :=
-  { run := none, high := h0, next := 0, highBlock := 0, window := [], keys := [], floor := 0,
+/-- A fresh receiver whose high-water file holds `savedMark` (`none` if the file holds nothing). -/
+def init (savedMark : Option Nat) : Rx :=
+  { run := none, high := savedMark, next := 0, highBlock := 0, window := [], keys := [], floor := 0,
     data := [] }
 
 /-- **Assumption: genuine runs are ordered by counter** (`Counter.runs_ordered`).  `Sent (r, c)`
@@ -89,13 +89,15 @@ says that the sender's run `r` sent a genuine packet with counter `c`, where run
 the order they started.  Every counter of a later run is assumed to be above every counter of an
 earlier run. -/
 def RunsOrdered (Sent : Nat × Nat → Prop) : Prop :=
-  ∀ r c r' c', Sent (r, c) → Sent (r', c') → r < r' → c < c'
+  ∀ earlierRun earlierCounter laterRun laterCounter,
+    Sent (earlierRun, earlierCounter) → Sent (laterRun, laterCounter) →
+    earlierRun < laterRun → earlierCounter < laterCounter
 
 section
-/- The model's parameters: `m` is the block size, `W` = `REORDER_WINDOW`, `J` = `REJOIN_BLOCKS`,
-`E` = `era_blocks`, and `Sent` is the set of genuine packets (by AEAD, only these
-authenticate). -/
-variable (m W J E : Nat) (Sent : Nat × Nat → Prop)
+/- The model's parameters: `m` is the block size, `windowBlocks` = `REORDER_WINDOW`,
+`rejoinGap` = `REJOIN_BLOCKS`, `eraBlocks` = `era_blocks`, and `Sent` is the set of genuine packets
+(by AEAD, only these authenticate). -/
+variable (m windowBlocks rejoinGap eraBlocks : Nat) (Sent : Nat × Nat → Prop)
 
 /-- One step of the receiver within one lifetime: any step except a restart. -/
 inductive LifeStep : Rx → Rx → Prop
@@ -103,22 +105,23 @@ inductive LifeStep : Rx → Rx → Prop
   adopts that run. -/
   | adopt (s : Rx) (r c : Nat) (hs : Sent (r, c)) (hr : s.run ≠ some r)
       (hh : ∀ h, s.high = some h → h < c) :
-      LifeStep s { s with run := some r, high := some c, next := c / m - W, highBlock := c / m,
-                          keys := [] }
+      LifeStep s { s with run := some r, high := some c, next := c / m - windowBlocks,
+                          highBlock := c / m, keys := [] }
   /-- 4.2: a packet of the current run whose block is not below the window is accepted. -/
   | accept (s : Rx) (r c : Nat) (hs : Sent (r, c)) (hr : s.run = some r) (hb : s.next ≤ c / m) :
       LifeStep s { s with high := raise s.high c, highBlock := max s.highBlock (c / m) }
   /-- 5.3: a packet of the current run whose block is more than `REJOIN_BLOCKS` blocks past
   `high_block` restarts the window at that block. -/
   | rejoin (s : Rx) (r c : Nat) (hs : Sent (r, c)) (hr : s.run = some r)
-      (hj : s.highBlock + J < c / m) :
-      LifeStep s { s with high := raise s.high c, next := c / m - W, highBlock := c / m }
+      (hj : s.highBlock + rejoinGap < c / m) :
+      LifeStep s { s with high := raise s.high c, next := c / m - windowBlocks, highBlock := c / m }
   /-- Deliver the block at `next_block`, which is present and so at most `high_block`.  Its
   application data is delivered only if the era key for its era is held. -/
   | deliver (s : Rx) (r : Nat) (hr : s.run = some r) (hb : s.next ≤ s.highBlock) :
       LifeStep s { s with next := s.next + 1, high := raise s.high ((s.next + 1) * m - 1),
                           window := (r, s.next) :: s.window,
-                          data := if s.next / E ∈ s.keys then (r, s.next) :: s.data else s.data }
+                          data := if s.next / eraBlocks ∈ s.keys then (r, s.next) :: s.data
+                                  else s.data }
   /-- Give up on the block at `next_block` (`RX_LOST`), which happens only when a later block
   has been seen. -/
   | giveUp (s : Rx) (hb : s.next < s.highBlock) : LifeStep s { s with next := s.next + 1 }
@@ -128,23 +131,24 @@ inductive LifeStep : Rx → Rx → Prop
 
 /-- One step of the receiver: either a step within its lifetime, or a restart. -/
 inductive Step : Rx → Rx → Prop
-  | life {s s' : Rx} : LifeStep m W J E Sent s s' → Step s s'
+  | life {s s' : Rx} : LifeStep m windowBlocks rejoinGap eraBlocks Sent s s' → Step s s'
   /-- The receiver stops or crashes, and restarts from any high-water value `hp`.  Everything
   in memory is lost.  The ghost `floor` moves above every era delivered so far. -/
   | restart (s : Rx) (hp : Option Nat) (fl : Nat) (hfl : s.floor ≤ fl)
-      (hw : ∀ x ∈ s.window, x.2 / E < fl) :
+      (hw : ∀ x ∈ s.window, x.2 / eraBlocks < fl) :
       Step s { run := none, high := hp, next := 0, highBlock := 0, window := [], keys := [],
                floor := fl, data := s.data }
 
 /-- Any number of steps, restarts included. -/
 inductive Reach (s0 : Rx) : Rx → Prop
   | refl : Reach s0 s0
-  | step : Reach s0 s → Step m W J E Sent s s' → Reach s0 s'
+  | step : Reach s0 s → Step m windowBlocks rejoinGap eraBlocks Sent s s' → Reach s0 s'
 
 /-- Any number of steps within one lifetime. -/
 inductive LifeReach (s0 : Rx) : Rx → Prop
   | refl : LifeReach s0 s0
-  | step : LifeReach s0 s → LifeStep m W J E Sent s s' → LifeReach s0 s'
+  | step : LifeReach s0 s → LifeStep m windowBlocks rejoinGap eraBlocks Sent s s' →
+      LifeReach s0 s'
 
 /-- The invariant that every reachable state satisfies (`inv_reach`). -/
 structure Inv (s : Rx) : Prop where
@@ -160,20 +164,21 @@ structure Inv (s : Rx) : Prop where
   keys_new  : ∀ g ∈ s.keys, s.floor ≤ g
   /-- Every block whose data was delivered was delivered in this lifetime, or is of an era
   below `floor`. -/
-  data_old  : ∀ x ∈ s.data, x ∈ s.window ∨ x.2 / E < s.floor
+  data_old  : ∀ x ∈ s.data, x ∈ s.window ∨ x.2 / eraBlocks < s.floor
   /-- No block's data is ever delivered twice (`data_nodup`). -/
   data_nd   : s.data.Nodup
 
 end
 
-variable {m W J E : Nat} {Sent : Nat × Nat → Prop}
+variable {m windowBlocks rejoinGap eraBlocks : Nat} {Sent : Nat × Nat → Prop}
 
 /-! ## Supporting lemmas -/
 
 /-- No step within one lifetime of the receiver (adopting a run, accepting a packet, rejoining,
 delivering or giving up a block, gaining a key) breaks the invariant. -/
-theorem inv_lifeStep (hWJ : W ≤ J) (hord : RunsOrdered Sent)
-    {s s' : Rx} (hs : Inv E Sent s) (h : LifeStep m W J E Sent s s') : Inv E Sent s' := by
+theorem inv_lifeStep (hWindowLeRejoin : windowBlocks ≤ rejoinGap)
+    (hRunsOrdered : RunsOrdered Sent) {s s' : Rx} (hs : Inv eraBlocks Sent s)
+    (h : LifeStep m windowBlocks rejoinGap eraBlocks Sent s s') : Inv eraBlocks Sent s' := by
   -- raising the mark keeps the current run's genuine packet at or below it
   have hraise : ∀ c cur, s.run = some cur →
       ∃ c0 h, Sent (cur, c0) ∧ raise s.high c = some h ∧ c0 ≤ h := by
@@ -195,7 +200,7 @@ theorem inv_lifeStep (hWJ : W ≤ J) (hord : RunsOrdered Sent)
       intro cur hcur
       obtain ⟨c0, h, hc0, hhigh, hle⟩ := hs.run_seen cur hcur
       have := hh h hhigh
-      have := hord r c cur c0 hsent hc0
+      have := hRunsOrdered r c cur c0 hsent hc0
       have : cur ≠ r := fun heq => hr (heq ▸ hcur)
       omega
     refine ⟨?_, ?_, hs.window_nd, ?_, ?_, hs.data_old, hs.data_nd⟩
@@ -210,8 +215,8 @@ theorem inv_lifeStep (hWJ : W ≤ J) (hord : RunsOrdered Sent)
     refine ⟨hraise c, hs.window_ok, hs.window_nd, ?_, hs.keys_new, hs.data_old, hs.data_nd⟩
     simp; omega
   | rejoin r c hsent hr hj =>
-    -- `W ≤ J`: the window restarts above every block delivered
-    have hmono : s.next ≤ c / m - W := by omega
+    -- `windowBlocks ≤ rejoinGap`: the window restarts above every block delivered
+    have hmono : s.next ≤ c / m - windowBlocks := by omega
     refine ⟨hraise c, hwin _ hmono, hs.window_nd, ?_, hs.keys_new, hs.data_old, hs.data_nd⟩
     simp; omega
   | deliver r hr hb =>
@@ -235,7 +240,7 @@ theorem inv_lifeStep (hWJ : W ≤ J) (hord : RunsOrdered Sent)
       · exact Or.inl (List.mem_cons_self ..)
       · exact (hs.data_old x hx').imp (List.mem_cons_of_mem _) id
     · -- the block is new in this lifetime, and its era key is not older than `floor`
-      show (if s.next / E ∈ s.keys then (r, s.next) :: s.data else s.data).Nodup
+      show (if s.next / eraBlocks ∈ s.keys then (r, s.next) :: s.data else s.data).Nodup
       split
       next hk =>
         refine List.nodup_cons.mpr ⟨fun hmem => ?_, hs.data_nd⟩
@@ -252,10 +257,11 @@ theorem inv_lifeStep (hWJ : W ≤ J) (hord : RunsOrdered Sent)
       List.forall_mem_cons.mpr ⟨hg, hs.keys_new⟩, hs.data_old, hs.data_nd⟩
 
 /-- A restart does not break the invariant either, so no step of the receiver does. -/
-theorem inv_step (hWJ : W ≤ J) (hord : RunsOrdered Sent)
-    {s s' : Rx} (hs : Inv E Sent s) (h : Step m W J E Sent s s') : Inv E Sent s' := by
+theorem inv_step (hWindowLeRejoin : windowBlocks ≤ rejoinGap) (hRunsOrdered : RunsOrdered Sent)
+    {s s' : Rx} (hs : Inv eraBlocks Sent s)
+    (h : Step m windowBlocks rejoinGap eraBlocks Sent s s') : Inv eraBlocks Sent s' := by
   cases h with
-  | life h => exact inv_lifeStep hWJ hord hs h
+  | life h => exact inv_lifeStep hWindowLeRejoin hRunsOrdered hs h
   | restart hp fl hfl hw =>
     -- the memory is wiped; data delivered so far is now all below the new `floor`
     refine ⟨by simp, by simp, by simp, by simp, by simp, fun x hx => Or.inr ?_, hs.data_nd⟩
@@ -265,87 +271,95 @@ theorem inv_step (hWJ : W ≤ J) (hord : RunsOrdered Sent)
 
 /-- So the invariant holds in every state the receiver can reach, through any number of restarts and
 whatever its high-water file held at the start. -/
-theorem inv_reach (hWJ : W ≤ J) (hord : RunsOrdered Sent)
-    {h0 : Option Nat} {s : Rx} (h : Reach m W J E Sent (init h0) s) : Inv E Sent s := by
-  induction h with
+theorem inv_reach (hWindowLeRejoin : windowBlocks ≤ rejoinGap) (hRunsOrdered : RunsOrdered Sent)
+    {savedMark : Option Nat} {s : Rx}
+    (hReach : Reach m windowBlocks rejoinGap eraBlocks Sent (init savedMark) s) :
+    Inv eraBlocks Sent s := by
+  induction hReach with
   | refl => constructor <;> simp [init]
-  | step _ hst ih => exact inv_step hWJ hord ih hst
+  | step _ hst ih => exact inv_step hWindowLeRejoin hRunsOrdered ih hst
 
 /-! ## Results -/
 
 /-- **Application data is never delivered twice**, across any number of restarts of the
 receiver and whatever its high-water file holds after each. -/
-theorem data_nodup (hWJ : W ≤ J) (hord : RunsOrdered Sent)
-    {h0 : Option Nat} {s : Rx} (h : Reach m W J E Sent (init h0) s) : s.data.Nodup :=
-  (inv_reach hWJ hord h).data_nd
+theorem data_nodup (hWindowLeRejoin : windowBlocks ≤ rejoinGap) (hRunsOrdered : RunsOrdered Sent)
+    {savedMark : Option Nat} {s : Rx}
+    (hReach : Reach m windowBlocks rejoinGap eraBlocks Sent (init savedMark) s) : s.data.Nodup :=
+  (inv_reach hWindowLeRejoin hRunsOrdered hReach).data_nd
 
 /-- **Within one lifetime of the receiver no block is delivered twice.** -/
-theorem window_nodup (hWJ : W ≤ J) (hord : RunsOrdered Sent)
-    {h0 : Option Nat} {s : Rx} (h : Reach m W J E Sent (init h0) s) : s.window.Nodup :=
-  (inv_reach hWJ hord h).window_nd
+theorem window_nodup (hWindowLeRejoin : windowBlocks ≤ rejoinGap)
+    (hRunsOrdered : RunsOrdered Sent)
+    {savedMark : Option Nat} {s : Rx}
+    (hReach : Reach m windowBlocks rejoinGap eraBlocks Sent (init savedMark) s) : s.window.Nodup :=
+  (inv_reach hWindowLeRejoin hRunsOrdered hReach).window_nd
 
 /-- `REORDER_WINDOW`, `REJOIN_BLOCKS` and `STALL_ERAS` (`edge/include/constants.h`). -/
 def reorderWindow : Nat := 8
 def rejoinBlocks : Nat := 1000
 def stallEras : Nat := 3
 
-/-- The C presets satisfy the hypothesis `W ≤ J` of the results above. -/
+/-- The C presets satisfy the hypothesis `windowBlocks ≤ rejoinGap` of the results above. -/
 theorem presets_window_le_rejoin : reorderWindow ≤ rejoinBlocks := by decide
 
 /-- **The high-water mark never falls within one lifetime of the receiver** (5.1: it moves
 only on authenticated packets, and only upward).  Only a restart (`Step.restart`) can lower
 it. -/
-theorem high_mono {s s' : Rx} (h : LifeStep m W J E Sent s s') :
-    ∀ hv, s.high = some hv → ∃ hv', s'.high = some hv' ∧ hv ≤ hv' := by
-  intro hv hhv
+theorem high_mono {s s' : Rx} (h : LifeStep m windowBlocks rejoinGap eraBlocks Sent s s') :
+    ∀ mark, s.high = some mark → ∃ mark', s'.high = some mark' ∧ mark ≤ mark' := by
+  intro mark hhv
   cases h with
-  | adopt _ c _ _ hh => exact ⟨c, rfl, Nat.le_of_lt (hh hv hhv)⟩
+  | adopt _ c _ _ hh => exact ⟨c, rfl, Nat.le_of_lt (hh mark hhv)⟩
   | accept | rejoin | deliver => exact raise_ge _ _ _ hhv
-  | giveUp | gainKey => exact ⟨hv, hhv, Nat.le_refl _⟩
+  | giveUp | gainKey => exact ⟨mark, hhv, Nat.le_refl _⟩
 
 /-- **A rolled-back counter file locks the sender out for the rest of the receiver's lifetime**
-(5.1).  Suppose the mark is `hv` and every genuine counter of run `r` is at or below it, as when the
-sender has restarted from a rolled-back file and not yet passed the mark.  Then the receiver never
-moves to run `r` before its own next restart: adoption needs a counter above the mark
+(5.1).  Suppose the mark is `mark` and every genuine counter of run `r` is at or below it, as when
+the sender has restarted from a rolled-back file and not yet passed the mark.  Then the receiver
+never moves to run `r` before its own next restart: adoption needs a counter above the mark
 (`process_packet` drops the others as `old_run`), and the mark only rises.  By
 `rollback_lockout_alarms`, such a lock-out raises the stall alarm. -/
-theorem below_mark_not_adopted {s0 s : Rx} {r hv : Nat} (h : LifeReach m W J E Sent s0 s)
-    (hh : s0.high = some hv) (hlow : ∀ c, Sent (r, c) → c ≤ hv) (hr : s.run = some r) :
-    s0.run = some r := by
-  -- along the way the mark stays at or above `hv`, and the run is `r` only if it was at `s0`
-  suffices H : (∃ hv', s.high = some hv' ∧ hv ≤ hv') ∧ (s.run = some r → s0.run = some r) from
-    H.2 hr
-  clear hr
-  induction h with
-  | refl => exact ⟨⟨hv, hh, Nat.le_refl _⟩, id⟩
+theorem below_mark_not_adopted {s0 s : Rx} {r mark : Nat}
+    (hReach : LifeReach m windowBlocks rejoinGap eraBlocks Sent s0 s)
+    (hMark : s0.high = some mark) (hBelowMark : ∀ c, Sent (r, c) → c ≤ mark)
+    (hRun : s.run = some r) : s0.run = some r := by
+  -- along the way the mark stays at or above `mark`, and the run is `r` only if it was at `s0`
+  suffices H : (∃ mark', s.high = some mark' ∧ mark ≤ mark') ∧
+      (s.run = some r → s0.run = some r) from H.2 hRun
+  clear hRun
+  induction hReach with
+  | refl => exact ⟨⟨mark, hMark, Nat.le_refl _⟩, id⟩
   | step _ hst ih =>
-    obtain ⟨⟨hv', hs, hle⟩, hrun⟩ := ih
-    obtain ⟨hv'', hs', hle'⟩ := high_mono hst hv' hs
-    refine ⟨⟨hv'', hs', Nat.le_trans hle hle'⟩, fun hr' => ?_⟩
+    obtain ⟨⟨mark', hs, hle⟩, hrun⟩ := ih
+    obtain ⟨mark'', hs', hle'⟩ := high_mono hst mark' hs
+    refine ⟨⟨mark'', hs', Nat.le_trans hle hle'⟩, fun hr' => ?_⟩
     cases hst with
     | adopt r' c hsent _ hlt =>
       simp only [Option.some.injEq] at hr'; subst hr'
-      -- `adopt` needs `hv' < c`, but `c ≤ hv ≤ hv'`
-      have := hlt hv' hs; have := hlow c hsent; omega
+      -- `adopt` needs `mark' < c`, but `c ≤ mark ≤ mark'`
+      have := hlt mark' hs; have := hBelowMark c hsent; omega
     | accept | rejoin | deliver | giveUp | gainKey => exact hrun hr'
 
 /-- **Adoption only ever moves to a newer run**: from any reachable state, a step from run `cur` to
 run `r` has `cur ≤ r`.  Every counter of an older run is below a counter of the current run that
 is at or below the mark, so none passes the check `high < counter`. -/
-theorem adopt_only_newer (hWJ : W ≤ J) (hord : RunsOrdered Sent)
-    {h0 : Option Nat} {s s' : Rx} (hs : Reach m W J E Sent (init h0) s)
-    (h : LifeStep m W J E Sent s s') {cur r : Nat} (hcur : s.run = some cur)
-    (hr : s'.run = some r) : cur ≤ r := by
-  cases h
+theorem adopt_only_newer (hWindowLeRejoin : windowBlocks ≤ rejoinGap)
+    (hRunsOrdered : RunsOrdered Sent) {savedMark : Option Nat} {s s' : Rx}
+    (hReach : Reach m windowBlocks rejoinGap eraBlocks Sent (init savedMark) s)
+    (hStep : LifeStep m windowBlocks rejoinGap eraBlocks Sent s s') {cur r : Nat}
+    (hRunBefore : s.run = some cur) (hRunAfter : s'.run = some r) : cur ≤ r := by
+  cases hStep
   case adopt r' c hsent _ hh =>
-    simp only [Option.some.injEq] at hr; subst hr
-    obtain ⟨c0, h, hc0, hhigh, hle⟩ := (inv_reach hWJ hord hs).run_seen cur hcur
+    simp only [Option.some.injEq] at hRunAfter; subst hRunAfter
+    obtain ⟨c0, h, hc0, hhigh, hle⟩ :=
+      (inv_reach hWindowLeRejoin hRunsOrdered hReach).run_seen cur hRunBefore
     -- an older run's counter `c` would be below `c0 ≤ h < c`
     have := hh h hhigh
-    have := hord r' c cur c0 hsent hc0
+    have := hRunsOrdered r' c cur c0 hsent hc0
     omega
   -- every other step keeps the run
-  all_goals exact Nat.le_of_eq (Option.some.inj (hcur.symm.trans hr))
+  all_goals exact Nat.le_of_eq (Option.some.inj (hRunBefore.symm.trans hRunAfter))
 
 /-! ## Without `RunsOrdered`: a rolled-back counter file
 
@@ -353,14 +367,14 @@ theorem adopt_only_newer (hWJ : W ≤ J) (hord : RunsOrdered Sent)
 the sender's later run then sends counters below some that an earlier run already sent.  Without
 `RunsOrdered` a block's data can be delivered twice.  The example uses the forward preset's sizes
 (`m = 22`, `REORDER_WINDOW = 8`, `REJOIN_BLOCKS = 1000`, eras of 90 blocks), so the other
-hypothesis, `W ≤ J`, holds.  Run 1 sends counters 110 and 154 (blocks 5 and 7).  Run 2, started from
-a rolled-back counter file, sends 132 (block 6).  The receiver adopts run 1 and delivers its block
-0, then adopts run 2, since 132 is above the mark.  A held-back packet of run 1, counter 154, is
-then above the mark again: run 1 is adopted once more, its window starts again at block 0, and block
-0 is delivered a second time, with its data.  The data needs the era key of era 0 to be gained
-again, which the model allows (`gainKey`).  A real attacker would have to replay that era's key rows
-and every row of the block, so this is unlikely in practice.  But nothing above excludes it once the
-counter file is rolled back.
+hypothesis, `windowBlocks ≤ rejoinGap`, holds.  Run 1 sends counters 110 and 154 (blocks 5 and 7).
+Run 2, started from a rolled-back counter file, sends 132 (block 6).  The receiver adopts run 1 and
+delivers its block 0, then adopts run 2, since 132 is above the mark.  A held-back packet of run 1,
+counter 154, is then above the mark again: run 1 is adopted once more, its window starts again at
+block 0, and block 0 is delivered a second time, with its data.  The data needs the era key of era 0
+to be gained again, which the model allows (`gainKey`).  A real attacker would have to replay that
+era's key rows and every row of the block, so this is unlikely in practice.  But nothing above
+excludes it once the counter file is rolled back.
 -/
 
 /-- The genuine packets of the example: run 1's counters 110 and 154, and run 2's counter 132. -/

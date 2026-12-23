@@ -197,29 +197,33 @@ passes of the snapshot's carousel: `(era_blocks × key_rows − 2 × cycle) / ke
 def lateSlack (c : Channel) (mode : Mode) : Nat :=
   (c.eraBlocks * keyRows c mode - 2 * cycle c mode) / keyRows c mode
 
-/-- **What `lateSlack` means.**  A snapshot that arrives in block `L` of its era starts the
-carousel at the first key-row slot of that block (`Carousel.slot`, 3.3).  The rest of the era
-then holds at least two whole passes (counted as in `Carousel.two_passes_from`) exactly when
-`L ≤ lateSlack c mode`.  This assumes at least one key row per block, a nonempty cycle, and
-room for two passes in a whole era (`two_passes`, which holds at both presets). -/
-theorem late_snapshot_two_passes (c : Channel) (mode : Mode) (hk : 0 < keyRows c mode)
-    (hc : 0 < cycle c mode) (h2 : 2 * cycle c mode ≤ c.eraBlocks * keyRows c mode) (L : Nat) :
-    2 ≤ (c.eraBlocks * keyRows c mode - Carousel.slot (keyRows c mode) L 0) / cycle c mode ↔
-      L ≤ lateSlack c mode := by
-  rw [Nat.le_div_iff_mul_le hc, lateSlack, Nat.le_div_iff_mul_le hk]
+/-- **What `lateSlack` means.**  A snapshot that arrives in block `arrivalBlock` of its era
+starts the carousel at the first key-row slot of that block (`Carousel.slot`, 3.3).  The rest of
+the era then holds at least two whole passes (counted as in `Carousel.two_passes_from`) exactly
+when `arrivalBlock ≤ lateSlack c mode`.  This assumes at least one key row per block, a nonempty
+cycle, and room for two passes in a whole era (`two_passes`, which holds at both presets). -/
+theorem late_snapshot_two_passes (c : Channel) (mode : Mode) (hKeyRows : 0 < keyRows c mode)
+    (hCycle : 0 < cycle c mode) (hTwoPasses : 2 * cycle c mode ≤ c.eraBlocks * keyRows c mode)
+    (arrivalBlock : Nat) :
+    2 ≤ (c.eraBlocks * keyRows c mode - Carousel.slot (keyRows c mode) arrivalBlock 0) /
+          cycle c mode ↔
+      arrivalBlock ≤ lateSlack c mode := by
+  rw [Nat.le_div_iff_mul_le hCycle, lateSlack, Nat.le_div_iff_mul_le hKeyRows]
   simp only [Carousel.slot, Nat.add_zero]
   constructor <;> intro h <;> omega
 
 /-- **A snapshot at most `lateSlack` blocks late still has every fragment sent twice**: each
 fragment of its carousel appears in the era's remaining key-row slots, once in each of the
 first two passes (`Carousel.fragment_repeats_from`). -/
-theorem late_snapshot_every_fragment_twice (c : Channel) (mode : Mode) (hk : 0 < keyRows c mode)
-    (hc : 0 < cycle c mode) (h2 : 2 * cycle c mode ≤ c.eraBlocks * keyRows c mode) (L : Nat)
-    (hL : L ≤ lateSlack c mode) (f : Nat) (hf : f < cycle c mode) (p : Nat) (hp : p < 2) :
-    let s0 := Carousel.slot (keyRows c mode) L 0
+theorem late_snapshot_every_fragment_twice (c : Channel) (mode : Mode)
+    (hKeyRows : 0 < keyRows c mode) (hCycle : 0 < cycle c mode)
+    (hTwoPasses : 2 * cycle c mode ≤ c.eraBlocks * keyRows c mode) (arrivalBlock : Nat)
+    (hArrival : arrivalBlock ≤ lateSlack c mode) (f : Nat) (hf : f < cycle c mode) (p : Nat)
+    (hp : p < 2) :
+    let s0 := Carousel.slot (keyRows c mode) arrivalBlock 0
     ∃ s, s0 ≤ s ∧ s < c.eraBlocks * keyRows c mode ∧
       Carousel.fragFrom s0 (cycle c mode) s = f ∧ (s - s0) / cycle c mode = p := by
-  have h := (late_snapshot_two_passes c mode hk hc h2 L).mpr hL
+  have h := (late_snapshot_two_passes c mode hKeyRows hCycle hTwoPasses arrivalBlock).mpr hArrival
   exact Carousel.fragment_repeats_from _ _ _ f hf p (by omega)
 
 /-- At the presets, `lateSlack` is 84 / 72 blocks forward (classical / quantum-safe) and 34 / 4
@@ -341,27 +345,27 @@ theorem carouselNsAt_anti (c : Channel) (mode : Mode) {a b : Nat} (ha : 0 < a) (
   Nat.mul_le_mul_left _ (intervalNs_anti ha h)
 
 /-- The arithmetic for one stretch.  If, with packets `Q` apart, an era of `e` blocks of `k`
-packets outlasts a carousel of `cf` packets by more than `C`, then so does an era of `E ≥ e`
+packets outlasts a carousel of `cf` packets by more than `margin`, then so does an era of `E ≥ e`
 blocks with packets any interval `q ≥ Q` apart. -/
-theorem gap_le {E q e Q cf C k : Nat} (hE : e ≤ E) (hq : Q ≤ q) (hc : cf ≤ e * k)
-    (hgap : C < (e * k - cf) * Q) : cf * q + C < E * k * q :=
-  calc cf * q + C < cf * q + (e * k - cf) * Q := Nat.add_lt_add_left hgap _
+theorem gap_le {E q e Q cf margin k : Nat} (hE : e ≤ E) (hq : Q ≤ q) (hc : cf ≤ e * k)
+    (hgap : margin < (e * k - cf) * Q) : cf * q + margin < E * k * q :=
+  calc cf * q + margin < cf * q + (e * k - cf) * Q := Nat.add_lt_add_left hgap _
     _ ≤ cf * q + (e * k - cf) * q := Nat.add_le_add_left (Nat.mul_le_mul_left _ hq) _
     _ = e * k * q := by rw [← Nat.add_mul, Nat.add_sub_of_le hc]
     _ ≤ E * k * q := Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ hE)
 
 /-- The check for the stretch of rates `[lo, hi]`: an era of channel `c` with as many blocks as
 at rate `lo`, timed at the packet interval of rate `hi`, outlasts the channel's own carousel by
-more than `C`. -/
-def stretchOk (c : Channel) (mode : Mode) (C lo hi : Nat) : Bool :=
+more than `margin`. -/
+def stretchOk (c : Channel) (mode : Mode) (margin lo hi : Nat) : Bool :=
   decide (0 < lo ∧ cycleBlocks c mode * c.m ≤ eraBlocksAt c lo * c.m ∧
-    C < (eraBlocksAt c lo * c.m - cycleBlocks c mode * c.m) * intervalNs hi)
+    margin < (eraBlocksAt c lo * c.m - cycleBlocks c mode * c.m) * intervalNs hi)
 
 /-- If a stretch passes the check, then at every rate in it the era outlasts the channel's own
-carousel by more than `C`. -/
-theorem stretchOk_sound {c : Channel} {mode : Mode} {C lo hi x : Nat}
-    (h : stretchOk c mode C lo hi = true) (h1 : lo ≤ x) (h2 : x ≤ hi) :
-    carouselNsAt c mode x + C < eraNsAt c x := by
+carousel by more than `margin`. -/
+theorem stretchOk_sound {c : Channel} {mode : Mode} {margin lo hi x : Nat}
+    (h : stretchOk c mode margin lo hi = true) (h1 : lo ≤ x) (h2 : x ≤ hi) :
+    carouselNsAt c mode x + margin < eraNsAt c x := by
   simp only [stretchOk, decide_eq_true_eq] at h
   exact gap_le (eraBlocksAt_mono c h1) (intervalNs_anti (Nat.lt_of_lt_of_le h.1 h1) h2) h.2.1 h.2.2
 
@@ -372,15 +376,15 @@ def lastOf : Nat → List Nat → Nat
 
 /-- Whether every stretch between consecutive breakpoints, starting from `lo`, passes
 `stretchOk`. -/
-def stretchesOk (c : Channel) (mode : Mode) (C : Nat) : Nat → List Nat → Bool
+def stretchesOk (c : Channel) (mode : Mode) (margin : Nat) : Nat → List Nat → Bool
   | _, [] => true
-  | lo, hi :: rest => stretchOk c mode C lo hi && stretchesOk c mode C hi rest
+  | lo, hi :: rest => stretchOk c mode margin lo hi && stretchesOk c mode margin hi rest
 
 /-- Breakpoints that pass `stretchesOk` cover every rate from `lo` to the last breakpoint: at
-each such rate, the era outlasts the channel's own carousel by more than `C`. -/
-theorem stretchesOk_sound (c : Channel) (mode : Mode) (C : Nat) :
-    ∀ (rest : List Nat) (lo hi x : Nat), stretchesOk c mode C lo (hi :: rest) = true →
-      lo ≤ x → x ≤ lastOf hi rest → carouselNsAt c mode x + C < eraNsAt c x
+each such rate, the era outlasts the channel's own carousel by more than `margin`. -/
+theorem stretchesOk_sound (c : Channel) (mode : Mode) (margin : Nat) :
+    ∀ (rest : List Nat) (lo hi x : Nat), stretchesOk c mode margin lo (hi :: rest) = true →
+      lo ≤ x → x ≤ lastOf hi rest → carouselNsAt c mode x + margin < eraNsAt c x
   | [], lo, hi, x, h, h1, h2 => by
     rw [stretchesOk, stretchesOk, Bool.and_true] at h
     exact stretchOk_sound h h1 h2
@@ -388,7 +392,7 @@ theorem stretchesOk_sound (c : Channel) (mode : Mode) (C : Nat) :
     rw [stretchesOk, Bool.and_eq_true] at h
     by_cases hx : x ≤ hi
     · exact stretchOk_sound h.1 h1 hx
-    · exact stretchesOk_sound c mode C rest hi hi' x h.2 (by omega) h2
+    · exact stretchesOk_sound c mode margin rest hi hi' x h.2 (by omega) h2
 
 /-- **With eras sized by the rule, the inequality holds at every forward rate from 400 to
 50,000 packets per second**, in both modes, with the backward channel at its preset rate.  The

@@ -106,7 +106,7 @@ PROTOCOL-edge.md 1, 3.1–3.3, 4.1, 5.1, 5.5.  Pairs below are classical / quant
   - fragments per object (1 / 3 forward, 1 / 12 backward);
   - cycle lengths (3 / 9, 3 / 36) and whole passes per era (`repeats_table`: 30 / 10, 13 / 2, the "2.2");
   - two carousel passes per era for every preset (`two_passes`);
-  - a snapshot that arrives in block `L` of its era still gets two passes, every fragment sent twice, exactly when `L ≤ lateSlack` (`late_snapshot_two_passes`, `late_snapshot_every_fragment_twice`).  `lateSlack` is 84 / 72 forward and 34 / 4 backward blocks; 4 backward blocks are 96 ms (`late_snapshot_slack`);
+  - a snapshot that arrives in block `arrivalBlock` of its era still gets two passes, every fragment sent twice, exactly when `arrivalBlock ≤ lateSlack` (`late_snapshot_two_passes`, `late_snapshot_every_fragment_twice`).  `lateSlack` is 84 / 72 forward and 34 / 4 backward blocks; 4 backward blocks are 96 ms (`late_snapshot_slack`);
   - the reassembly bounds of `constants.h`;
   - the carousel lengths (33 / 99 ms forward, 72 / 432 ms backward: `carousel_lengths`);
   - the `KEEP_DK` timing inequality for both ends and modes (`keep_dk_margin`).

@@ -59,13 +59,14 @@ to change key first, and what to send (`dp_tx_cell` seals with
 counter restarts at 0 with each key. -/
 def sendFrom {α : Type} (restart : Bool) (k c : Nat) : List (Bool × α) → List (Cell α)
   | [] => []
-  | (sw, b) :: es =>
-    let k' := if sw then k + 1 else k
-    let c' := if sw && restart then 0 else c
-    ⟨k', c', b⟩ :: sendFrom restart k' (c' + 1) es
+  | (switched, b) :: events =>
+    let k' := if switched then k + 1 else k
+    let c' := if switched && restart then 0 else c
+    ⟨k', c', b⟩ :: sendFrom restart k' (c' + 1) events
 
 /-- Everything a sender sends in one run and direction, starting from `K0` and counter 0. -/
-def send {α : Type} (restart : Bool) (es : List (Bool × α)) : List (Cell α) := sendFrom restart 0 0 es
+def send {α : Type} (restart : Bool) (events : List (Bool × α)) : List (Cell α) :=
+  sendFrom restart 0 0 events
 
 /-- The receiver's lane. -/
 structure Rx (α : Type) where
@@ -82,28 +83,30 @@ def Rx.init {α : Type} : Rx α :=
   { key := 0, ctr := 0, pos := 0, established := false, dead := false, out := [] }
 
 /-- Open one wire item: `cell_open` under `lane->cur` or `lane->next`, at the expected counter.
-The item `none` is a forgery, and `nx` says whether the next key is held.  Returns whether the
+The item `none` is a forgery, and `nextHeld` says whether the next key is held.  Returns whether the
 next key was used and the cell's contents, or `none` if the item does not open. -/
-def openItem {α : Type} (restart : Bool) (sent : List (Cell α)) (r : Rx α) (nx : Bool) :
+def openItem {α : Type} (restart : Bool) (sent : List (Cell α)) (r : Rx α) (nextHeld : Bool) :
     Option Nat → Option (Bool × α)
   | none => none
   | some i =>
     match sent[i]? with
     | none => none
-    | some cl =>
-      if cl.key = r.key ∧ cl.ctr = r.ctr then some (false, cl.body)
-      else if nx = true ∧ cl.key = r.key + 1 ∧ cl.ctr = (if restart then 0 else r.ctr) then some (true, cl.body)
+    | some cell =>
+      if cell.key = r.key ∧ cell.ctr = r.ctr then some (false, cell.body)
+      else if nextHeld = true ∧ cell.key = r.key + 1 ∧
+          cell.ctr = (if restart then 0 else r.ctr) then some (true, cell.body)
       else none
 
 /-- One step of the receiver (`dp_rx_cell`).  A cell that opens is delivered, and if it was sealed
 under the next key, that key comes into use (`lane_switch`).  A cell that does not open ends the
 run if the run is established (`rx_end_run`), and is ignored before then. -/
-def step {α : Type} (restart : Bool) (sent : List (Cell α)) (r : Rx α) (nx : Bool) (w : Option Nat) : Rx α :=
+def step {α : Type} (restart : Bool) (sent : List (Cell α)) (r : Rx α) (nextHeld : Bool)
+    (w : Option Nat) : Rx α :=
   if r.dead then r else
-  match openItem restart sent r nx w with
-  | some (sw, b) =>
-    { key := if sw then r.key + 1 else r.key
-      ctr := (if sw && restart then 0 else r.ctr) + 1
+  match openItem restart sent r nextHeld w with
+  | some (switched, b) =>
+    { key := if switched then r.key + 1 else r.key
+      ctr := (if switched && restart then 0 else r.ctr) + 1
       pos := r.pos + 1
       established := true
       dead := false
@@ -114,9 +117,26 @@ def step {α : Type} (restart : Bool) (sent : List (Cell α)) (r : Rx α) (nx : 
 next key is held when the item arrives. -/
 def run {α : Type} (restart : Bool) (sent : List (Cell α)) (r : Rx α) : List (Bool × Option Nat) → Rx α
   | [] => r
-  | (nx, w) :: ws => run restart sent (step restart sent r nx w) ws
+  | (nextHeld, w) :: wire => run restart sent (step restart sent r nextHeld w) wire
 
-/-! ## The sender under the guard's rule -/
+/-! ## The guard's rule
+
+The definitions above take `restart` so that the old counter rule can be stated and refuted
+(finding 8, at the end of the file).  The guard itself never restarts the counter, and the three
+names below fix that choice; the results are stated with them. -/
+
+/-- The cells a guard sends for `events`: the counter is the cell's position in the run. -/
+abbrev guardSend {α : Type} (events : List (Bool × α)) : List (Cell α) := send false events
+
+/-- One step of a receiving guard, when the sending guard was given `events`. -/
+abbrev guardStep {α : Type} (events : List (Bool × α)) (r : Rx α) (nextHeld : Bool)
+    (w : Option Nat) : Rx α :=
+  step false (send false events) r nextHeld w
+
+/-- A receiving guard after a whole wire, when the sending guard was given `events`. -/
+abbrev guardRun {α : Type} (events : List (Bool × α)) (r : Rx α)
+    (wire : List (Bool × Option Nat)) : Rx α :=
+  run false (send false events) r wire
 
 /-- The key of the cell just before position `n` in `sent`, or `k0` if `n` is 0.  This is the key
 the receiver should hold after `n` cells. -/
@@ -124,29 +144,29 @@ def keyBefore {α : Type} (k0 : Nat) (sent : List (Cell α)) (n : Nat) : Nat :=
   match n with
   | 0 => k0
   | n + 1 => match sent[n]? with
-    | some cl => cl.key
+    | some cell => cell.key
     | none => 0
 
 /-- The sender sends exactly one cell for each event. -/
-theorem sendFrom_length {α : Type} (restart : Bool) (k c : Nat) (es : List (Bool × α)) :
-    (sendFrom restart k c es).length = es.length := by
-  induction es generalizing k c with
+theorem sendFrom_length {α : Type} (restart : Bool) (k c : Nat) (events : List (Bool × α)) :
+    (sendFrom restart k c events).length = events.length := by
+  induction events generalizing k c with
   | nil => rfl
-  | cons e es ih => obtain ⟨sw, b⟩ := e; simp [sendFrom, ih]
+  | cons e events ih => obtain ⟨switched, b⟩ := e; simp [sendFrom, ih]
 
 /-- Under the guard's rule, cell `n` has counter `c + n`. -/
-theorem sendFrom_ctr {α : Type} (k c : Nat) (es : List (Bool × α)) :
-    ∀ n (cl : Cell α), (sendFrom false k c es)[n]? = some cl → cl.ctr = c + n := by
-  induction es generalizing k c with
-  | nil => intro n cl h; simp [sendFrom] at h
-  | cons e es ih =>
-    obtain ⟨sw, b⟩ := e
-    intro n cl h
+theorem sendFrom_ctr {α : Type} (k c : Nat) (events : List (Bool × α)) :
+    ∀ n (cell : Cell α), (sendFrom false k c events)[n]? = some cell → cell.ctr = c + n := by
+  induction events generalizing k c with
+  | nil => intro n cell h; simp [sendFrom] at h
+  | cons e events ih =>
+    obtain ⟨switched, b⟩ := e
+    intro n cell h
     cases n with
     | zero => simp [sendFrom] at h; subst h; simp
     | succ n =>
       simp only [sendFrom, Bool.and_false, Bool.false_eq_true, ite_false, List.getElem?_cons_succ] at h
-      have := ih _ _ n cl h; omega
+      have := ih _ _ n cell h; omega
 
 /-- The key before position `n + 1` of `x :: l` is the key before position `n` of `l`, with
 `x.key` in place of `k0`. -/
@@ -156,23 +176,23 @@ theorem keyBefore_cons_succ {α : Type} (k0 : Nat) (x : Cell α) (l : List (Cell
 
 /-- Under either rule, each cell's key is the previous cell's key or one more than it, where the
 key before the first cell is `k`. -/
-theorem sendFrom_key {α : Type} (restart : Bool) (k c : Nat) (es : List (Bool × α)) :
-    ∀ n (cl : Cell α), (sendFrom restart k c es)[n]? = some cl →
-      let prev := keyBefore k (sendFrom restart k c es) n
-      cl.key = prev ∨ cl.key = prev + 1 := by
-  induction es generalizing k c with
-  | nil => intro n cl h; simp [sendFrom] at h
-  | cons e es ih =>
-    obtain ⟨sw, b⟩ := e
-    intro n cl h
+theorem sendFrom_key {α : Type} (restart : Bool) (k c : Nat) (events : List (Bool × α)) :
+    ∀ n (cell : Cell α), (sendFrom restart k c events)[n]? = some cell →
+      let prev := keyBefore k (sendFrom restart k c events) n
+      cell.key = prev ∨ cell.key = prev + 1 := by
+  induction events generalizing k c with
+  | nil => intro n cell h; simp [sendFrom] at h
+  | cons e events ih =>
+    obtain ⟨switched, b⟩ := e
+    intro n cell h
     cases n with
     | zero =>
       simp [sendFrom] at h; subst h
-      cases sw <;> simp [keyBefore]
+      cases switched <;> simp [keyBefore]
     | succ n =>
       simp only [sendFrom, List.getElem?_cons_succ] at h
       simp only [sendFrom, keyBefore_cons_succ]
-      exact ih _ _ n cl h
+      exact ih _ _ n cell h
 
 /-! ## The invariant -/
 
@@ -196,118 +216,124 @@ theorem inv_init {α : Type} (sent : List (Cell α)) : Inv sent (Rx.init : Rx α
   ⟨rfl, rfl, by simp [Rx.init], by simp [Rx.init], by simp [Rx.init]⟩
 
 /-- Under the guard's rule, an item that opens is exactly the next cell sent: it is cell `pos`,
-its contents are `b`, and its key is the next key if `sw` and the key in use otherwise. -/
-theorem open_is_next {α : Type} (es : List (Bool × α)) (r : Rx α) (hr : Inv (send false es) r)
-    (nx : Bool) (w : Option Nat) (sw : Bool) (b : α)
-    (h : openItem false (send false es) r nx w = some (sw, b)) :
-    w = some r.pos ∧ ∃ cl, (send false es)[r.pos]? = some cl ∧ cl.body = b ∧
-      cl.key = (if sw then r.key + 1 else r.key) := by
+its contents are `b`, and its key is the next key if `switched` and the key in use otherwise. -/
+theorem open_is_next {α : Type} (events : List (Bool × α)) (r : Rx α)
+    (hInv : Inv (send false events) r)
+    (nextHeld : Bool) (w : Option Nat) (switched : Bool) (b : α)
+    (h : openItem false (send false events) r nextHeld w = some (switched, b)) :
+    w = some r.pos ∧ ∃ cell, (send false events)[r.pos]? = some cell ∧ cell.body = b ∧
+      cell.key = (if switched then r.key + 1 else r.key) := by
   cases w with
   | none => simp [openItem] at h
   | some i =>
     simp only [openItem] at h
-    cases hi : (send false es)[i]? with
+    cases hi : (send false events)[i]? with
     | none => simp [hi] at h
-    | some cl =>
-      have hctr := sendFrom_ctr 0 0 es i cl hi
-      have hpos := hr.ctr_eq
+    | some cell =>
+      have hctr := sendFrom_ctr 0 0 events i cell hi
+      have hpos := hInv.ctr_eq
       simp only [hi, Bool.false_eq_true, ite_false] at h
       split at h
       · next h1 =>
         cases h
         obtain rfl : i = r.pos := by omega
-        exact ⟨rfl, cl, hi, rfl, by simp [h1.1]⟩
+        exact ⟨rfl, cell, hi, rfl, by simp [h1.1]⟩
       · split at h
         · next h2 =>
           cases h
           obtain rfl : i = r.pos := by omega
-          exact ⟨rfl, cl, hi, rfl, by simp [h2.2.1]⟩
+          exact ⟨rfl, cell, hi, rfl, by simp [h2.2.1]⟩
         · cases h
 
 /-- The contents of the first `n + 1` cells are those of the first `n`, then those of cell `n`. -/
-theorem take_succ_map {α : Type} (l : List (Cell α)) (n : Nat) (cl : Cell α) (h : l[n]? = some cl) :
-    (l.take (n + 1)).map Cell.body = (l.take n).map Cell.body ++ [cl.body] := by
+theorem take_succ_map {α : Type} (l : List (Cell α)) (n : Nat) (cell : Cell α)
+    (h : l[n]? = some cell) :
+    (l.take (n + 1)).map Cell.body = (l.take n).map Cell.body ++ [cell.body] := by
   rw [List.take_add_one, h]; simp
 
 /-- No wire item breaks the invariant under the guard's rule, whether it opens, fails to open, or
 arrives after the run has ended. -/
-theorem inv_step {α : Type} (es : List (Bool × α)) (r : Rx α) (hr : Inv (send false es) r)
-    (nx : Bool) (w : Option Nat) : Inv (send false es) (step false (send false es) r nx w) := by
+theorem inv_step {α : Type} (events : List (Bool × α)) (r : Rx α) (hInv : Inv (send false events) r)
+    (nextHeld : Bool) (w : Option Nat) :
+    Inv (send false events) (step false (send false events) r nextHeld w) := by
   unfold step
   by_cases hd : r.dead = true
-  · simp only [hd, ite_true]; exact hr
+  · simp only [hd, ite_true]; exact hInv
   · simp only [hd, Bool.false_eq_true, ite_false]
-    cases ho : openItem false (send false es) r nx w with
+    cases ho : openItem false (send false events) r nextHeld w with
     | none =>
       simp only
       split
-      · exact ⟨hr.ctr_eq, hr.key_eq, hr.out_eq, hr.pos_le, hr.est⟩
-      · exact hr
+      · exact ⟨hInv.ctr_eq, hInv.key_eq, hInv.out_eq, hInv.pos_le, hInv.est⟩
+      · exact hInv
     | some p =>
-      obtain ⟨sw, b⟩ := p
-      obtain ⟨-, cl, hcl, hb, hk⟩ := open_is_next es r hr nx w sw b ho
+      obtain ⟨switched, b⟩ := p
+      obtain ⟨-, cell, hcl, hb, hk⟩ := open_is_next events r hInv nextHeld w switched b ho
       have hlt := (List.getElem?_eq_some_iff.mp hcl).1
       refine ⟨?_, ?_, ?_, ?_, ?_⟩
-      · simp [hr.ctr_eq]
+      · simp [hInv.ctr_eq]
       · simp only [keyBefore, hcl]; rw [hk]
-      · simp only; rw [hr.out_eq, take_succ_map _ _ _ hcl, hb]
+      · simp only; rw [hInv.out_eq, take_succ_map _ _ _ hcl, hb]
       · simp only; omega
       · simp
 
 /-- Any wire and any timing of the next key keep the invariant.  The wire may be any mix of
 genuine cells, replays, reorderings and forgeries. -/
-theorem inv_run {α : Type} (es : List (Bool × α)) (r : Rx α) (hr : Inv (send false es) r)
-    (ws : List (Bool × Option Nat)) : Inv (send false es) (run false (send false es) r ws) := by
-  induction ws generalizing r with
-  | nil => exact hr
-  | cons x ws ih => obtain ⟨nx, w⟩ := x; exact ih _ (inv_step es r hr nx w)
+theorem inv_run {α : Type} (events : List (Bool × α)) (r : Rx α) (hInv : Inv (send false events) r)
+    (wire : List (Bool × Option Nat)) :
+    Inv (send false events) (run false (send false events) r wire) := by
+  induction wire generalizing r with
+  | nil => exact hInv
+  | cons x wire ih => obtain ⟨nextHeld, w⟩ := x; exact ih _ (inv_step events r hInv nextHeld w)
 
 /-! ### Results -/
 
 /-- **What is delivered was sent, in order, and once.**  For any sender, any wire and any timing
 of the next key, the receiver's output is the contents of the first `n` cells sent, for some `n`
 no larger than the number of cells sent. -/
-theorem delivered_prefix {α : Type} (es : List (Bool × α)) (ws : List (Bool × Option Nat)) :
-    ∃ n, n ≤ es.length ∧
-      (run false (send false es) Rx.init ws).out = ((send false es).take n).map Cell.body := by
-  have h := inv_run es Rx.init (inv_init _) ws
+theorem delivered_prefix {α : Type} (events : List (Bool × α)) (wire : List (Bool × Option Nat)) :
+    ∃ n, n ≤ events.length ∧
+      (guardRun events Rx.init wire).out = ((guardSend events).take n).map Cell.body := by
+  have h := inv_run events Rx.init (inv_init _) wire
   exact ⟨_, by simpa [send, sendFrom_length] using h.pos_le, h.out_eq⟩
 
 /-- The cells carry the events' contents, in order. -/
-theorem sendFrom_bodies {α : Type} (restart : Bool) (k c : Nat) (es : List (Bool × α)) :
-    (sendFrom restart k c es).map Cell.body = es.map Prod.snd := by
-  induction es generalizing k c with
+theorem sendFrom_bodies {α : Type} (restart : Bool) (k c : Nat) (events : List (Bool × α)) :
+    (sendFrom restart k c events).map Cell.body = events.map Prod.snd := by
+  induction events generalizing k c with
   | nil => rfl
-  | cons e es ih => obtain ⟨sw, b⟩ := e; simp [sendFrom, ih]
+  | cons e events ih => obtain ⟨switched, b⟩ := e; simp [sendFrom, ih]
 
 /-- `delivered_prefix` restated in terms of the sender's events: the receiver's output is a
 prefix of what the sender was given to send. -/
-theorem delivered_prefix_of_input {α : Type} (es : List (Bool × α)) (ws : List (Bool × Option Nat)) :
-    ∃ n, (run false (send false es) Rx.init ws).out = (es.map Prod.snd).take n := by
-  obtain ⟨n, _, h⟩ := delivered_prefix es ws
-  exact ⟨n, by rw [h, List.map_take, send, sendFrom_bodies]⟩
+theorem delivered_prefix_of_input {α : Type} (events : List (Bool × α))
+    (wire : List (Bool × Option Nat)) :
+    ∃ n, (guardRun events Rx.init wire).out = (events.map Prod.snd).take n := by
+  obtain ⟨n, _, h⟩ := delivered_prefix events wire
+  exact ⟨n, by rw [h, List.map_take, guardSend, send, sendFrom_bodies]⟩
 
 /-- A dead receiver stays dead and delivers nothing more. -/
 theorem dead_final {α : Type} (restart : Bool) (sent : List (Cell α)) (r : Rx α) (hd : r.dead = true)
-    (ws : List (Bool × Option Nat)) : run restart sent r ws = r := by
-  induction ws with
+    (wire : List (Bool × Option Nat)) : run restart sent r wire = r := by
+  induction wire with
   | nil => rfl
-  | cons x ws ih =>
-    obtain ⟨nx, w⟩ := x
+  | cons x wire ih =>
+    obtain ⟨nextHeld, w⟩ := x
     simp only [run, step, hd, ite_true]; exact ih
 
 /-- **Any deviation ends an established run.**  Once a cell has opened, any item other than
 exactly the next cell sent ends the run: a drop, a repeat, a reordering, a forgery, or a cell
 under a key the receiver has not been given. -/
-theorem deviation_ends_run {α : Type} (es : List (Bool × α)) (r : Rx α) (hr : Inv (send false es) r)
-    (hest : r.established = true) (hd : r.dead = false) (nx : Bool) (w : Option Nat)
-    (hw : w ≠ some r.pos) : (step false (send false es) r nx w).dead = true := by
-  unfold step
+theorem deviation_ends_run {α : Type} (events : List (Bool × α)) (r : Rx α)
+    (hInv : Inv (guardSend events) r)
+    (hest : r.established = true) (hd : r.dead = false) (nextHeld : Bool) (w : Option Nat)
+    (hw : w ≠ some r.pos) : (guardStep events r nextHeld w).dead = true := by
+  unfold guardStep step
   simp only [hd, Bool.false_eq_true, ite_false]
-  cases ho : openItem false (send false es) r nx w with
+  cases ho : openItem false (send false events) r nextHeld w with
   | none => simp [hest]
   -- an item that opens is the next cell sent
-  | some p => exact absurd (open_is_next es r hr nx w p.1 p.2 ho).1 hw
+  | some p => exact absurd (open_is_next events r hInv nextHeld w p.1 p.2 ho).1 hw
 
 /-- Running two wires one after the other is running their concatenation. -/
 theorem run_append {α : Type} (restart : Bool) (sent : List (Cell α)) (r : Rx α)
@@ -323,14 +349,16 @@ def faithful (n : Nat) : List (Bool × Option Nat) := (List.range n).map fun i =
 
 /-- **Liveness**: over the faithful wire, with the next key held, the receiver delivers
 everything sent. -/
-theorem faithful_wire_delivers_all {α : Type} (es : List (Bool × α)) :
-    (run false (send false es) Rx.init (faithful es.length)).out = es.map Prod.snd := by
+theorem faithful_wire_delivers_all {α : Type} (events : List (Bool × α)) :
+    (guardRun events Rx.init (faithful events.length)).out = events.map Prod.snd := by
+  show (run false (send false events) Rx.init (faithful events.length)).out = _
   -- by induction on how many cells have been delivered, through the invariant
-  suffices h : ∀ m, m ≤ es.length →
-      (run false (send false es) Rx.init ((List.range m).map fun i => (true, some i))).pos = m ∧
-      (run false (send false es) Rx.init ((List.range m).map fun i => (true, some i))).dead = false by
-    have hi := inv_run es Rx.init (inv_init _) (faithful es.length)
-    rw [hi.out_eq, faithful, (h es.length (Nat.le_refl _)).1,
+  suffices h : ∀ m, m ≤ events.length →
+      (run false (send false events) Rx.init ((List.range m).map fun i => (true, some i))).pos = m ∧
+      (run false (send false events) Rx.init ((List.range m).map fun i => (true, some i))).dead =
+        false by
+    have hi := inv_run events Rx.init (inv_init _) (faithful events.length)
+    rw [hi.out_eq, faithful, (h events.length (Nat.le_refl _)).1,
       List.take_of_length_le (by simp [send, sendFrom_length]), send, sendFrom_bodies]
   intro m
   induction m with
@@ -339,20 +367,26 @@ theorem faithful_wire_delivers_all {α : Type} (es : List (Bool × α)) :
     intro hm
     obtain ⟨hp, hd⟩ := ih (by omega)
     rw [List.range_succ, List.map_append, run_append]
-    generalize hr : run false (send false es) Rx.init ((List.range m).map fun i => (true, some i)) = r at hp hd
-    have hinv : Inv (send false es) r := by rw [← hr]; exact inv_run es Rx.init (inv_init _) _
-    have hlt : m < (send false es).length := by rw [send, sendFrom_length]; omega
-    obtain ⟨cl, hcl⟩ : ∃ cl, (send false es)[m]? = some cl :=
+    generalize hr : run false (send false events) Rx.init
+      ((List.range m).map fun i => (true, some i)) = r at hp hd
+    have hinv : Inv (send false events) r := by
+      rw [← hr]; exact inv_run events Rx.init (inv_init _) _
+    have hlt : m < (send false events).length := by rw [send, sendFrom_length]; omega
+    obtain ⟨cell, hcl⟩ : ∃ cell, (send false events)[m]? = some cell :=
       ⟨_, List.getElem?_eq_getElem hlt⟩
-    have hc : cl.ctr = r.ctr := by rw [sendFrom_ctr 0 0 es m cl hcl, hinv.ctr_eq, hp, Nat.zero_add]
-    have hkey : cl.key = r.key ∨ cl.key = r.key + 1 := by
-      rw [hinv.key_eq, hp]; exact sendFrom_key false 0 0 es m cl hcl
-    have hopen : openItem false (send false es) r true (some m) = some (decide (cl.key ≠ r.key), cl.body) := by
+    have hc : cell.ctr = r.ctr := by
+      rw [sendFrom_ctr 0 0 events m cell hcl, hinv.ctr_eq, hp, Nat.zero_add]
+    have hkey : cell.key = r.key ∨ cell.key = r.key + 1 := by
+      rw [hinv.key_eq, hp]; exact sendFrom_key false 0 0 events m cell hcl
+    have hopen : openItem false (send false events) r true (some m) =
+        some (decide (cell.key ≠ r.key), cell.body) := by
       rcases hkey with hk | hk <;> simp [openItem, hcl, hk, hc]
     simp only [List.map_cons, List.map_nil, run, step, hd, Bool.false_eq_true, ite_false, hopen]
     refine ⟨?_, ?_⟩ <;> simp <;> omega
 
-/-! ## Finding 8: a counter that restarts with each key -/
+/-! ## Finding 8: a counter that restarts with each key
+
+This is the only place where `restart` is `true`. -/
 
 /-- Three cells: two under `K0`, then one sent after a key change.  The wire drops the second
 cell, which is the last one before the change. -/
@@ -372,7 +406,7 @@ theorem restart_rule_deletes_silently :
 
 /-- **Under the guard's rule the same wire ends the run**, after only 10 has been delivered. -/
 theorem position_rule_catches_it :
-    let r := run false (send false droppedTailEvents) Rx.init droppedTailWire
+    let r := guardRun droppedTailEvents Rx.init droppedTailWire
     r.out = [10] ∧ r.dead = true := by decide
 
 end CdsLink.Guard.Tunnel

@@ -1,9 +1,9 @@
 /-!
 # Position: everything is a function of the counter (PROTOCOL-edge.md 1, 5.1)
 
-`block = counter / m`, `index = counter mod m` and `era = block / E`, where `m` is the block
-size and `E` is the era length in blocks (`era_blocks`).  Proved here: a counter can be recovered
-from its block and index, the row kinds partition a block, and the rounding in
+`block = counter / m`, `index = counter mod m` and `era = block / eraBlocks`, where `m` is the block
+size and `eraBlocks` is the era length in blocks (`era_blocks`).  Proved here: a counter can be
+recovered from its block and index, the row kinds partition a block, and the rounding in
 `choose_first_counter` starts every run on an era boundary whose first packet is a key row.
 
 Main results, most important first:
@@ -19,7 +19,7 @@ namespace CdsLink.Position
 
 def block (m c : Nat) : Nat := c / m
 def index (m c : Nat) : Nat := c % m
-def era (m E c : Nat) : Nat := c / m / E
+def era (m eraBlocks c : Nat) : Nat := c / m / eraBlocks
 
 /-- The counter can be recovered from its block and index. -/
 theorem counter_of_position (m c : Nat) : block m c * m + index m c = c :=
@@ -34,8 +34,8 @@ theorem position_injective (m c c' : Nat)
 theorem index_lt (m c : Nat) (hm : 0 < m) : index m c < m := Nat.mod_lt _ hm
 
 /-- The era is the counter divided by the number of packets per era. -/
-theorem era_eq (m E c : Nat) : era m E c = c / (m * E) :=
-  Nat.div_div_eq_div_mul c m E
+theorem era_eq (m eraBlocks c : Nat) : era m eraBlocks c = c / (m * eraBlocks) :=
+  Nat.div_div_eq_div_mul c m eraBlocks
 
 /-- The kinds of row in a block (section 1): key row, data row and repair. -/
 inductive Row | key | data | repair
@@ -76,21 +76,22 @@ theorem roundUp_mod (N P : Nat) : roundUp N P % P = 0 :=
 
 /-- A run starts at index 0 of the first block of an era, and the row at that index is a key
 row (section 5.1: "every era of a run is whole and starts with a key row"). -/
-theorem first_packet_is_key_row (N m E keyRows k : Nat) (hm : 0 < m) (hkr : 0 < keyRows) :
-    index m (roundUp N (m * E)) = 0 ∧
-    block m (roundUp N (m * E)) % E = 0 ∧
-    rowKind keyRows k (index m (roundUp N (m * E))) = .key := by
-  obtain ⟨q, hq⟩ : ∃ q, roundUp N (m * E) = m * (q * E) := ⟨_, Nat.mul_left_comm _ m E⟩
-  have hidx : index m (roundUp N (m * E)) = 0 := by rw [hq]; exact Nat.mul_mod_right _ _
+theorem first_packet_is_key_row (N m eraBlocks keyRows k : Nat) (hm : 0 < m) (hkr : 0 < keyRows) :
+    index m (roundUp N (m * eraBlocks)) = 0 ∧
+    block m (roundUp N (m * eraBlocks)) % eraBlocks = 0 ∧
+    rowKind keyRows k (index m (roundUp N (m * eraBlocks))) = .key := by
+  obtain ⟨q, hq⟩ : ∃ q, roundUp N (m * eraBlocks) = m * (q * eraBlocks) :=
+    ⟨_, Nat.mul_left_comm _ m eraBlocks⟩
+  have hidx : index m (roundUp N (m * eraBlocks)) = 0 := by rw [hq]; exact Nat.mul_mod_right _ _
   refine ⟨hidx, ?_, ?_⟩
   · rw [hq, block, Nat.mul_div_cancel_left _ hm, Nat.mul_mod_left]
   · simp [hidx, rowKind, hkr]
 
 /-- A later counter is never in an earlier era. -/
-theorem era_mono (m E c c' : Nat) (h : c ≤ c') : era m E c ≤ era m E c' :=
+theorem era_mono (m eraBlocks c c' : Nat) (h : c ≤ c') : era m eraBlocks c ≤ era m eraBlocks c' :=
   Nat.div_le_div_right (Nat.div_le_div_right h)
 
 /-- A counter's era depends only on its block, so all the counters of a block share an era. -/
-theorem era_of_block (m E c : Nat) : era m E c = block m c / E := rfl
+theorem era_of_block (m eraBlocks c : Nat) : era m eraBlocks c = block m c / eraBlocks := rfl
 
 end CdsLink.Position

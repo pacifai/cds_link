@@ -35,8 +35,6 @@ only add to the alarms counted here. -/
 
 namespace CdsLink.Replay
 
-variable {m W J E : Nat} {Sent : Nat × Nat → Prop}
-
 def stallStep (T : Nat) (p : Nat × Nat) : Nat × Nat :=
   if T < p.1 + 1 then (0, p.2 + 1) else (p.1 + 1, p.2)
 
@@ -139,19 +137,21 @@ structure Clock where
 
 /-- `seen++` and `check_stall_by_count`, done first for every datagram.  If `seen` is then more
 than `T` past `stall_seen`, an alarm is raised, and the alarm restarts the clock. -/
-def Clock.tick (T : Nat) (k : Clock) : Clock :=
-  if T < k.seen + 1 - k.since then { k with seen := k.seen + 1, since := k.seen + 1, alarms := k.alarms + 1 }
-  else { k with seen := k.seen + 1 }
+def Clock.tick (T : Nat) (clock : Clock) : Clock :=
+  if T < clock.seen + 1 - clock.since then
+    { clock with seen := clock.seen + 1, since := clock.seen + 1, alarms := clock.alarms + 1 }
+  else { clock with seen := clock.seen + 1 }
 
 /-- `stall_seen = seen`: the clock restarts, as on `adopt_run` or a packet under an era key. -/
-def Clock.restart (k : Clock) : Clock := { k with since := k.seen }
+def Clock.restart (clock : Clock) : Clock := { clock with since := clock.seen }
 
 /-- `check_stall_by_era` raising its alarm (`stall_alarm`). -/
-def Clock.alarm (k : Clock) : Clock := { k with since := k.seen, alarms := k.alarms + 1 }
+def Clock.alarm (clock : Clock) : Clock :=
+  { clock with since := clock.seen, alarms := clock.alarms + 1 }
 
 /-- Records that the window has taken in counter `c` (`RX_INSERTED`) or already held it
 (`RX_REPEATED`). -/
-def Clock.take (c : Nat) (k : Clock) : Clock := { k with taken := c :: k.taken }
+def Clock.take (c : Nat) (clock : Clock) : Clock := { clock with taken := c :: clock.taken }
 
 /-- The rule for when a packet of the current run that opens under an era key restarts the stall
 clock.  Under `restartOnRepeat` it does so as soon as it opens, so a repeat does too (finding 10
@@ -168,71 +168,85 @@ inductive Dgram
   | genuine (r c : Nat)
 
 /-- The receiver after an authenticated packet of the current run: a `rejoin`
-(`rx_window_reset`) if the packet's block is more than `J` blocks past `high_block`, and an
-`accept` otherwise. -/
-def openCurrent (m W J : Nat) (s : Rx) (c : Nat) : Rx :=
-  if s.highBlock + J < c / m then { s with high := raise s.high c, next := c / m - W, highBlock := c / m }
+(`rx_window_reset`) if the packet's block is more than `rejoinGap` blocks past `high_block`, and
+an `accept` otherwise. -/
+def openCurrent (m windowBlocks rejoinGap : Nat) (s : Rx) (c : Nat) : Rx :=
+  if s.highBlock + rejoinGap < c / m then
+    { s with high := raise s.high c, next := c / m - windowBlocks, highBlock := c / m }
   else { s with high := raise s.high c, highBlock := max s.highBlock (c / m) }
 
-/-- `process_packet` on one datagram, clock included, under clock rule `rule`.  `K` is the number
-of key rows per block, and `T` is the stall threshold in datagrams
-(`STALL_ERAS × m × era_blocks`). -/
-inductive DStep (m W J E K T : Nat) (Sent : Nat × Nat → Prop) (rule : Rule) :
-    Dgram → Rx × Clock → Rx × Clock → Prop
+section
+/- The model's parameters.  `m`, `windowBlocks`, `rejoinGap`, `eraBlocks` and `Sent` are those of
+`Replay/Receiver.lean`.  `keyRows` is the number of key rows per block, `T` is the stall threshold
+in datagrams (`STALL_ERAS × m × era_blocks`), and `rule` is the clock rule. -/
+variable (m windowBlocks rejoinGap eraBlocks keyRows T : Nat) (Sent : Nat × Nat → Prop)
+  (rule : Rule)
+
+/-- `process_packet` on one datagram, clock included, under clock rule `rule`. -/
+inductive DStep : Dgram → Rx × Clock → Rx × Clock → Prop
   /-- The datagram is dropped, for any reason (malformed, `auth_failed`, `own_run`, `old_run`,
   `untried`, `late`, `not_ready`): only the clock moves. -/
-  | drop (d : Dgram) (s : Rx) (k : Clock) : DStep m W J E K T Sent rule d (s, k) (s, k.tick T)
+  | drop (d : Dgram) (s : Rx) (clock : Clock) : DStep d (s, clock) (s, clock.tick T)
   /-- An authenticated packet of another run, above the mark: the run is adopted
   (`LifeStep.adopt`), the clock restarts, and the window starts over with this packet. -/
-  | adopt (s : Rx) (k : Clock) (r c : Nat) (hs : Sent (r, c)) (hr : s.run ≠ some r)
+  | adopt (s : Rx) (clock : Clock) (r c : Nat) (hs : Sent (r, c)) (hr : s.run ≠ some r)
       (hh : ∀ h, s.high = some h → h < c) :
-      DStep m W J E K T Sent rule (.genuine r c) (s, k)
-        ({ s with run := some r, high := some c, next := c / m - W, highBlock := c / m, keys := [] },
-         { (k.tick T).restart with taken := [c] })
+      DStep (.genuine r c) (s, clock)
+        ({ s with run := some r, high := some c, next := c / m - windowBlocks,
+                  highBlock := c / m, keys := [] },
+         { (clock.tick T).restart with taken := [c] })
   /-- A data row or repair row of the current run, not behind the window, whose era key is held.
   It opens under that key, and the clock restarts.  Under `restartOnInsert` this step applies only
   if the window takes the packet in as new; under `restartOnRepeat` it applies whether the packet
   is new or a repeat. -/
-  | openEra (s : Rx) (k : Clock) (r c : Nat) (hs : Sent (r, c)) (hr : s.run = some r)
-      (hb : s.next ≤ c / m) (hrow : K ≤ c % m) (hkey : c / m / E ∈ s.keys)
-      (hnew : rule = .restartOnInsert → c ∉ k.taken) :
-      DStep m W J E K T Sent rule (.genuine r c) (s, k)
-        (openCurrent m W J s c, ((k.tick T).restart).take c)
+  | openEra (s : Rx) (clock : Clock) (r c : Nat) (hs : Sent (r, c)) (hr : s.run = some r)
+      (hb : s.next ≤ c / m) (hrow : keyRows ≤ c % m) (hkey : c / m / eraBlocks ∈ s.keys)
+      (hnew : rule = .restartOnInsert → c ∉ clock.taken) :
+      DStep (.genuine r c) (s, clock)
+        (openCurrent m windowBlocks rejoinGap s c, ((clock.tick T).restart).take c)
   /-- Under `restartOnInsert`, a packet of the current run, not behind the window, that the window
   already holds (`RX_REPEATED`): the clock runs on. -/
-  | openRepeat (s : Rx) (k : Clock) (r c : Nat) (hs : Sent (r, c)) (hr : s.run = some r)
-      (hb : s.next ≤ c / m) (hrule : rule = .restartOnInsert) (hrep : c ∈ k.taken) :
-      DStep m W J E K T Sent rule (.genuine r c) (s, k) (openCurrent m W J s c, k.tick T)
+  | openRepeat (s : Rx) (clock : Clock) (r c : Nat) (hs : Sent (r, c)) (hr : s.run = some r)
+      (hb : s.next ≤ c / m) (hrule : rule = .restartOnInsert) (hrep : c ∈ clock.taken) :
+      DStep (.genuine r c) (s, clock) (openCurrent m windowBlocks rejoinGap s c, clock.tick T)
   /-- A packet of the current run that opens under `K0` (a key row, or a data row of an era with
   no era key held): the clock runs on, and a data row may raise the alarm by era. -/
-  | openK0 (s : Rx) (k : Clock) (r c : Nat) (hs : Sent (r, c)) (hr : s.run = some r)
+  | openK0 (s : Rx) (clock : Clock) (r c : Nat) (hs : Sent (r, c)) (hr : s.run = some r)
       (hb : s.next ≤ c / m) (byEra : Bool) :
-      DStep m W J E K T Sent rule (.genuine r c) (s, k)
-        (openCurrent m W J s c, (if byEra then (k.tick T).alarm else k.tick T).take c)
+      DStep (.genuine r c) (s, clock)
+        (openCurrent m windowBlocks rejoinGap s c,
+         (if byEra then (clock.tick T).alarm else clock.tick T).take c)
 
 /-- The receiver steps that no datagram drives directly (`drain`, `key_frame`):
 `LifeStep.deliver`, `giveUp` and `gainKey`. -/
-inductive Inner (m E : Nat) : Rx → Rx → Prop
+inductive Inner : Rx → Rx → Prop
   | deliver (s : Rx) (r : Nat) (hr : s.run = some r) (hb : s.next ≤ s.highBlock) :
-      Inner m E s { s with next := s.next + 1, high := raise s.high ((s.next + 1) * m - 1),
-                           window := (r, s.next) :: s.window,
-                           data := if s.next / E ∈ s.keys then (r, s.next) :: s.data else s.data }
-  | giveUp (s : Rx) (hb : s.next < s.highBlock) : Inner m E s { s with next := s.next + 1 }
-  | gainKey (s : Rx) (g : Nat) (hg : s.floor ≤ g) : Inner m E s { s with keys := g :: s.keys }
+      Inner s { s with next := s.next + 1, high := raise s.high ((s.next + 1) * m - 1),
+                       window := (r, s.next) :: s.window,
+                       data := if s.next / eraBlocks ∈ s.keys then (r, s.next) :: s.data
+                               else s.data }
+  | giveUp (s : Rx) (hb : s.next < s.highBlock) : Inner s { s with next := s.next + 1 }
+  | gainKey (s : Rx) (g : Nat) (hg : s.floor ≤ g) : Inner s { s with keys := g :: s.keys }
 
-/-- The receiver processing the datagrams `ds` in order, with any inner steps between them. -/
-inductive DRun (m W J E K T : Nat) (Sent : Nat × Nat → Prop) (rule : Rule) :
-    Rx × Clock → List Dgram → Rx × Clock → Prop
-  | done (p : Rx × Clock) : DRun m W J E K T Sent rule p [] p
-  | inner {s s' : Rx} {k : Clock} {ds : List Dgram} {q : Rx × Clock} (h : Inner m E s s')
-      (rest : DRun m W J E K T Sent rule (s', k) ds q) : DRun m W J E K T Sent rule (s, k) ds q
-  | dgram {d : Dgram} {p p' q : Rx × Clock} {ds : List Dgram}
-      (h : DStep m W J E K T Sent rule d p p') (rest : DRun m W J E K T Sent rule p' ds q) :
-      DRun m W J E K T Sent rule p (d :: ds) q
+/-- The receiver processing the datagrams `datagrams` in order, with any inner steps between
+them. -/
+inductive DRun : Rx × Clock → List Dgram → Rx × Clock → Prop
+  | done (before : Rx × Clock) : DRun before [] before
+  | inner {s s' : Rx} {clock : Clock} {datagrams : List Dgram} {after : Rx × Clock}
+      (h : Inner m eraBlocks s s') (rest : DRun (s', clock) datagrams after) :
+      DRun (s, clock) datagrams after
+  | dgram {d : Dgram} {before mid after : Rx × Clock} {datagrams : List Dgram}
+      (h : DStep m windowBlocks rejoinGap eraBlocks keyRows T Sent rule d before mid)
+      (rest : DRun mid datagrams after) : DRun before (d :: datagrams) after
+
+end
+
+variable {m windowBlocks rejoinGap eraBlocks : Nat} {Sent : Nat × Nat → Prop}
 
 /-- The steps the receiver takes between datagrams (delivering a block, giving one up, gaining a
 key) are steps of the receiver model (`LifeStep`). -/
-theorem inner_life {s s' : Rx} (h : Inner m E s s') : LifeStep m W J E Sent s s' := by
+theorem inner_life {s s' : Rx} (h : Inner m eraBlocks s s') :
+    LifeStep m windowBlocks rejoinGap eraBlocks Sent s s' := by
   cases h with
   | deliver r hr hb => exact LifeStep.deliver s r hr hb
   | giveUp hb => exact LifeStep.giveUp s hb
@@ -241,7 +255,9 @@ theorem inner_life {s s' : Rx} (h : Inner m E s s') : LifeStep m W J E Sent s s'
 /-- Taking in a packet of the current run that is not behind the window is a step of the receiver
 model (`LifeStep`): an accept, or a rejoin if the packet is far ahead. -/
 theorem openCurrent_life {s : Rx} {r c : Nat} (hs : Sent (r, c)) (hr : s.run = some r)
-    (hb : s.next ≤ c / m) : LifeStep m W J E Sent s (openCurrent m W J s c) := by
+    (hb : s.next ≤ c / m) :
+    LifeStep m windowBlocks rejoinGap eraBlocks Sent s
+      (openCurrent m windowBlocks rejoinGap s c) := by
   unfold openCurrent
   split
   next hj => exact LifeStep.rejoin s r c hs hr hj
@@ -249,49 +265,54 @@ theorem openCurrent_life {s : Rx} {r c : Nat} (hs : Sent (r, c)) (hr : s.run = s
 
 /-- **The clock model sits on top of the receiver model of `Replay/Receiver.lean`**: a datagram
 moves the receiver by one `LifeStep` or leaves it unchanged. -/
-theorem dstep_life {K T : Nat} {rule : Rule} {d : Dgram} {p q : Rx × Clock}
-    (h : DStep m W J E K T Sent rule d p q) : q.1 = p.1 ∨ LifeStep m W J E Sent p.1 q.1 := by
+theorem dstep_life {keyRows T : Nat} {rule : Rule} {d : Dgram} {before after : Rx × Clock}
+    (h : DStep m windowBlocks rejoinGap eraBlocks keyRows T Sent rule d before after) :
+    after.1 = before.1 ∨ LifeStep m windowBlocks rejoinGap eraBlocks Sent before.1 after.1 := by
   cases h with
   | drop => exact Or.inl rfl
   | adopt _ _ r c hs hr hh => exact Or.inr (LifeStep.adopt _ r c hs hr hh)
   | openEra _ _ _ _ hs hr hb | openRepeat _ _ _ _ hs hr hb | openK0 _ _ _ _ hs hr hb =>
     exact Or.inr (openCurrent_life hs hr hb)
 
-/-- A datagram that cannot restart the clock when the mark is `hv` and the current run is `run`:
+/-- A datagram that cannot restart the clock when the mark is `mark` and the current run is `run`:
 a forgery, or a genuine packet of another run at or below the mark (`old_run`). -/
-def BelowMark (run : Option Nat) (hv : Nat) : Dgram → Prop
+def BelowMark (run : Option Nat) (mark : Nat) : Dgram → Prop
   | .forged => True
-  | .genuine r c => run ≠ some r ∧ c ≤ hv
+  | .genuine r c => run ≠ some r ∧ c ≤ mark
 
 /-! ### Supporting lemmas -/
 
 /-- Counting one datagram on the receiver's clock is one step of the simple stall counter above. -/
-theorem tick_stallStep (T : Nat) (k : Clock) (hk : k.since ≤ k.seen) :
-    ((k.tick T).seen - (k.tick T).since, (k.tick T).alarms) = stallStep T (k.seen - k.since, k.alarms) := by
+theorem tick_stallStep (T : Nat) (clock : Clock) (hk : clock.since ≤ clock.seen) :
+    ((clock.tick T).seen - (clock.tick T).since, (clock.tick T).alarms) =
+      stallStep T (clock.seen - clock.since, clock.alarms) := by
   unfold Clock.tick stallStep
-  have e : k.seen + 1 - k.since = k.seen - k.since + 1 := by omega
+  have e : clock.seen + 1 - clock.since = clock.seen - clock.since + 1 := by omega
   rw [e]
   split <;> simp [e]
 
 /-- Counting one datagram never puts the clock's last restart after the present. -/
-theorem tick_since_le (T : Nat) (k : Clock) (hk : k.since ≤ k.seen) :
-    (k.tick T).since ≤ (k.tick T).seen := by
+theorem tick_since_le (T : Nat) (clock : Clock) (hk : clock.since ≤ clock.seen) :
+    (clock.tick T).since ≤ (clock.tick T).seen := by
   unfold Clock.tick
   split <;> (dsimp only; omega)
 
 /-- During a lock-out the receiver's clock is the simple stall counter: while every datagram is a
 forgery or a packet of another run at or below the mark, none restarts the clock, so the count and
 the alarms are those of `stallRun`. -/
-theorem lockout_clock {K T hv : Nat} {rule : Rule} {p q : Rx × Clock} {ds : List Dgram}
-    (h : DRun m W J E K T Sent rule p ds q) :
-    (∃ h, p.1.high = some h ∧ hv ≤ h) → (∀ d ∈ ds, BelowMark p.1.run hv d) →
-    p.2.since ≤ p.2.seen →
-    (q.2.seen - q.2.since, q.2.alarms) = stallRun T ds.length (p.2.seen - p.2.since, p.2.alarms) := by
+theorem lockout_clock {keyRows T mark : Nat} {rule : Rule} {before after : Rx × Clock}
+    {datagrams : List Dgram}
+    (h : DRun m windowBlocks rejoinGap eraBlocks keyRows T Sent rule before datagrams after) :
+    (∃ h, before.1.high = some h ∧ mark ≤ h) → (∀ d ∈ datagrams, BelowMark before.1.run mark d) →
+    before.2.since ≤ before.2.seen →
+    (after.2.seen - after.2.since, after.2.alarms) =
+      stallRun T datagrams.length (before.2.seen - before.2.since, before.2.alarms) := by
   induction h with
   | done => intro _ _ _; rfl
   | inner hi _ ih =>
     intro ⟨h, hh, hle⟩ hds hk
-    obtain ⟨h', hh', hle'⟩ := high_mono (inner_life (W := W) (J := J) (Sent := Sent) hi) h hh
+    obtain ⟨h', hh', hle'⟩ := high_mono
+      (inner_life (windowBlocks := windowBlocks) (rejoinGap := rejoinGap) (Sent := Sent) hi) h hh
     refine ih ⟨h', hh', Nat.le_trans hle hle'⟩ ?_ hk
     -- an inner step keeps the run
     cases hi <;> exact hds
@@ -299,12 +320,12 @@ theorem lockout_clock {K T hv : Nat} {rule : Rule} {p q : Rx × Clock} {ds : Lis
     intro ⟨h, hh, hle⟩ hds hk
     have hd := hds _ (List.mem_cons_self ..)
     cases hst with
-    | drop d s k =>
+    | drop d s clock =>
       have := ih ⟨h, hh, hle⟩ (fun d hd' => hds d (List.mem_cons_of_mem _ hd'))
-        (tick_since_le T k hk)
+        (tick_since_le T clock hk)
       rw [this, List.length_cons, stallRun]
-      exact congrArg _ (tick_stallStep T k hk)
-    | adopt s k r c hs hr hlt =>
+      exact congrArg _ (tick_stallStep T clock hk)
+    | adopt s clock r c hs hr hlt =>
       have := hlt h hh
       have := hd.2
       omega
@@ -316,41 +337,46 @@ theorem lockout_clock {K T hv : Nat} {rule : Rule} {p q : Rx × Clock} {ds : Lis
 /-- **A lock-out raises the alarm, in the receiver**: starting from a restarted clock, while every
 datagram is a forgery or a packet of another run at or below the mark, `n` datagrams raise
 `n / (T + 1)` alarms, at least one every `T + 1` datagrams for as long as the lock-out lasts. -/
-theorem lockout_alarms_in_receiver {K T hv : Nat} {rule : Rule} {p q : Rx × Clock}
-    {ds : List Dgram} (h : DRun m W J E K T Sent rule p ds q) (hh : p.1.high = some hv)
-    (hds : ∀ d ∈ ds, BelowMark p.1.run hv d) (hk : p.2.since = p.2.seen) :
-    q.2.alarms = p.2.alarms + ds.length / (T + 1) := by
-  have := lockout_clock h ⟨hv, hh, Nat.le_refl _⟩ hds (Nat.le_of_eq hk)
-  rw [hk, Nat.sub_self] at this
+theorem lockout_alarms_in_receiver {keyRows T mark : Nat} {rule : Rule}
+    {before after : Rx × Clock} {datagrams : List Dgram}
+    (hRun : DRun m windowBlocks rejoinGap eraBlocks keyRows T Sent rule before datagrams after)
+    (hMark : before.1.high = some mark)
+    (hBelowMark : ∀ d ∈ datagrams, BelowMark before.1.run mark d)
+    (hRestarted : before.2.since = before.2.seen) :
+    after.2.alarms = before.2.alarms + datagrams.length / (T + 1) := by
+  have := lockout_clock hRun ⟨mark, hMark, Nat.le_refl _⟩ hBelowMark (Nat.le_of_eq hRestarted)
+  rw [hRestarted, Nat.sub_self] at this
   rw [← stallRun_alarms, ← this]
 
 /-- **The rolled-back sender's lock-out (5.1) raises the alarm.**  Suppose every genuine counter of
 run `r` is at or below the mark and `r` is not the current run, as in `below_mark_not_adopted`.  If
 every datagram is a forgery or a genuine packet of `r`, then, starting from a restarted clock, `n`
 datagrams raise `n / (T + 1)` alarms. -/
-theorem rollback_lockout_alarms {K T hv r : Nat} {rule : Rule} {p q : Rx × Clock}
-    {ds : List Dgram} (h : DRun m W J E K T Sent rule p ds q) (hh : p.1.high = some hv) (hr : p.1.run ≠ some r)
-    (hlow : ∀ c, Sent (r, c) → c ≤ hv)
-    (hds : ∀ d ∈ ds, d = .forged ∨ ∃ c, d = .genuine r c ∧ Sent (r, c))
-    (hk : p.2.since = p.2.seen) :
-    q.2.alarms = p.2.alarms + ds.length / (T + 1) := by
-  refine lockout_alarms_in_receiver h hh (fun d hd => ?_) hk
-  rcases hds d hd with rfl | ⟨c, rfl, hs⟩
+theorem rollback_lockout_alarms {keyRows T mark r : Nat} {rule : Rule}
+    {before after : Rx × Clock} {datagrams : List Dgram}
+    (hRun : DRun m windowBlocks rejoinGap eraBlocks keyRows T Sent rule before datagrams after)
+    (hMark : before.1.high = some mark) (hOtherRun : before.1.run ≠ some r)
+    (hBelowMark : ∀ c, Sent (r, c) → c ≤ mark)
+    (hDatagrams : ∀ d ∈ datagrams, d = .forged ∨ ∃ c, d = .genuine r c ∧ Sent (r, c))
+    (hRestarted : before.2.since = before.2.seen) :
+    after.2.alarms = before.2.alarms + datagrams.length / (T + 1) := by
+  refine lockout_alarms_in_receiver hRun hMark (fun d hd => ?_) hRestarted
+  rcases hDatagrams d hd with rfl | ⟨c, rfl, hs⟩
   · trivial
-  · exact ⟨hr, hlow c hs⟩
+  · exact ⟨hOtherRun, hBelowMark c hs⟩
 
 /-! ### Replays of the current run's packets -/
 
-/-- A datagram that the receiver does not count as progress, when the mark is `hv`, the
+/-- A datagram that the receiver does not count as progress, when the mark is `mark`, the
 current run is `run` and the window has taken in the counters `taken`: a forgery, a packet of
 another run at or below the mark, or a packet of the current run that the window has already taken
 in, which is what an attacker replays.  The definition leaves out a recorded packet of the current
 run that the window never took in.  If that packet's block is below `next_block`, the receiver drops
 it as late, which does not restart the clock either.  Otherwise the packet is new to the window and
 restarts the clock once, as it should. -/
-def Stale (run : Option Nat) (hv : Nat) (taken : List Nat) : Dgram → Prop
+def Stale (run : Option Nat) (mark : Nat) (taken : List Nat) : Dgram → Prop
   | .forged => True
-  | .genuine r c => (run ≠ some r ∧ c ≤ hv) ∨ (run = some r ∧ c ∈ taken)
+  | .genuine r c => (run ≠ some r ∧ c ≤ mark) ∨ (run = some r ∧ c ∈ taken)
 
 /-! The measure behind `replays_cannot_silence` is `alarms × (T + 1) + (seen − since)`.  It rises by
 at least one with every datagram that does not restart the clock, and `seen − since` never exceeds
@@ -360,10 +386,12 @@ at least one with every datagram that does not restart the clock, and `seen − 
 
 /-- Counting one datagram raises the measure `alarms × (T + 1) + (seen − since)` by at least one,
 and keeps the count since the last restart at most `T`. -/
-theorem tick_progress (T : Nat) (k : Clock) (hk : k.since ≤ k.seen) (hg : k.seen - k.since ≤ T) :
-    k.alarms * (T + 1) + (k.seen - k.since) + 1 ≤
-        (k.tick T).alarms * (T + 1) + ((k.tick T).seen - (k.tick T).since) ∧
-      (k.tick T).seen - (k.tick T).since ≤ T ∧ (k.tick T).since ≤ (k.tick T).seen := by
+theorem tick_progress (T : Nat) (clock : Clock) (hk : clock.since ≤ clock.seen)
+    (hg : clock.seen - clock.since ≤ T) :
+    clock.alarms * (T + 1) + (clock.seen - clock.since) + 1 ≤
+        (clock.tick T).alarms * (T + 1) + ((clock.tick T).seen - (clock.tick T).since) ∧
+      (clock.tick T).seen - (clock.tick T).since ≤ T ∧
+      (clock.tick T).since ≤ (clock.tick T).seen := by
   unfold Clock.tick
   split
   · dsimp only; rw [Nat.add_mul, Nat.one_mul]; omega
@@ -371,78 +399,85 @@ theorem tick_progress (T : Nat) (k : Clock) (hk : k.since ≤ k.seen) (hg : k.se
 
 /-- An alarm by era never lowers that measure, and keeps the count since the last restart at most
 `T`. -/
-theorem alarm_progress (T : Nat) (k : Clock) (hg : k.seen - k.since ≤ T) :
-    k.alarms * (T + 1) + (k.seen - k.since) ≤ k.alarm.alarms * (T + 1) + (k.alarm.seen - k.alarm.since) ∧
-      k.alarm.seen - k.alarm.since ≤ T ∧ k.alarm.since ≤ k.alarm.seen := by
+theorem alarm_progress (T : Nat) (clock : Clock) (hg : clock.seen - clock.since ≤ T) :
+    clock.alarms * (T + 1) + (clock.seen - clock.since) ≤
+        clock.alarm.alarms * (T + 1) + (clock.alarm.seen - clock.alarm.since) ∧
+      clock.alarm.seen - clock.alarm.since ≤ T ∧ clock.alarm.since ≤ clock.alarm.seen := by
   unfold Clock.alarm
   dsimp only
   rw [Nat.add_mul, Nat.one_mul]
   omega
 
 /-- `seen++` leaves the ghost field `taken` alone. -/
-theorem tick_taken (T : Nat) (k : Clock) : (k.tick T).taken = k.taken := by
+theorem tick_taken (T : Nat) (clock : Clock) : (clock.tick T).taken = clock.taken := by
   unfold Clock.tick; split <;> rfl
 
-/-- Over a sequence of stale datagrams the measure rises by at least their number, and
-`seen − since` stays at most `T`.  The datagrams are `Stale` for the run `run0`, a mark at or above
-`hv` and counters `taken0` already taken in, all fixed at the start.  The hypotheses come after the
-colon so that the induction carries them. -/
-theorem stale_clock {K T hv : Nat} {run0 : Option Nat} {taken0 : List Nat} {p q : Rx × Clock}
-    {ds : List Dgram} (h : DRun m W J E K T Sent .restartOnInsert p ds q) :
-    p.1.run = run0 → (∃ h, p.1.high = some h ∧ hv ≤ h) → (∀ x ∈ taken0, x ∈ p.2.taken) →
-    (∀ d ∈ ds, Stale run0 hv taken0 d) → p.2.since ≤ p.2.seen → p.2.seen - p.2.since ≤ T →
-    p.2.alarms * (T + 1) + (p.2.seen - p.2.since) + ds.length ≤
-        q.2.alarms * (T + 1) + (q.2.seen - q.2.since) ∧
-      q.2.seen - q.2.since ≤ T := by
+/-- Over a sequence of stale datagrams the measure rises by at least their number, and `seen −
+since` stays at most `T`.  The datagrams are `Stale` for the run `run0`, a mark at or above `mark`
+and counters `taken0` already taken in, all fixed at the start.  The hypotheses come after the colon
+so that the induction carries them. -/
+theorem stale_clock {keyRows T mark : Nat} {run0 : Option Nat} {taken0 : List Nat}
+    {before after : Rx × Clock} {datagrams : List Dgram}
+    (h : DRun m windowBlocks rejoinGap eraBlocks keyRows T Sent .restartOnInsert
+      before datagrams after) :
+    before.1.run = run0 → (∃ h, before.1.high = some h ∧ mark ≤ h) →
+    (∀ x ∈ taken0, x ∈ before.2.taken) → (∀ d ∈ datagrams, Stale run0 mark taken0 d) →
+    before.2.since ≤ before.2.seen → before.2.seen - before.2.since ≤ T →
+    before.2.alarms * (T + 1) + (before.2.seen - before.2.since) + datagrams.length ≤
+        after.2.alarms * (T + 1) + (after.2.seen - after.2.since) ∧
+      after.2.seen - after.2.since ≤ T := by
   induction h with
   | done => intro _ _ _ _ _ hg; exact ⟨Nat.le_refl _, hg⟩
   | inner hi _ ih =>
     intro hrun ⟨h, hh, hle⟩ htk hds hk hg
-    obtain ⟨h', hh', hle'⟩ := high_mono (inner_life (W := W) (J := J) (Sent := Sent) hi) h hh
+    obtain ⟨h', hh', hle'⟩ := high_mono
+      (inner_life (windowBlocks := windowBlocks) (rejoinGap := rejoinGap) (Sent := Sent) hi) h hh
     refine ih ?_ ⟨h', hh', Nat.le_trans hle hle'⟩ htk hds hk hg
     -- an inner step keeps the run
     cases hi <;> exact hrun
   | dgram hst _ ih =>
     intro hrun ⟨h, hh, hle⟩ htk hds hk hg
     have hd := hds _ (List.mem_cons_self ..)
-    have hds' : ∀ d ∈ _, Stale run0 hv taken0 d :=
+    have hds' : ∀ d ∈ _, Stale run0 mark taken0 d :=
       fun d hd' => hds d (List.mem_cons_of_mem _ hd')
     -- taking in a packet of the current run keeps the run
-    have hopen : ∀ (s : Rx) (c : Nat), (openCurrent m W J s c).run = s.run := by
+    have hopen : ∀ (s : Rx) (c : Nat), (openCurrent m windowBlocks rejoinGap s c).run = s.run := by
       intro s c; unfold openCurrent; split <;> rfl
     rw [List.length_cons]
     cases hst with
-    | drop d s k =>
-      obtain ⟨p1, p2, p3⟩ := tick_progress T k hk hg
+    | drop d s clock =>
+      obtain ⟨p1, p2, p3⟩ := tick_progress T clock hk hg
       obtain ⟨q1, q2⟩ := ih hrun ⟨h, hh, hle⟩ (by dsimp only; rw [tick_taken]; exact htk) hds'
         p3 p2
       dsimp only at q1 hk hg ⊢
       exact ⟨by omega, q2⟩
-    | adopt s k r c hs hr hlt =>
+    | adopt s clock r c hs hr hlt =>
       rcases hd with ⟨_, hc⟩ | ⟨hr', _⟩
       · have := hlt h hh; omega
       · exact absurd (hrun.trans hr') hr
-    | openEra s k r c hs hr _ _ _ hnew =>
+    | openEra s clock r c hs hr _ _ _ hnew =>
       rcases hd with ⟨hr', _⟩ | ⟨_, hc⟩
       · exact absurd (hrun ▸ hr) hr'
       · exact absurd (htk c hc) (hnew rfl)
-    | openRepeat s k r c hs hr hb =>
-      obtain ⟨h', hh', hle'⟩ := high_mono (openCurrent_life (E := E) hs hr hb) h hh
-      obtain ⟨p1, p2, p3⟩ := tick_progress T k hk hg
+    | openRepeat s clock r c hs hr hb =>
+      obtain ⟨h', hh', hle'⟩ :=
+        high_mono (openCurrent_life (eraBlocks := eraBlocks) hs hr hb) h hh
+      obtain ⟨p1, p2, p3⟩ := tick_progress T clock hk hg
       obtain ⟨q1, q2⟩ := ih ((hopen s c).trans hrun) ⟨h', hh', Nat.le_trans hle hle'⟩
         (by dsimp only; rw [tick_taken]; exact htk) hds' p3 p2
       dsimp only at q1 hk hg ⊢
       exact ⟨by omega, q2⟩
-    | openK0 s k r c hs hr hb byEra =>
-      obtain ⟨h', hh', hle'⟩ := high_mono (openCurrent_life (E := E) hs hr hb) h hh
-      obtain ⟨p1, p2, p3⟩ := tick_progress T k hk hg
-      have htk' : ∀ x ∈ taken0, x ∈ c :: (k.tick T).taken := by
+    | openK0 s clock r c hs hr hb byEra =>
+      obtain ⟨h', hh', hle'⟩ :=
+        high_mono (openCurrent_life (eraBlocks := eraBlocks) hs hr hb) h hh
+      obtain ⟨p1, p2, p3⟩ := tick_progress T clock hk hg
+      have htk' : ∀ x ∈ taken0, x ∈ c :: (clock.tick T).taken := by
         rw [tick_taken]; exact fun x hx => List.mem_cons_of_mem _ (htk x hx)
       cases byEra
       · obtain ⟨q1, q2⟩ := ih ((hopen s c).trans hrun) ⟨h', hh', Nat.le_trans hle hle'⟩ htk' hds'
           p3 p2
         exact ⟨by simp only [Clock.take, Bool.false_eq_true, ite_false] at q1 ⊢; omega, q2⟩
-      · obtain ⟨a1, a2, a3⟩ := alarm_progress T (k.tick T) p2
+      · obtain ⟨a1, a2, a3⟩ := alarm_progress T (clock.tick T) p2
         obtain ⟨q1, q2⟩ := ih ((hopen s c).trans hrun) ⟨h', hh', Nat.le_trans hle hle'⟩ htk' hds'
           a3 a2
         exact ⟨by simp only [Clock.take, ite_true] at q1 ⊢; omega, q2⟩
@@ -453,13 +488,17 @@ theorem stale_clock {K T hv : Nat} {run0 : Option Nat} {taken0 : List Nat} {p q 
 while every datagram is a forgery, a packet of another run at or below the mark, or a replay of
 a packet of the current run that the window has already taken in, `n` datagrams raise at least
 `n / (T + 1)` alarms (more if the alarm by era fires too). -/
-theorem replays_cannot_silence {K T hv : Nat} {p q : Rx × Clock} {ds : List Dgram}
-    (h : DRun m W J E K T Sent .restartOnInsert p ds q) (hh : p.1.high = some hv)
-    (hds : ∀ d ∈ ds, Stale p.1.run hv p.2.taken d) (hk : p.2.since = p.2.seen) :
-    p.2.alarms + ds.length / (T + 1) ≤ q.2.alarms := by
-  obtain ⟨h1, h2⟩ := stale_clock h rfl ⟨hv, hh, Nat.le_refl _⟩ (fun _ hx => hx) hds
-    (Nat.le_of_eq hk) (by omega)
-  rw [hk, Nat.sub_self, Nat.add_zero] at h1
+theorem replays_cannot_silence {keyRows T mark : Nat} {before after : Rx × Clock}
+    {datagrams : List Dgram}
+    (hRun : DRun m windowBlocks rejoinGap eraBlocks keyRows T Sent .restartOnInsert
+      before datagrams after)
+    (hMark : before.1.high = some mark)
+    (hStale : ∀ d ∈ datagrams, Stale before.1.run mark before.2.taken d)
+    (hRestarted : before.2.since = before.2.seen) :
+    before.2.alarms + datagrams.length / (T + 1) ≤ after.2.alarms := by
+  obtain ⟨h1, h2⟩ := stale_clock hRun rfl ⟨mark, hMark, Nat.le_refl _⟩ (fun _ hx => hx) hStale
+    (Nat.le_of_eq hRestarted) (by omega)
+  rw [hRestarted, Nat.sub_self, Nat.add_zero] at h1
   exact measure_div (Nat.lt_succ_of_le h2) h1
 
 /-- `n` rounds of the replay.  Each round is the recorded packet `d` followed by `T - 1`
@@ -470,23 +509,27 @@ def replayRounds (T : Nat) (d : Dgram) : Nat → List Dgram
 
 /-- Dropped datagrams that do not take the stall clock past `T` raise no alarm: `j` forgeries have
 the same effect as moving the datagram count on by `j`. -/
-theorem drops_quiet {K T : Nat} {rule : Rule} (s : Rx) (rest : List Dgram) (q : Rx × Clock) :
-    ∀ (j : Nat) (k : Clock), k.since ≤ k.seen → k.seen - k.since + j ≤ T →
-      DRun m W J E K T Sent rule (s, { k with seen := k.seen + j }) rest q →
-      DRun m W J E K T Sent rule (s, k) (List.replicate j .forged ++ rest) q := by
+theorem drops_quiet {keyRows T : Nat} {rule : Rule} (s : Rx) (rest : List Dgram)
+    (after : Rx × Clock) :
+    ∀ (j : Nat) (clock : Clock), clock.since ≤ clock.seen → clock.seen - clock.since + j ≤ T →
+      DRun m windowBlocks rejoinGap eraBlocks keyRows T Sent rule
+        (s, { clock with seen := clock.seen + j }) rest after →
+      DRun m windowBlocks rejoinGap eraBlocks keyRows T Sent rule
+        (s, clock) (List.replicate j .forged ++ rest) after := by
   intro j
   induction j with
-  | zero => intro k _ _ h; simpa using h
+  | zero => intro clock _ _ h; simpa using h
   | succ j ih =>
-    intro k hk hj h
-    have ht : k.tick T = { k with seen := k.seen + 1 } := by
+    intro clock hk hj h
+    have ht : clock.tick T = { clock with seen := clock.seen + 1 } := by
       unfold Clock.tick
-      have : ¬ T < k.seen + 1 - k.since := by omega
+      have : ¬ T < clock.seen + 1 - clock.since := by omega
       simp only [this, ite_false]
-    refine DRun.dgram (DStep.drop .forged s k) ?_
+    refine DRun.dgram (DStep.drop .forged s clock) ?_
     rw [ht]
-    refine ih { k with seen := k.seen + 1 } (by dsimp only; omega) (by dsimp only; omega) ?_
-    have e : k.seen + 1 + j = k.seen + (j + 1) := by omega
+    refine ih { clock with seen := clock.seen + 1 } (by dsimp only; omega) (by dsimp only; omega)
+      ?_
+    have e : clock.seen + 1 + j = clock.seen + (j + 1) := by omega
     simpa only [e] using h
 
 /-- **Under `restartOnRepeat`, a replayed packet keeps the alarm quiet (finding 10 in
@@ -497,36 +540,39 @@ restart, and replay the same genuine data row `(r, c)` once every `T` datagrams,
 for the rest.  Then no alarm is raised in any number of rounds, because each replay opens under
 the era key and restarts the clock.  `replays_cannot_silence` treats the same stream under
 `restartOnInsert`. -/
-theorem old_rule_replay_silences_alarm {K T : Nat} {r c : Nat} (hs : Sent (r, c))
-    (hrow : K ≤ c % m) :
-    ∀ (n : Nat) (s : Rx) (k : Clock), s.run = some r → s.next ≤ c / m → c / m ≤ s.highBlock →
-      c / m / E ∈ s.keys → k.since ≤ k.seen → k.seen - k.since < T →
-      ∃ q, DRun m W J E K T Sent .restartOnRepeat (s, k) (replayRounds T (.genuine r c) n) q ∧
-        q.2.alarms = k.alarms := by
+theorem old_rule_replay_silences_alarm {keyRows T : Nat} {r c : Nat} (hSent : Sent (r, c))
+    (hDataRow : keyRows ≤ c % m) :
+    ∀ (n : Nat) (s : Rx) (clock : Clock), s.run = some r → s.next ≤ c / m → c / m ≤ s.highBlock →
+      c / m / eraBlocks ∈ s.keys → clock.since ≤ clock.seen → clock.seen - clock.since < T →
+      ∃ after,
+        DRun m windowBlocks rejoinGap eraBlocks keyRows T Sent .restartOnRepeat (s, clock)
+          (replayRounds T (.genuine r c) n) after ∧
+        after.2.alarms = clock.alarms := by
   intro n
   induction n with
-  | zero => intro s k _ _ _ _ _ _; exact ⟨(s, k), DRun.done _, rfl⟩
+  | zero => intro s clock _ _ _ _ _ _; exact ⟨(s, clock), DRun.done _, rfl⟩
   | succ n ih =>
-    intro s k hr hb hhb hkey hk hkT
+    intro s clock hr hb hhb hkey hk hkT
     -- the replay: no alarm, since the clock is less than `T` past its restart; then it restarts
-    have ht : ((k.tick T).restart).take c =
-        { seen := k.seen + 1, since := k.seen + 1, alarms := k.alarms, taken := c :: k.taken } := by
+    have ht : ((clock.tick T).restart).take c =
+        { seen := clock.seen + 1, since := clock.seen + 1, alarms := clock.alarms,
+          taken := c :: clock.taken } := by
       unfold Clock.tick Clock.restart Clock.take
-      have : ¬ T < k.seen + 1 - k.since := by omega
+      have : ¬ T < clock.seen + 1 - clock.since := by omega
       simp only [this, ite_false]
     -- the window does not move: no rejoin, `next` and the keys stay
-    have hs' : openCurrent m W J s c =
+    have hs' : openCurrent m windowBlocks rejoinGap s c =
         { s with high := raise s.high c, highBlock := max s.highBlock (c / m) } := by
       unfold openCurrent
-      have : ¬ s.highBlock + J < c / m := by omega
+      have : ¬ s.highBlock + rejoinGap < c / m := by omega
       simp only [this, ite_false]
-    obtain ⟨q, hq, ha⟩ := ih (openCurrent m W J s c)
-      { seen := k.seen + 1 + (T - 1), since := k.seen + 1, alarms := k.alarms,
-        taken := c :: k.taken }
+    obtain ⟨after, hq, ha⟩ := ih (openCurrent m windowBlocks rejoinGap s c)
+      { seen := clock.seen + 1 + (T - 1), since := clock.seen + 1, alarms := clock.alarms,
+        taken := c :: clock.taken }
       (by rw [hs']; exact hr) (by rw [hs']; exact hb) (by rw [hs']; dsimp only; omega)
       (by rw [hs']; exact hkey) (by dsimp only; omega) (by dsimp only; omega)
-    refine ⟨q, DRun.dgram (DStep.openEra s k r c hs hr hb hrow hkey (fun h => nomatch h)) ?_,
-      ha⟩
+    refine ⟨after,
+      DRun.dgram (DStep.openEra s clock r c hSent hr hb hDataRow hkey (fun h => nomatch h)) ?_, ha⟩
     rw [ht]
     exact drops_quiet _ _ _ (T - 1) _ (by dsimp only; omega) (by dsimp only; omega) hq
 
