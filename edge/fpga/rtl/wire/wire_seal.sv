@@ -26,8 +26,6 @@
 //            The associated data, which the AEAD reads from a memory, is read from `header`.
 //            key, run_id and counter are taken at start. The key is passed straight to the
 //            AEAD, which keeps its own copy and clears it at the end.
-//
-// Written: Phase 2 of docs/FPGA-PLAN-edge.md.
 
 module wire_seal #(
     // The channel's symbol size (the C's payload_bytes): by default that of the channel this end

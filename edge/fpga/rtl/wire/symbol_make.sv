@@ -25,9 +25,9 @@
 //            read; bytes of the last word read that are past `length` are read and not used.
 //            Bytes of the last word of the symbol past PAYLOAD_BYTES are not written.
 //            symbol_type and length are taken at start and held, as the C's arguments are.
+//            Four bytes of the body are kept in a register, which is cleared at the end. The
+//            body itself is the caller's to wipe, as in the C.
 //            `type` is `symbol_type`, because `type` is a keyword.
-//
-// Written: Phase 2 of docs/FPGA-PLAN-edge.md.
 
 module symbol_make #(
     // The channel's symbol size (the C's payload_bytes): by default that of the channel this end
@@ -91,6 +91,7 @@ module symbol_make #(
     always_ff @(posedge clk) begin
         if (rst) begin
             state <= S_IDLE;
+            previous <= 0;
         end else begin
             case (state)
                 S_IDLE: begin
@@ -122,6 +123,9 @@ module symbol_make #(
                     end
                 end
                 S_DONE: begin
+                    // The symbol is written: keep no byte of the body. (The C's caller wipes the
+                    // body; this register is the module's own copy of four bytes of it.)
+                    previous <= 0;
                     state <= S_IDLE;
                 end
                 default: begin

@@ -3,7 +3,7 @@
 #   vivado -mode batch -source synth_prims.tcl [-tclargs [-synth-only] [NAME...]]
 #
 # Each build is out of context: no I/O buffers, the ports left as partition pins.  The clock port `clk` is
-# constrained to CLOCK_PERIOD_NS (16 ns, 62.5 MHz: the user clock of a gigabit transceiver, decision 19).
+# constrained to CLOCK_PERIOD_NS (16 ns, 62.5 MHz: the user clock of a gigabit transceiver).
 # The builds are those of the Makefile's testbenches, without ref/: rs_encode_add_rx and rs_decode_tx are
 # the Reed-Solomon modules at the other channel's block size, K and R read from the generated package.
 # ram is built at 4,096 words (16 KB), the size of one symbol buffer region, not the testbench's 48.
@@ -130,7 +130,7 @@ foreach b $builds {
 
 set header {build stage result lut lutram_cells ff ramb36 ramb18 uram288 dsp48e2 carry8 wns_ns fmax_mhz generics}
 
-# A run of some builds only keeps the other builds' rows of the last summary, in the order of $builds.
+# When only some builds were run, the last summary's rows for the others are kept, in the order of $builds.
 if {[llength $only] && [file exists $out/summary.csv]} {
     set f [open $out/summary.csv]
     set old [lrange [split [string trim [read $f]] "\n"] 1 end]

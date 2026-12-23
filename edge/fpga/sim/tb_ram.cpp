@@ -55,13 +55,19 @@ static void fill_all(tb::Rng &rng)
     }
 }
 
-static void test_reset_clears_rd_data()
+static void test_reset_clears_rd_data_only()
 {
     tb::Rng rng(1);
     fill_all(rng);
     TB_CHECK_EQ(read(1), model[1]);
     clock_->reset();
     TB_CHECK_EQ(top->rd_data, 0);
+
+    // The reset clears the read register alone: every word still holds what was written.  (So the
+    // owner of a memory of secrets must clear it, or keep it from being read, after a reset.)
+    for (uint32_t addr = 0; addr < RAM_WORDS; addr++) {
+        TB_CHECK_EQ(read(addr), model[addr]);
+    }
 }
 
 // Each of the 16 strobe patterns replaces exactly the bytes it selects.
@@ -171,7 +177,7 @@ int main(int argc, char **argv)
     clock_ = new tb::Clock<Vram>(*top);
     idle();
     clock_->reset();
-    tb::run("test_reset_clears_rd_data", test_reset_clears_rd_data);
+    tb::run("test_reset_clears_rd_data_only", test_reset_clears_rd_data_only);
     tb::run("test_every_strobe", test_every_strobe);
     tb::run("test_read_timing", test_read_timing);
     tb::run("test_read_during_write", test_read_during_write);

@@ -3,12 +3,13 @@
 //
 // The source symbol and the repairs are memories modeled here with the timing of ram.sv: read
 // data is valid the cycle after rd_en and held until the next rd_en, and a write replaces only the
-// bytes that its strobes select.
-// The model fails a test if the module reads and writes the repairs in one cycle, uses a repair
-// index at or past R, or touches a word or writes a byte at or past `length`.
+// bytes that its strobes select.  The model fails a test if the module reads and writes the repairs
+// in one cycle, uses a repair index at or past R, or touches a word or writes a byte at or past
+// `length`.
 //
-// The Makefile builds the module with its default K and R; the testbench learns them from the
-// module's behavior (test_parameters), so the same file tests any build.
+// The Makefile builds the module twice: with its default K and R, the transmit channel's
+// (sim-rs_encode_add), and with the receive channel's (sim-rs_encode_add_rx).  The testbench learns
+// K and R from the module's behavior (test_parameters), so the same file tests any build.
 
 #include <cstring>
 #include <vector>
@@ -111,13 +112,15 @@ static uint64_t run_add(unsigned j, unsigned length, int restart_j = -1)
         TB_CHECK(top->busy || top->done);
     }
     TB_CHECK(top->busy);   // done is the last cycle of busy
+    top->start = 1;        // so a start in it is ignored
     step();
+    top->start = 0;
     TB_CHECK(!top->busy && !top->done);
     return cycles;
 }
 
-// The cycles an add of j < K takes, from the start pulse to done: S_CHECK_J, then for each repair
-// S_REPAIR, S_MULTIPLES and two cycles a word, then S_REPAIR once more to leave, and S_DONE.
+// The cycles an add of j < K takes, from the start pulse to done: the cycle of start, S_CHECK_J,
+// then for each repair S_REPAIR, S_MULTIPLES and two cycles a word, then S_REPAIR once more to leave.
 static uint64_t expected_cycles(unsigned length) { return 1 + 1 + R * (2 + 2 * ((length + 3) / 4)) + 1; }
 
 static void fill_garbage(tb::Rng &rng, uint8_t *bytes, size_t length) { rng.fill(bytes, length); }
@@ -272,7 +275,7 @@ static void test_python_vectors()
     } else if (K == PYV_RS_22_16_K && R == PYV_RS_22_16_R) {
         check_vector(K, R, PYV_RS_22_16_LENGTH, &PYV_RS_22_16_SOURCE[0][0], &PYV_RS_22_16_REPAIR[0][0]);
     } else {
-        std::printf("    no vectors for K = %u, R = %u\n", K, R);
+        tb::skip("the Python has no vectors for this build's K and R");
     }
 }
 
@@ -337,7 +340,10 @@ static void test_idle_and_reset()
             step();
         }
         TB_CHECK(top->busy);
-        clock_->reset();
+        top->rst = 1;   // through step(), so that the memories take what the module does meanwhile
+        step();
+        step();
+        top->rst = 0;
         top->eval();
         TB_CHECK(!top->busy && !top->done);
         idle_cycles(5);

@@ -69,7 +69,9 @@ TESTBENCHES = gf256_mul ram chacha20_block chacha20_block_ref poly1305 poly1305_
               sha256 sha256_ref hkdf_sha256 rs_encode_add rs_decode rs_encode_add_rx rs_decode_tx \
               wire_pack_header wire_unpack_header wire_unpack_header_tx \
               symbol_make symbol_make_rx symbol_parse symbol_parse_tx \
-              wire_seal wire_seal_rx wire_seal_py wire_open wire_open_tx wire_open_py
+              wire_seal wire_seal_rx wire_seal_py wire_open wire_open_tx wire_open_py \
+              tx_block tx_block_rx \
+              symbol_make_odd symbol_parse_odd wire_seal_odd wire_open_odd tx_block_odd
 
 # The value of a constant of the generated package, e.g. $(call pkg_value,RX_K).
 pkg_value = $(or $(shell sed -n 's/^ *localparam int unsigned *$(1) *= *\([0-9][0-9]*\);.*/\1/p' $(PKG)), \
@@ -227,6 +229,64 @@ C_wire_open_py = $(C_wire_open)
 EDGE_C_wire_open_py = $(EDGE_C_wire_open)
 VFLAGS_wire_open_py = -GPACKET_BYTES=$(PY_PACKET_BYTES)
 TBFLAGS_wire_open_py = -DPACKET_BYTES=$(PY_PACKET_BYTES)
+
+# The block being sent (rtl/tx), against edge/src/block.c.  The testbench is given its build's sizes.
+# tx_block_rx is the block of the other end of the link, which sends the channel this end receives.
+RTL_tx_block     = $(PKG_SV) prim/gf256_pkg.sv prim/rs_encode_add.sv wire/symbol_make.sv tx/tx_block.sv
+C_tx_block       = $(C_WIRE) gf256.c rs.c
+EDGE_C_tx_block  = wire.c block.c stream.c
+TBFLAGS_tx_block = -DK=$(call pkg_value,TX_K) -DR=$(call pkg_value,TX_R) \
+                   -DPAYLOAD_BYTES=$(call pkg_value,TX_PAYLOAD_BYTES)
+
+TOP_tx_block_rx     = tx_block
+RTL_tx_block_rx     = $(RTL_tx_block)
+C_tx_block_rx       = $(C_tx_block)
+EDGE_C_tx_block_rx  = $(EDGE_C_tx_block)
+VFLAGS_tx_block_rx  = -GK=$(call pkg_value,RX_K) -GR=$(call pkg_value,RX_R) \
+                      -GPAYLOAD_BYTES=$(call pkg_value,RX_PAYLOAD_BYTES)
+TBFLAGS_tx_block_rx = -DK=$(call pkg_value,RX_K) -DR=$(call pkg_value,RX_R) \
+                      -DPAYLOAD_BYTES=$(call pkg_value,RX_PAYLOAD_BYTES)
+
+# The channels' symbols are whole 32-bit words, and the C allows any size.  So each module that moves
+# a symbol a word at a time is also built with a symbol whose last word holds one byte: the sent
+# channel's size and one byte more.
+ODD_PAYLOAD_BYTES = $(shell expr $(call pkg_value,TX_PAYLOAD_BYTES) + 1)
+ODD_PACKET_BYTES  = $(shell expr $(ODD_PAYLOAD_BYTES) + $(call pkg_value,OVERHEAD_BYTES))
+
+TOP_symbol_make_odd     = symbol_make
+RTL_symbol_make_odd     = $(RTL_symbol_make)
+C_symbol_make_odd       = $(C_symbol_make)
+EDGE_C_symbol_make_odd  = $(EDGE_C_symbol_make)
+VFLAGS_symbol_make_odd  = -GPAYLOAD_BYTES=$(ODD_PAYLOAD_BYTES)
+TBFLAGS_symbol_make_odd = -DPAYLOAD_BYTES=$(ODD_PAYLOAD_BYTES)
+
+TOP_symbol_parse_odd     = symbol_parse
+RTL_symbol_parse_odd     = $(RTL_symbol_parse)
+C_symbol_parse_odd       = $(C_symbol_parse)
+EDGE_C_symbol_parse_odd  = $(EDGE_C_symbol_parse)
+VFLAGS_symbol_parse_odd  = -GPAYLOAD_BYTES=$(ODD_PAYLOAD_BYTES)
+TBFLAGS_symbol_parse_odd = -DPAYLOAD_BYTES=$(ODD_PAYLOAD_BYTES)
+
+TOP_wire_seal_odd     = wire_seal
+RTL_wire_seal_odd     = $(RTL_wire_seal)
+C_wire_seal_odd       = $(C_wire_seal)
+EDGE_C_wire_seal_odd  = $(EDGE_C_wire_seal)
+VFLAGS_wire_seal_odd  = -GPAYLOAD_BYTES=$(ODD_PAYLOAD_BYTES)
+TBFLAGS_wire_seal_odd = -DPAYLOAD_BYTES=$(ODD_PAYLOAD_BYTES)
+
+TOP_wire_open_odd     = wire_open
+RTL_wire_open_odd     = $(RTL_wire_open)
+C_wire_open_odd       = $(C_wire_open)
+EDGE_C_wire_open_odd  = $(EDGE_C_wire_open)
+VFLAGS_wire_open_odd  = -GPACKET_BYTES=$(ODD_PACKET_BYTES)
+TBFLAGS_wire_open_odd = -DPACKET_BYTES=$(ODD_PACKET_BYTES)
+
+TOP_tx_block_odd     = tx_block
+RTL_tx_block_odd     = $(RTL_tx_block)
+C_tx_block_odd       = $(C_tx_block)
+EDGE_C_tx_block_odd  = $(EDGE_C_tx_block)
+VFLAGS_tx_block_odd  = -GK=$(call pkg_value,TX_K) -GR=$(call pkg_value,TX_R) -GPAYLOAD_BYTES=$(ODD_PAYLOAD_BYTES)
+TBFLAGS_tx_block_odd = -DK=$(call pkg_value,TX_K) -DR=$(call pkg_value,TX_R) -DPAYLOAD_BYTES=$(ODD_PAYLOAD_BYTES)
 
 # The generated package holds every constant and each module uses a few, so its unused parameters are
 # not warned about.  The vendored reference cores of ref/ (ref/README.md) are not linted at all: they

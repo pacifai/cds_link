@@ -1,6 +1,6 @@
 // rx_regs.sv: the engine's registers in the receive diode.
 //
-// Copies:    the receive group of edge/include/engine_io.h (added in Phase 0); in the C today,
+// Copies:    the receive group of edge/include/engine_io.h; in cdslink,
 //            receiver_config_t, ring_put(keys_ring), ring_take(objects), receiver.high and
 //            adoptions.
 // Spec:      PROTOCOL-edge.md 6.2; SPEC/REGISTERS-edge.md.

@@ -2,9 +2,9 @@
 // generator, moving bytes to and from the RTL's signals, checks, and the test runner.
 //
 // The output has the form of the C test programs (core/primitives/tests/test_main.h): a failed
-// check prints its file and line, each test ends with "[PASS] name" or "[FAIL] name", and the
-// program ends with "N/M tests passed" and exits non-zero if any test failed, so that
-// tools/test_summary.py counts the tests.
+// check prints its file and line, each test ends with "[PASS] name", "[FAIL] name" or, for a test
+// that does not apply to the build, "[SKIP] name", and the program ends with "N/M tests passed"
+// and exits non-zero if any test failed or none ran, so that tools/test_summary.py counts the tests.
 //
 // Usage:
 //     #include "Vgf256_mul.h"
@@ -35,8 +35,10 @@ namespace tb {
 // Each testbench is one program built from one source file, so these counters are defined in this
 // header.
 static int                               checks_failed;   // failed checks in the current test
-static int                               tests_run;
+static bool                              test_skipped;    // the current test called skip()
+static int                               tests_run;       // tests that passed or failed
 static int                               tests_failed;
+static int                               tests_skipped;
 static std::unique_ptr<VerilatedContext> context;
 
 // Creates the Verilator context, gives it the command line and turns assertions on.  Call it first
@@ -48,24 +50,42 @@ inline void init(int argc, char **argv)
     context->assertOn(true);
 }
 
-// Runs one test and prints [PASS] or [FAIL] with its name.
+// A test calls this, giving the reason, and returns at once when it does not apply to the build.
+// It then counts as neither passed nor failed.
+inline void skip(const char *reason)
+{
+    std::printf("    not run: %s\n", reason);
+    test_skipped = true;
+}
+
+// Runs one test and prints [PASS], [FAIL] or [SKIP] with its name.  A failed check outweighs a skip.
 inline void run(const char *name, void (*fn)())
 {
     checks_failed = 0;
+    test_skipped  = false;
     fn();
-    std::printf("[%s] %s\n", checks_failed == 0 ? "PASS" : "FAIL", name);
+    const bool skipped = test_skipped && checks_failed == 0;
+    std::printf("[%s] %s\n", checks_failed != 0 ? "FAIL" : skipped ? "SKIP" : "PASS", name);
     std::fflush(stdout);
+    if (skipped) {
+        tests_skipped++;
+        return;
+    }
     tests_run++;
     if (checks_failed != 0) {
         tests_failed++;
     }
 }
 
-// Prints the summary line; returns main()'s exit status.
+// Prints the summary line; returns main()'s exit status.  A program that ran no test fails.
 inline int finish()
 {
-    std::printf("\n%d/%d tests passed\n", tests_run - tests_failed, tests_run);
-    return tests_failed == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    std::printf("\n%d/%d tests passed", tests_run - tests_failed, tests_run);
+    if (tests_skipped != 0) {
+        std::printf(", %d skipped", tests_skipped);
+    }
+    std::printf("\n");
+    return tests_failed == 0 && tests_run != 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 // Prints a measured cycle count, as "cycles: <what> = <n>".
@@ -201,8 +221,9 @@ struct Clock {
         top.eval();
     }
 
-    // Ticks until `done` is high, at most `limit` cycles; returns the cycles taken, or 0 on time-out
-    // (which also records a failure).
+    // Ticks until `done` is true after a tick, at most `limit` cycles; returns the cycles taken, or 0
+    // on time-out (which also records a failure).  It ticks at least once, even if `done` is already
+    // true.
     template <class Done>
     uint64_t until(Done done, uint64_t limit, const char *file, int line)
     {
@@ -309,8 +330,9 @@ inline void store_word(uint8_t *bytes, uint32_t word)
 
 }  // namespace tb
 
-// Ticks until `cond` is true, for at most `limit` cycles.  The value is the number of cycles taken;
-// on a time-out it is 0 and a failure is recorded.
+// Ticks until `cond` is true after a tick, for at most `limit` cycles: at least once, even if `cond`
+// is already true.  The value is the number of cycles taken; on a time-out it is 0 and a failure is
+// recorded.
 #define TB_UNTIL(clock, cond, limit) (clock).until([&] { return (bool)(cond); }, (limit), __FILE__, __LINE__)
 
 #endif  // TB_COMMON_H

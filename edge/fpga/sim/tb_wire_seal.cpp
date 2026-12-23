@@ -1,5 +1,5 @@
 // tb_wire_seal.cpp -- rtl/wire/wire_seal.sv against wire_seal in edge/src/wire.c: the test_wire
-// cases, the packet the Python sealed (aead_vectors.h), and random inputs.
+// cases, the packet the Python sealed (aead_vectors.h), random inputs, and a reset during a seal.
 //
 // The C writes a packet into one buffer.  The module gives it in three pieces, which the testbench
 // puts together: `header`, then the symbol memory, which the module encrypts in place, then `tag`.
@@ -162,8 +162,7 @@ static void test_seal_open_round_trip()
 static void test_python_sealed_packet()
 {
     if (PAYLOAD_BYTES != sizeof PYV_AEAD_PLAINTEXT) {
-        std::printf("    not run: this build's symbol is %d bytes, the Python's %zu\n", PAYLOAD_BYTES,
-                    sizeof PYV_AEAD_PLAINTEXT);
+        tb::skip("this build's symbol does not have the size of the Python's");
         return;
     }
     static uint8_t packet[PACKET_BYTES], symbol[PAYLOAD_BYTES];
@@ -229,6 +228,41 @@ static void test_cycles()
     tb::report_cycles("wire_seal", zeros);
 }
 
+// A reset at several points of a seal returns the module to idle with the tag cleared, and the
+// seal that follows is right.
+static void test_reset()
+{
+    tb::Rng        rng(7);
+    uint8_t        key[32], run_id[RUN_ID_BYTES], tag[TAG_BYTES], zeros[TAG_BYTES] = {0};
+    static uint8_t symbol[PAYLOAD_BYTES], packet[PACKET_BYTES];
+    rng.fill(key, sizeof key);
+    rng.fill(run_id, sizeof run_id);
+    rng.fill(symbol, sizeof symbol);
+    const uint64_t whole = seal_and_compare(key, run_id, 1, symbol, packet);
+    for (uint64_t cycles_before_reset : {uint64_t{1}, uint64_t{2}, uint64_t{90}, whole / 2, whole - 1}) {
+        std::memcpy(symbol_mem.data(), symbol, PAYLOAD_BYTES);
+        tb::set_bytes(top->key, key, 32);
+        tb::set_bytes(top->run_id, run_id, RUN_ID_BYTES);
+        top->counter = 2;
+        top->start   = 1;
+        step();
+        top->start = 0;
+        for (uint64_t n = 1; n < cycles_before_reset; n++) {
+            step();
+        }
+        TB_CHECK(top->busy && !top->done);
+        top->rst = 1;
+        step();
+        step();
+        top->rst = 0;
+        top->eval();
+        TB_CHECK(!top->busy && !top->done);
+        tb::get_bytes(tag, top->tag, TAG_BYTES);
+        TB_CHECK_BYTES(tag, zeros, TAG_BYTES);
+        seal_and_compare(key, run_id, 3, symbol, packet);
+    }
+}
+
 int main(int argc, char **argv)
 {
     tb::init(argc, argv);
@@ -242,6 +276,7 @@ int main(int argc, char **argv)
     tb::run("test_python_sealed_packet", test_python_sealed_packet);
     tb::run("test_counter_is_the_nonce", test_counter_is_the_nonce);
     tb::run("test_random_vs_c", test_random_vs_c);
+    tb::run("test_reset", test_reset);
     tb::run("test_cycles", test_cycles);
 
     top->final();

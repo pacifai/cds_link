@@ -33,12 +33,20 @@ static unsigned unpack(const uint8_t packet[HEADER_BYTES], unsigned size)
     top->eval();
     unsigned result = top->result;
     TB_CHECK_EQ(result, want_result);
+    uint8_t run_id[RUN_ID_BYTES];
+    tb::get_bytes(run_id, top->header_run_id, RUN_ID_BYTES);
     if (result == WIRE_OK && want_result == WIRE_OK) {
-        uint8_t run_id[RUN_ID_BYTES];
-        tb::get_bytes(run_id, top->header_run_id, RUN_ID_BYTES);
         TB_CHECK_BYTES(run_id, want.run_id, RUN_ID_BYTES);
         TB_CHECK_EQ(top->header_counter, want.counter);
     }
+    // Accepted or rejected, the two outputs hold the packet's bytes (the C leaves its header
+    // untouched on a rejection): they depend on nothing else.
+    uint64_t counter = 0;
+    for (unsigned i = 0; i < 8; i++) {
+        counter = counter << 8 | packet[OFFSET_COUNTER + i];
+    }
+    TB_CHECK_BYTES(run_id, packet + OFFSET_RUN_ID, RUN_ID_BYTES);
+    TB_CHECK_EQ(top->header_counter, counter);
     return result;
 }
 

@@ -20,8 +20,6 @@
 //            The C leaves its outputs untouched when it returns false. Here symbol_type and
 //            length always hold the bytes of `symbol`.
 //            `type` is `symbol_type`, because `type` is a keyword.
-//
-// Written: Phase 2 of docs/FPGA-PLAN-edge.md.
 
 module symbol_parse #(
     // The channel's symbol size (the C's payload_bytes): by default that of the channel this end

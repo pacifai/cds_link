@@ -11,31 +11,26 @@
 // Spec:      PROTOCOL-edge.md 2.2.
 // Tested by: tb_hkdf_sha256.cpp: RFC 5869 test cases 1 and 3 and the Wycheproof cases of
 //            test_hkdf.c; kdf_vectors.h, from the Python, for kdf_root and kdf_packet_key; random
-//            inputs compared with the C functions on the same inputs.
+//            inputs compared with the C functions; the handshake, the wipe and reset.
 // Differs:   - Output length. One call of the module is hkdf_sha256(salt, salt_len, ikm, ikm_len,
-//              info, info_len, okm, 32). The output is always 32 bytes, which is one block of
-//              Expand. So okm_len is not an input, and the C's check that refuses other lengths is
-//              left out.
-//            - Input lengths. They are bounded: salt and info are at most KDF_KEY_BYTES bytes each,
-//              and ikm is at most 2 * KDF_KEY_BYTES bytes. An HMAC key longer than one block, which
-//              the C hashes first, therefore cannot occur, and that branch of hmac_sha256_init is
-//              left out.
-//            - Copies of the inputs. The inputs are copied into the module at start, and the copies
-//              are cleared at the end.
-//            - inner_key. It is not a register. Each word of padded_key XOR IPAD is computed when
+//              info, info_len, okm, 32): always 32 bytes, one block of Expand. So okm_len is not an
+//              input, and the C's check that refuses other lengths is left out.
+//            - Input lengths. salt and info are at most KDF_KEY_BYTES bytes each, and ikm at most
+//              2 * KDF_KEY_BYTES; assertions check them. An HMAC key longer than one block cannot
+//              occur, so the branch of hmac_sha256_init that hashes such a key is left out.
+//            - Copies of the inputs. The inputs are copied at start, and the copies are cleared at
+//              the end.
+//            - inner_key. It is not a register: each word of padded_key XOR IPAD is computed when
 //              it goes to the hash.
 //            - Expand's input. The C gives the hash `info` and then the byte 0x01, in two updates.
-//              Here the two reach the hash as one stream of words, because the hash accepts a short
-//              word only at the end of a message.
+//              Here they are one stream of words, because the hash accepts a short word only at
+//              the end of a message.
 //            - inner_digest and t1. Both are the digest register of the sha256 instance. The outer
 //              hash's digest replaces inner_digest, and the instance's wipe clears t1.
 // Timing:    - start. It is taken while busy is low. busy is high from the next cycle up to and
 //              including the cycle of done.
-//            - okm. It is valid from done until the next done or a wipe.
-//            - The hash. Each HMAC drives the one sha256 instance through the same sequence of
-//              calls that the C makes.
-//
-// Written: Phase 1 of docs/FPGA-PLAN-edge.md.
+//            - okm. It is valid from done until the next done, a wipe or a reset.
+//            - The time depends on the three lengths only.
 
 module hkdf_sha256 (
     input  logic                                                 clk,
@@ -57,7 +52,7 @@ module hkdf_sha256 (
     import cds_edge_pkg::SHA256_BLOCK_BYTES;
     import cds_edge_pkg::SHA256_DIGEST_BYTES;
 
-    // The longest inputs, the sizes of the ports above. They cover every HKDF call a diode makes:
+    // The longest inputs, which size the ports above. They cover every HKDF call a diode makes:
     // kdf_root (salt = the 16-byte run id; ikm = the psk and the static secret, 64 bytes) and
     // kdf_packet_key (salt = 32 bytes; ikm = the root, 32 bytes). The labels (info) are at most 22
     // bytes.
@@ -87,12 +82,12 @@ module hkdf_sha256 (
     //         inner digest = SHA-256((padded key XOR 0x36 in every byte) followed by the message)
     //         result       = SHA-256((padded key XOR 0x5c in every byte) followed by the inner digest)
     //
-    // So one call runs four hashes, one after another, on the one sha256 instance below. `stage`
-    // says which HMAC is running. The phases from INIT_PAD to FINAL_ZERO are the steps of one HMAC
-    // (hmac_sha256_init, hmac_sha256_update and hmac_sha256_final), and are gone through twice.
+    // So one call runs four hashes, one after another, on the one sha256 instance below, through
+    // the sequence of calls that the C makes. `stage` says which HMAC is running. The phases from
+    // INIT_PAD to FINAL_ZERO are one HMAC (hmac_sha256_init, hmac_sha256_update and
+    // hmac_sha256_final), and are gone through twice.
     //
-    // Each phase is one step of the C, and a comment that starts with "C:" gives the C lines that
-    // the step copies.
+    // A comment that starts with "C:" gives the C lines that a phase copies.
     typedef enum logic [3:0] {
         IDLE,
         SALT,                // hkdf_sha256: an empty salt is 32 zero bytes
@@ -170,8 +165,8 @@ module hkdf_sha256 (
     assign busy = phase != IDLE;
     assign done = phase == ZERO;
 
-    // What the hash is told: init for one cycle before each hash, finish once it has taken every
-    // word of the hash's input, and wipe at the very end, which clears its digest register.
+    // What the hash is told: init before each hash, finish once it has taken every word, and wipe
+    // at the very end, which clears its digest register.
     assign sha_init = phase == INIT_INNER || phase == FINAL_OUTER_INIT;
     assign sha_finish = (phase == FINAL_INNER || phase == FINAL_OUTER) && sha_in_ready;
     assign sha_wipe = phase == ZERO;
@@ -189,10 +184,9 @@ module hkdf_sha256 (
         end
     end
 
-    // The next word for the hash. Each phase that feeds the hash is one sha256_update of the C.
-    // `piece_bytes` is how many bytes that update has, and `fed` how many of them the hash has
-    // taken. The word offered is bytes `fed` to `fed` + 3 of the update (fewer in its last word).
-    // Which bytes those are depends on the phase.
+    // The next word for the hash. Each phase that feeds the hash is one sha256_update of the C (in
+    // Expand's UPDATE, two). `piece_bytes` is how many bytes it has, and `fed` how many of them the
+    // hash has taken. The word offered is bytes `fed` to `fed` + 3 of it (fewer in its last word).
     always_comb begin : next_word
         int unsigned k;  // a byte's place in the update
         case (phase)
@@ -277,8 +271,7 @@ module hkdf_sha256 (
                         assert (32'(salt_len) <= SALT_BYTES_MAX);
                         assert (32'(ikm_len) <= IKM_BYTES_MAX);
                         assert (32'(info_len) <= INFO_BYTES_MAX);
-                        // Keep a copy of the arguments for the whole operation, and begin with
-                        // Extract.
+                        // Copy the arguments, and begin with Extract.
                         saved_salt     <= salt;
                         saved_salt_len <= salt_len;
                         saved_ikm      <= ikm;
@@ -304,8 +297,8 @@ module hkdf_sha256 (
                 end
 
                 INIT_PAD: begin
-                    // The HMAC's key, followed by zeros up to 64 bytes. A key longer than 64 bytes
-                    // cannot occur here, so the C's branch that hashes such a key is left out.
+                    // The HMAC's key, followed by zeros up to 64 bytes. (A key longer than 64 bytes
+                    // cannot occur, so the C's first branch is left out.)
                     // C: memset(padded_key, 0, sizeof padded_key);
                     // C: if (key_len > SHA256_BLOCK_BYTES) { ... }
                     // C: else { memcpy(padded_key, key, key_len); }
@@ -331,8 +324,7 @@ module hkdf_sha256 (
                 end
 
                 INIT_INNER_KEY: begin
-                    // Feed the hash the inner key, 64 bytes: the padded key XOR 0x36, which
-                    // next_word forms a word at a time.
+                    // Feed the hash the inner key, 64 bytes: the padded key XOR 0x36 (next_word).
                     // C: sha256_update(&ctx->inner, inner_key, sizeof inner_key);
                     if (fed == piece_bytes) begin
                         fed   <= 0;
@@ -349,8 +341,7 @@ module hkdf_sha256 (
                 end
 
                 UPDATE: begin
-                    // Feed the hash the HMAC's message: for Extract the ikm, and for Expand the
-                    // info followed by the byte 0x01.
+                    // Feed the hash the HMAC's message: Extract's ikm, or Expand's info and 0x01.
                     // C, Extract: hmac_sha256_update(&ctx, data, length), with data = ikm.
                     // C, Expand:  hmac_sha256_update(&mac, info, info_len);
                     //             hmac_sha256_update(&mac, &block_number_one, 1);
@@ -433,7 +424,6 @@ module hkdf_sha256 (
                     // C: secure_zero(prk, sizeof prk);
                     // C: secure_zero(t1, sizeof t1);  (sha_wipe clears the hash's digest register)
                     prk            <= 0;
-                    // The copies of the arguments.
                     saved_salt     <= 0;
                     saved_salt_len <= 0;
                     saved_ikm      <= 0;
@@ -445,7 +435,7 @@ module hkdf_sha256 (
 
                 default: phase <= IDLE;
             endcase
-            // A wipe pulse clears the output, for a caller whose C wipes its copy (convention 8).
+            // C, in the caller: secure_zero of its copy of the key.
             if (wipe) begin
                 okm <= 0;
             end

@@ -6,12 +6,14 @@
 // rd_en and held until the next rd_en, and a write replaces only the bytes that its strobes select.
 // The model fails a test if the module does any of these: reads and writes in one cycle; uses a
 // symbol index at or past M; touches a word, or writes a byte, at or past `length`; reads a missing
-// symbol other than the source being rebuilt; or writes any symbol other than a missing source.
-// After each decode every slot, including the garbage past `length`, is compared with the C's
-// slots.
+// repair, or a byte of a missing source that it has not written in this decode (what the slot held
+// before must not reach the result); or writes any symbol other than a missing source.  After each
+// decode every slot,
+// including the garbage past `length`, is compared with the C's slots.
 //
-// The Makefile builds the module with its default K and R; the testbench learns them from the
-// module's behavior (test_parameters), so the same file tests any build.
+// The Makefile builds the module twice: with its default K and R, the receive channel's
+// (sim-rs_decode), and with the transmit channel's (sim-rs_decode_tx).  The testbench learns K and R
+// from the module's behavior (test_parameters), so the same file tests any build.
 
 #include <cstring>
 #include <vector>
@@ -42,6 +44,7 @@ static unsigned             op_length;     // the length of the running operatio
 static uint64_t             op_present;    // the present bits of the running operation
 static unsigned             index_limit;   // symbol indices must be below this
 static uint64_t             reads, writes;
+static std::vector<uint8_t> written[RS_K_MAX];   // per byte of a source: written in this operation
 
 static bool is_present(uint64_t present, unsigned i) { return (present >> i & 1) != 0; }
 
@@ -60,8 +63,15 @@ static void step()
     }
     if (rd && index < RS_M_MAX) {
         reads++;
-        // A present symbol, or the missing source being rebuilt (which was cleared first).
+        // A present symbol, or a missing source that the module is rebuilding: it cleared the
+        // source first, so it reads back only bytes that it wrote.
         TB_CHECK_MSG(is_present(op_present, index) || index < K, "missing repair %u read", index);
+        if (!is_present(op_present, index) && index < K) {
+            for (unsigned n = 0; n < 4 && 4 * word + n < op_length; n++) {
+                TB_CHECK_MSG(written[index][4 * word + n], "byte %u of missing source %u read before it was written",
+                             4 * word + n, index);
+            }
+        }
         rd_data = tb::load_word(&slot[index][4 * word]);
     }
     if (wr && index < RS_M_MAX) {
@@ -73,6 +83,9 @@ static void step()
                 TB_CHECK_MSG(4 * word + n < op_length, "byte %u of symbol %u written, length %u", 4 * word + n,
                              index, op_length);
                 slot[index][4 * word + n] = (uint8_t)(wr_data >> (8 * n));
+                if (index < RS_K_MAX) {
+                    written[index][4 * word + n] = 1;
+                }
             }
         }
     }
@@ -92,6 +105,9 @@ static Outcome run_decode(uint64_t present, unsigned length, uint64_t restart_pr
 {
     op_length    = length;
     op_present   = present;
+    for (auto &bytes : written) {
+        bytes.assign(length, 0);
+    }
     reads        = 0;
     writes       = 0;
     top->present = present;
@@ -117,8 +133,10 @@ static Outcome run_decode(uint64_t present, unsigned length, uint64_t restart_pr
         TB_CHECK(top->busy || top->done);
     }
     TB_CHECK(top->busy);   // done is the last cycle of busy
-    bool ok = top->ok;
+    bool ok    = top->ok;
+    top->start = 1;   // ignored: the cycle of done is still busy
     step();
+    top->start = 0;
     TB_CHECK(!top->busy && !top->done);
     TB_CHECK_EQ(top->ok, ok);   // ok holds after done
     return {ok, cycles};
@@ -367,7 +385,7 @@ static void test_python_vectors()
     } else if (K == PYV_RS_22_16_K && R == PYV_RS_22_16_R) {
         check_vector(PYV_RS_22_16_LENGTH, &PYV_RS_22_16_SOURCE[0][0], &PYV_RS_22_16_REPAIR[0][0]);
     } else {
-        std::printf("    no vectors for K = %u, R = %u\n", K, R);
+        tb::skip("the Python has no vectors for this build's K and R");
     }
 }
 
@@ -529,7 +547,10 @@ static void test_idle_and_reset()
             step();
         }
         TB_CHECK(top->busy);
-        clock_->reset();
+        top->rst = 1;   // through step(), so that the memory takes what the module does meanwhile
+        step();
+        step();
+        top->rst = 0;
         top->eval();
         TB_CHECK(!top->busy && !top->done && !top->ok);
         idle_cycles(5, false);
@@ -551,7 +572,7 @@ static void test_every_loss_pattern()
     std::vector<uint8_t>  original[RS_K_MAX];
     std::vector<uint64_t> patterns;
     if (R < 3) {
-        std::printf("    R = %u: the tests of one loss and of two cover every pattern\n", R);
+        tb::skip("R < 3: the tests of one loss and of two cover every pattern");
         return;
     }
     if (M <= MAX_M_TO_LIST) {

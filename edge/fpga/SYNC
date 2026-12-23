@@ -8,7 +8,9 @@
 # `make fpga-sync` lists every module whose C file has changed since then.  After a module has been
 # brought up to date with its C, `edge/fpga/sync.sh record <rtl-file>` stores the current hashes.
 #
-# A module is listed once it is written.  ram.sv copies no C and is not listed.
+# A module is listed once it is written (`make fpga-sync` fails if one is not).  ram.sv copies no C
+# and is not listed.  Only .c files are listed: a change to a header that a module also copies from
+# (bytes.h) is not reported.
 
 edge/fpga/rtl/prim/gf256_pkg.sv  core/primitives/src/gf256.c  gf256_init, gf_mul_bitwise, gf_mul_add_row, gf_inv  b82315ea0ce1e588a518cb47c98790e200fd05bb
 edge/fpga/rtl/prim/gf256_pkg.sv  core/primitives/src/rs.c  rs_init (the Cauchy entry)  85ebaadc6c89ce82d2b2827ca9638541c97c153c
@@ -32,3 +34,4 @@ edge/fpga/rtl/wire/wire_seal.sv  edge/src/wire.c  wire_seal  687c4c9ed70b72d4b58
 edge/fpga/rtl/wire/wire_seal.sv  core/primitives/src/kdf.c  nonce_from_counter  043ffc25abcd26689d1190fc2632409893c92ff1
 edge/fpga/rtl/wire/wire_open.sv  edge/src/wire.c  wire_open  687c4c9ed70b72d4b5838aa34d71d9ce4eb42af3
 edge/fpga/rtl/wire/wire_open.sv  core/primitives/src/kdf.c  nonce_from_counter  043ffc25abcd26689d1190fc2632409893c92ff1
+edge/fpga/rtl/tx/tx_block.sv  edge/src/block.c  tx_block_begin, tx_block_set_source, tx_block_add_source  ab5ada220d5d1f56eee016ed97ba98fbcf49b62e

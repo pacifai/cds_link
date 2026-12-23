@@ -7,30 +7,28 @@
 // Use:       Pulse `init` with the key. Hand over the message in 16-byte blocks, one at a time:
 //            `block` with `block_valid`, while `block_ready` is high. Only the last block may
 //            hold fewer than 16 bytes (`block_bytes`). Then pulse `finish`. `done` pulses when
-//            `tag` holds the tag. A block takes 34 cycles and the finish 19.
+//            `tag` holds the tag. A block takes 34 cycles and the finish 19, whatever the key
+//            and the message are.
 // Copies:    core/primitives/src/poly1305.c: poly1305_init, absorb, poly1305_update,
 //            poly1305_final.
 // Spec:      PROTOCOL-edge.md 1 (RFC 8439).
-// Tested by: tb_poly1305.cpp: the RFC 8439 vectors, random inputs compared with the C function on
-//            the same inputs, and the handshake. tb_poly1305_ref.cpp: the same comparison with an
+// Tested by: tb_poly1305.cpp: the RFC 8439 vectors, random inputs compared with the C function,
+//            the handshake, the wipes and reset. tb_poly1305_ref.cpp: the same comparison with an
 //            independent core added (ref/README.md). aead_vectors.h, from the Python, through
 //            aead_chacha20poly1305.sv.
-// Differs:   - Framing. In the C, poly1305_update cuts the message into 16-byte blocks, with
-//              ctx->block and ctx->block_used. Here the caller does that: it hands over one block
-//              at a time. Only the last block before `finish` may be shorter than 16 bytes. A short
-//              block is padded and absorbed when it arrives, which is what poly1305_final does
-//              before its carries, and an assertion checks that no block follows it. Each block is
-//              copied into `absorb_block`, the C's ctx->block.
+// Differs:   - Framing. The C's poly1305_update cuts the message into 16-byte blocks, with
+//              ctx->block and ctx->block_used. Here the caller does that. A short last block is
+//              padded and absorbed when it arrives, which poly1305_final does before its carries;
+//              an assertion checks that no block follows it. Each block is copied into
+//              `absorb_block`, the C's ctx->block.
 //            - Multiplying. The 25 products of the C's absorb are computed one per cycle, in the
 //              C's order, and summed into d0..d4. The C's s1..s4 (r1 * 5 ... r4 * 5) are computed
 //              when a product needs them.
 //            - Carries. Each line of carries in absorb and in poly1305_final takes one cycle.
 //            - The tag. The C writes the tag to its caller's array. Here `tag` is an output
-//              register, kept until the next `finish` and cleared by a `wipe` pulse.
+//              register, kept until the next tag is stored, a `wipe` pulse or a reset.
 //            - Wiping. Where the C's secure_zero clears ctx, the RTL also clears its working
 //              registers (d, c, g, w, f), which in the C are local variables on the stack.
-//
-// Written: Phase 1 of docs/FPGA-PLAN-edge.md.
 
 module poly1305 (
     input  logic                                                clk,
@@ -49,9 +47,8 @@ module poly1305 (
 
     localparam int unsigned POLY1305_BLOCK_BYTES = cds_edge_pkg::POLY1305_BLOCK_BYTES;
 
-    // The sizes of the C's context, poly1305_t. The numbers r and h have 130 bits, and are kept as
-    // five limbs of 26 bits each: a limb is one piece of a long number, and limb n holds bits 26n to
-    // 26n + 25. s is four 32-bit words.
+    // The sizes of the C's context, poly1305_t. r and h are 130-bit numbers, kept as five limbs of
+    // 26 bits: limb n holds bits 26n to 26n + 25. s is four 32-bit words.
     typedef logic [2:0] limb_t;
     localparam limb_t LIMBS = 5;
     localparam int unsigned S_WORDS = 4;
@@ -127,9 +124,8 @@ module poly1305 (
     limb_t term;  // ABSORB_MULTIPLY: the product of h_term
     logic [1:0] word;  // FINAL_ADD_S: w_word
 
-    // The block as absorb reads it. A block of fewer than 16 bytes is padded as poly1305_final
-    // pads ctx->block: a byte of value 1 just after the last message byte, then zeros. That byte is
-    // the extra 1 bit of a short block.
+    // The block as absorb reads it. A short block is padded as poly1305_final pads ctx->block: a
+    // byte of value 1 after the last message byte (the short block's extra 1 bit), then zeros.
     // C: ctx->block[ctx->block_used++] = 1; then the memset of the rest to 0.
     logic [8*POLY1305_BLOCK_BYTES-1:0] padded_block;
     always_comb begin
@@ -151,10 +147,10 @@ module poly1305 (
     // C: d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3;
     // C: d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4;
     // C: d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0;
-    // The module computes one of these 25 products per cycle: `row` is the line and `term` the
-    // product within the line. In line d_row, h_term multiplies r_(row - term) if term <= row, and
-    // otherwise s_(row - term + 5) = r_(row - term + 5) * 5. The 3-bit index wraps to the right
-    // limb.
+    // `row` is the line and `term` the product within it. In line d_row, h_term multiplies
+    // r_(row - term) if term <= row, and otherwise s_(row - term + 5) = r_(row - term + 5) * 5;
+    // the 3-bit index wraps to that limb. A limb of h is below 2^27 and r * 5 below 2^29, so a
+    // line's five products fit 64 bits with room to spare.
     logic [31:0] multiplier;
     logic [63:0] product;
     always_comb begin
@@ -178,8 +174,8 @@ module poly1305 (
     assign sum_s = 64'(w[word]) + 64'(s[word]) + (word == 0 ? 64'(0) : f >> 32);
 
     // poly1305_final's choice between h and g = h - p, as two masks. select_g is all ones if g4 did
-    // not borrow, which means h >= p and g is the reduced value. Otherwise select_h is all ones.
-    // Masks are used, not a branch, so that the time does not depend on h.
+    // not borrow (h >= p, and g is the reduced value); otherwise select_h is. Masks, not a branch,
+    // so that nothing depends on h, as in the C.
     logic [31:0] select_g, select_h;
     assign select_g = (g[4] >> 31) - 1;
     assign select_h = ~select_g;
@@ -228,10 +224,9 @@ module poly1305 (
             case (state)
                 IDLE: begin
                     if (init) begin
-                        // poly1305_init. r is the first 16 bytes of the key, clamped, and read
-                        // directly into its five 26-bit limbs: each line takes 32 bits of the key
-                        // from a byte position, shifts the limb's first bit down to bit 0, and
-                        // masks. The masks are the clamp and the limb split combined.
+                        // poly1305_init. r is the first 16 bytes of the key, clamped, read into its
+                        // five limbs: each line takes 32 bits from a byte position, shifts the limb's
+                        // first bit down to bit 0, and masks (the clamp and the limb split combined).
                         // C: ctx->r[0] = (load_u32_le(key + 0))       & 0x3ffffff;
                         // C: ctx->r[1] = (load_u32_le(key + 3) >> 2)  & 0x3ffff03;
                         // C: ctx->r[2] = (load_u32_le(key + 6) >> 4)  & 0x3ffc0ff;
@@ -254,9 +249,8 @@ module poly1305 (
                         end
                         short_block_absorbed <= 0;
                     end else if (block_valid) begin
-                        // Take a block and start to absorb it. For a 16-byte block this is the
-                        // absorb(ctx, data, true) of poly1305_update. For a shorter last block it is
-                        // the absorb(ctx, ctx->block, false) of poly1305_final, on the padded block.
+                        // Take a block. A 16-byte block is poly1305_update's absorb(ctx, data, true);
+                        // a shorter last block is poly1305_final's absorb(ctx, ctx->block, false).
                         absorb_block         <= padded_block;
                         full_block           <= 32'(block_bytes) == POLY1305_BLOCK_BYTES;
                         short_block_absorbed <= 32'(block_bytes) != POLY1305_BLOCK_BYTES;
@@ -269,9 +263,8 @@ module poly1305 (
 
                 // absorb ----------------------------------------------------------------------
                 ABSORB_ADD: begin
-                    // h += m: the block is split into five 26-bit limbs and added to h limb by
-                    // limb. The top limb holds bits 104 and up, so the block's last three bytes fill
-                    // its bits 0 to 23, and the extra 1 bit of a full block (2^128) is its bit 24.
+                    // h += m, limb by limb. The top limb holds bits 104 and up: the block's last
+                    // three bytes, and in bit 24 the extra 1 bit of a full block (2^128).
                     // C: h0 += (load_u32_le(block + 0))       & LIMB_MASK;
                     // C: h1 += (load_u32_le(block + 3) >> 2)  & LIMB_MASK;
                     // C: h2 += (load_u32_le(block + 6) >> 4)  & LIMB_MASK;
@@ -287,9 +280,8 @@ module poly1305 (
                     state <= ABSORB_MULTIPLY;
                 end
                 ABSORB_MULTIPLY: begin
-                    // h * r: the 25 products, one per cycle (see `product` above). Product `term`
-                    // of line `row` is added into d[row]; the first product of a line replaces what
-                    // d[row] held before.
+                    // h * r: product `term` of line `row` (see `product` above) is added into
+                    // d[row]; a line's first product replaces what d[row] held.
                     // C: d_row = (uint64_t)h0 * ... + ... + (uint64_t)h4 * ...;
                     d[row] <= (term == 0) ? product : d[row] + product;
                     if (term == LIMBS - 1) begin
@@ -305,9 +297,8 @@ module poly1305 (
                     end
                 end
                 ABSORB_CARRY_D: begin
-                    // The partial carry, one sum per cycle from d0 to d4: the low 26 bits of the sum
-                    // become the limb of h, and the rest is carried into the next sum. The carry out
-                    // of d4 stays in c for the next state.
+                    // The partial carry, one sum per cycle from d0 to d4: the low 26 bits become the
+                    // limb of h, and the rest goes into the next sum. The carry out of d4 stays in c.
                     // C: c = (uint32_t)(d0 >> LIMB_BITS); h0 = (uint32_t)d0 & LIMB_MASK; d1 += c;
                     // C: ... the same for d1, d2 and d3 ...
                     // C: c = (uint32_t)(d4 >> LIMB_BITS); h4 = (uint32_t)d4 & LIMB_MASK;
@@ -321,14 +312,14 @@ module poly1305 (
                     end
                 end
                 ABSORB_WRAP: begin
-                    // The carry out of the top limb passes 2^130, so it comes back into the bottom
-                    // limb multiplied by 5.
+                    // The carry out of the top limb passes 2^130: it comes back at the bottom, times 5.
+                    // C: h0 += c * 5;
                     h[0]  <= h[0] + c * 5;
                     state <= ABSORB_CARRY_H0;
                 end
                 ABSORB_CARRY_H0: begin
-                    // That addition can take h0 past 26 bits: carry the excess into h1. The block is
-                    // now absorbed. h1 may keep a small excess, which the next block absorbs.
+                    // Carry h0's excess over 26 bits into h1, which may keep a small excess for the
+                    // next block or the finish to carry. The block is now absorbed.
                     // C: c = h0 >> LIMB_BITS; h0 &= LIMB_MASK; h1 += c;
                     c     <= h[0] >> LIMB_BITS;
                     h[0]  <= h[0] & LIMB_MASK;
@@ -408,7 +399,7 @@ module poly1305 (
                     state <= FINAL_SELECT;
                 end
                 FINAL_SELECT: begin
-                    // Keep g if h >= p, and h otherwise, by the two masks defined above.
+                    // Keep g if h >= p, and h otherwise (select_g and select_h above).
                     // C: h_n = (h_n & select_h) | (g_n & select_g);
                     for (int n = 0; n < 32'(LIMBS); n++) begin
                         h[n] <= (h[n] & select_h) | (g[n] & select_g);
@@ -416,8 +407,7 @@ module poly1305 (
                     state <= FINAL_REPACK;
                 end
                 FINAL_REPACK: begin
-                    // Repack the low 128 bits of h, held as 26-bit limbs, as four 32-bit words (the
-                    // C's w0 to w3, by the same four expressions).
+                    // The low 128 bits of h as four 32-bit words: the C's w0 to w3, by its expressions.
                     w[0]  <= h[0] | (h[1] << 26);
                     w[1]  <= (h[1] >> 6) | (h[2] << 20);
                     w[2]  <= (h[2] >> 12) | (h[3] << 14);
@@ -426,9 +416,8 @@ module poly1305 (
                     state <= FINAL_ADD_S;
                 end
                 FINAL_ADD_S: begin
-                    // tag = (h + s) mod 2^128: s is added one word per cycle, and each word's carry
-                    // goes into the next word. The carry out of the top word is dropped, which is
-                    // the "mod 2^128".
+                    // tag = (h + s) mod 2^128, one word per cycle; each word's carry goes into the
+                    // next, and the carry out of the top word is dropped (the "mod 2^128").
                     // C: f = (uint64_t)w0 + ctx->s[0];             w0 = (uint32_t)f;
                     // C: f = (uint64_t)w1 + ctx->s[1] + (f >> 32); w1 = (uint32_t)f;   and so on to w3
                     f       <= sum_s;
@@ -447,9 +436,8 @@ module poly1305 (
                     state <= FINAL_SECURE_ZERO;
                 end
                 FINAL_SECURE_ZERO: begin
-                    // Clear the key and everything computed from it. The C clears its context here.
-                    // The RTL clears its working registers as well, which in the C are locals left on
-                    // the stack.
+                    // Clear the key and everything computed from it: the C's context, and the working
+                    // registers, which in the C are locals left on the stack.
                     // C: secure_zero(ctx, sizeof *ctx);
                     for (int n = 0; n < 32'(LIMBS); n++) begin
                         r[n] <= 0;

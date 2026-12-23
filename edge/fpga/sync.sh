@@ -3,8 +3,9 @@
 # It reports which modules were checked against an older C file.  It changes no RTL and no C,
 # and it does not compare the RTL with the C: the testbenches do that (`make fpga-sim`).
 #
-#   sync.sh check             print each module whose C file has changed since it was checked;
-#                             exit 1 if any has (`make fpga-sync`; `make fpga-sim` does not run it)
+#   sync.sh check             print each module whose C file has changed since it was checked, and
+#                             each written module that copies C and has no line in SYNC; exit 1 if
+#                             there is any (`make fpga-sync`; `make fpga-sim` does not run it)
 #   sync.sh record RTL-FILE   store the current hashes of that module's C files in SYNC
 #
 # RTL-FILE is from the repository root (edge/fpga/rtl/prim/gf256_mul.sv) or from edge/fpga
@@ -15,6 +16,9 @@
 # is in a function that the module does not copy.  (The functions field of SYNC is for the reader;
 # the script does not use it.)  A C file that no longer exists also counts as changed.  `record`
 # checks nothing, so run it only after the module has been compared with the current C.
+#
+# A module is written once its header no longer says "Not yet written", and it copies C unless
+# its "Copies:" field begins "no C function".
 
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -44,6 +48,15 @@ check)
             changed=1
         fi
     done < "$manifest"
+    for rtl in $(set +f; echo edge/fpga/rtl/*/*.sv); do
+        grep -q '^// Copies:' "$rtl" || continue   # the generated package
+        grep -q '^// Copies: *no C function' "$rtl" && continue
+        grep -q 'Not yet written' "$rtl" && continue
+        if ! grep -q "^$rtl " "$manifest"; then
+            echo "not listed: $rtl is written and has no line in SYNC"
+            changed=1
+        fi
+    done
     if [ "$changed" -eq 0 ]; then
         echo "fpga sync: every module was last checked against the current C"
     fi

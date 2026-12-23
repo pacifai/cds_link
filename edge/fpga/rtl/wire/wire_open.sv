@@ -11,7 +11,9 @@
 //            TAG_BYTES bytes), and wait for `done`. Then read the symbol through the `opened_rd`
 //            port. If `ok` is 1 that port gives the symbol. If `ok` is 0 it gives zeros, as it
 //            does before the first packet, while the module is busy, and once the next packet
-//            has begun to arrive. `ok` keeps its value until the next `start`.
+//            has begun to arrive. `ok` is valid from `done` until the next `start`; before
+//            `done` it may change. Write no packet while the module is busy: such a write is
+//            not made.
 //            The symbol memory is connected to this module alone (the `symbol` port), so that
 //            no byte of a packet leaves it unless the packet authenticated.
 // Copies:    edge/src/wire.c: wire_open; core/primitives/src/kdf.c: nonce_from_counter;
@@ -37,8 +39,6 @@
 //            packet_header taken at start.
 //            key, packet_header and packet_tag are taken at start. The key and the tag are
 //            passed straight to the AEAD, which keeps its own copies and clears them at the end.
-//
-// Written: Phase 2 of docs/FPGA-PLAN-edge.md.
 
 module wire_open #(
     // The channel's packet size (the C's packet_bytes): by default that of the channel this end

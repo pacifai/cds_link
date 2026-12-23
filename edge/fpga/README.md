@@ -122,8 +122,9 @@ module, from `sim/tb_NAME.cpp`, and from the C files it compares with, which com
 
 Its output has the form of the C test programs:
 
-- `[PASS] name` or `[FAIL] name` for each test,
-- `N/M tests passed` at the end,
+- `[PASS] name` or `[FAIL] name` for each test, or `[SKIP] name` for a test that does not apply
+  to the build (for example, vectors of another size),
+- `N/M tests passed` at the end, with the number skipped; a program that ran no test fails,
 - `cycles: what = n` for each cycle count it measures.
 
 `sim/tb_common.h` has what the testbenches share: the clock and reset, the random generator, the
@@ -218,13 +219,19 @@ module works" describes the steps in plain words before the code that takes them
    - A constant that a standard defines and the C writes inside its source (for example the
      ChaCha20 constant words) is a named `localparam`, with the reference.
    - A literal may otherwise appear only where the copied C line has the same literal.
+   - Two widths are written as numbers: a length is 16 bits, as in the AEAD, and the address of a
+     memory word is 14 bits, which reaches every word of the longest packet a 16-bit length
+     allows.
 
 7. **One operation at a time.** No pipelining (one operation overlapping the next), no unrolled
    rounds (several passes of a loop in one cycle), and 32-bit datapaths.
 
 8. **Wiping.** Where the C calls `secure_zero`, the RTL clears the matching register. Where the
    C tells its caller to wipe an output, the module has a `wipe` input: a one-cycle pulse on it
-   clears that output.
+   clears that output. A reset clears every register that holds a key or a value computed from
+   one. It does not clear the words of a memory (`prim/ram.sv`): the module that owns a memory of
+   secrets must clear it after a reset, or let nothing read it until it is written again, as
+   `wire_open.sv` does. No module clears a memory yet; the diodes' top levels will.
 
 9. **Language subset.** The RTL is synthesizable SystemVerilog that Verilator, Vivado and Yosys,
    through its `yosys-slang` plug-in, all read. Yosys's own reader is not enough: it refuses package
@@ -250,7 +257,7 @@ the Makefile writes in `sim/obj/`:
 
 The table lists the modules written so far. For each it gives the C functions the module copies
 and the testbench that compares the two. The C files of the primitives are in
-`core/primitives/src`, and `wire.c` is in `edge/src`.
+`core/primitives/src`; `wire.c` and `block.c` are in `edge/src`.
 
 | Module | C functions it copies | Testbench | Status |
 | --- | --- | --- | --- |
@@ -270,6 +277,7 @@ and the testbench that compares the two. The C files of the primitives are in
 | `wire/symbol_parse.sv` | `wire.c`: `symbol_parse` | `tb_symbol_parse.cpp` | written |
 | `wire/wire_seal.sv` | `wire.c`: `wire_seal`; `kdf.c`: `nonce_from_counter` | `tb_wire_seal.cpp` | written |
 | `wire/wire_open.sv` | `wire.c`: `wire_open`; `kdf.c`: `nonce_from_counter` | `tb_wire_open.cpp` | written |
+| `tx/tx_block.sv` | `block.c`: `tx_block_begin`, `tx_block_set_source`, `tx_block_add_source` | `tb_tx_block.cpp` | written |
 
 The two Reed-Solomon modules are each built and tested twice. The link's two channels have
 different block sizes. By default `rs_encode_add.sv` is built at the block size of the channel
@@ -285,6 +293,14 @@ the channel it receives. The second builds are `symbol_make_rx`, `wire_seal_rx`,
 have a third build each, `wire_seal_py` and `wire_open_py`, at the size of the one packet that the
 Python reference sealed for the tests (a symbol of 64 bytes): there the module must produce, and
 open, the Python's bytes.
+
+`tx_block.sv` is built at the sizes of the channel this end sends, and as `tx_block_rx` at those of
+the channel the other end sends.
+
+Both channels' symbols are whole 32-bit words, and the C allows any size. So the modules that move
+a symbol a word at a time have one more build each, with a symbol one byte longer than the sent
+channel's, whose last word holds a single byte: `symbol_make_odd`, `symbol_parse_odd`,
+`wire_seal_odd`, `wire_open_odd` and `tx_block_odd`.
 
 ## Differences from the C
 
@@ -314,7 +330,7 @@ here. Most are of five kinds:
 - It runs one quarter round per cycle, counted by `i` and `quarter`.
 - Adding the initial state back takes one cycle.
 - `initial` is `initial_state`, because `initial` is a keyword.
-- `block` is an output register. It is held until the next start and cleared by `wipe`.
+- `block` is an output register. It is held until the next block is done and cleared by `wipe`.
 
 **`poly1305.sv`**
 
@@ -336,6 +352,8 @@ here. Most are of five kinds:
 - The two tags are compared all at once: `ct_equal`'s constant-time loop has no counterpart in
   hardware.
 - `tag` is a register. It is 0 after an open.
+- `ok` is valid from `done`. During an open it can rise before `done`, when the tags are found
+  equal, so a caller reads it at `done` or after.
 - The copies of the key and the received tag are cleared at the end.
 - One ChaCha20 block serves as both the keystream and `block0`.
 
@@ -393,6 +411,8 @@ here. Most are of five kinds:
 - One pass writes a word of the symbol in each cycle. In the C, the header, the data and the
   padding are written one after the other.
 - A word of the body that holds no data is not read. Bytes past `PAYLOAD_BYTES` are not written.
+- The module keeps four bytes of the body in a register and clears it at the end. The body
+  itself is the caller's to wipe, as in the C.
 - `type` is `symbol_type`, because `type` is a keyword.
 
 **`symbol_parse.sv`**
@@ -420,5 +440,16 @@ here. Most are of five kinds:
   packet in the memory authenticated. So a caller sees what the C's caller sees.
 - The read port also gives zeros before the first packet, while the module is busy, once a word
   of the next packet has been written, and for a word past the symbol.
+- A word of a packet written while the module is busy is not stored.
 - `packet_bytes` is the parameter `PACKET_BYTES`.
 - The AEAD reads the associated data from a copy of `packet_header` taken at start.
+
+**`tx_block.sv`**
+
+- The three C functions are one module, chosen by `op`.
+- The sources and the repairs are in two memories. In the C they are one array, `symbols[]`, and
+  row `K + i` of the C is row `i` of the repair memory.
+- The channel's `k`, `r` and `payload_bytes` are the parameters `K`, `R` and `PAYLOAD_BYTES`.
+- A reset clears `sources_added` and `key_rows`.
+- `tx_block_build` is not copied: only the tests call it.
+- `type` is `symbol_type`, because `type` is a keyword.

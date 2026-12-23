@@ -1,4 +1,4 @@
-# board/zcu106: the Phase 1 Vivado checks
+# board/zcu106: the Vivado checks
 
 Phase 1 of [docs/FPGA-PLAN-edge.md](../../../../docs/FPGA-PLAN-edge.md) ends with a check in Vivado of
 the transceiver clocks (decision 19). This folder holds that check, and a second one that builds each
@@ -80,7 +80,7 @@ network (MAC) address, so a new pod needs a new one. If you use 2026.1 or later,
 before the checks and explains how to get the licence; put the `.lic` file in `/workspace` and run it
 again. `bash runpod.sh hostid` prints the host ID for AMD's licence form.
 
-It avoids the problems met on the first try:
+What it handles:
 
 | Problem | What `runpod.sh` does |
 | --- | --- |
@@ -93,9 +93,8 @@ It avoids the problems met on the first try:
 | Vivado 2026.1 "cannot be launched because a valid license was not found" | It uses a `.lic` file in `/workspace`; without one, it stops before the checks and explains how to get a free Basic licence, or to use 2025.2 |
 | Vivado aborts a second after starting: "realloc(): invalid pointer", "Abnormal program termination (6)" | Its licence library lists devices through `libudev`, which aborts inside a container (systemd issue 19733). `udev_stub.py` builds a stand-in `libudev.so.1` in `/workspace/udev_stub/` that finds nothing, with the symbol versions Vivado's binaries ask for (read with `objdump`). It is preloaded, and the system's `libudev.so.1` is pointed at it, since a preload alone did not reach the licence library; `bash runpod.sh udev-restore` points it back |
 
-The steps below explain what it does, and how to do each by hand.
-
-This takes about two hours, most of it installing Vivado. The checks themselves take 30 to 90 minutes.
+The steps below explain what it does, and how to do each by hand. By hand they take about two hours,
+most of it installing Vivado.
 
 ### 1. Create the storage and the pod
 
@@ -135,9 +134,9 @@ df -h /workspace                   # should show about 200 GB free
 
 ### 3. Install Vivado
 
-1. On your Mac, sign in at AMD's download page and download the latest **AMD Unified Installer for
-   FPGAs & Adaptive SoCs: Linux Self Extracting Web Installer** (a `.bin` file of about 300 MB). AMD
-   asks for your name and address once, for export control.
+1. On your Mac, sign in at AMD's download page and download, for the release chosen above, the **AMD
+   Unified Installer for FPGAs & Adaptive SoCs: Linux Self Extracting Web Installer** (a `.bin` file of
+   about 300 MB). AMD asks for your name and address once, for export control.
 2. Copy it to the pod:
    ```sh
    scp -P PORT ~/Downloads/FPGAs_AdaptiveSoCs_Unified_*_Lin64.bin root@IP:/workspace/
@@ -171,8 +170,8 @@ df -h /workspace                   # should show about 200 GB free
    vivado -version
    ```
 
-Up to 2025.2, the free ML Standard edition covers the ZU7EV with no licence file. From 2026.1, even
-the free Basic tier needs a licence file: generate a "Vivado Basic Tier License" at
+For 2026.1 or later, which need a licence file (see "Which Vivado" above), generate a "Vivado Basic
+Tier License" at
 https://account.amd.com/en/forms/license/license-form.html, node-locked to the host ID that
 `bash runpod.sh hostid` prints, and set `XILINXD_LICENSE_FILE` to the file before running Vivado.
 
@@ -188,7 +187,7 @@ or copy it from the Mac, which also takes any changes not yet pushed:
 
 ```sh
 rsync -a -e "ssh -p PORT" --exclude 'sim/obj' --exclude '*.xcodeproj' --exclude 'test-logs' \
-    ~/Documents/githubs/cds_link/ root@IP:/workspace/cds_link/
+    PATH/TO/cds_link/ root@IP:/workspace/cds_link/
 ```
 
 ### 5. Run the checks
@@ -218,7 +217,7 @@ scp -P PORT root@IP:/workspace/cds_link/edge/fpga/board/zcu106/phase1_reports.tg
 ```
 
 Then stop the pod. The volume keeps Vivado for the next run, and costs a little while it is kept;
-delete it when Phase 1 is settled if you will not use Vivado again soon.
+delete it if you will not use Vivado again soon.
 
 ## If a step fails
 

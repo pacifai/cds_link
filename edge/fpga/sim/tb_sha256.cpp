@@ -305,8 +305,9 @@ static void test_back_to_back()
     TB_CHECK_BYTES(got, want, SHA256_DIGEST_BYTES);
 }
 
-// done is high for one cycle.  The digest is held through idle cycles, through init pulses that are
-// ignored, and through the words of the next hash.  wipe clears it.
+// done is high for one cycle, and in_ready stays low after a hash until the next init.  The digest
+// is held through idle cycles.  wipe clears it, and a wipe in the middle of a hash clears nothing
+// else.
 static void test_done_hold_and_wipe()
 {
     uint8_t message[70], got[SHA256_DIGEST_BYTES], want[SHA256_DIGEST_BYTES], zero[SHA256_DIGEST_BYTES] = {0};
@@ -365,9 +366,10 @@ static void test_reset_mid_hash()
             feed(message, sizeof message);
             top->finish = 1;
             top->eval();
-            while (!top->in_ready) {
+            for (int cycles = 0; !top->in_ready && cycles < 1000; cycles++) {
                 clock_->tick();
             }
+            TB_CHECK(top->in_ready);
             clock_->tick();
             top->finish = 0;
             clock_->ticks(5);
@@ -402,7 +404,11 @@ static void test_init_behavior()
         top->in_data  = tb::load_word(message + at);
         top->in_bytes = (uint8_t)n;
         top->eval();
-        while (!top->in_ready) {
+        for (int cycles = 0; !top->in_ready; cycles++) {
+            if (cycles > 1000) {
+                TB_CHECK_MSG(false, "in_ready never came");
+                return;
+            }
             top->init = 1;
             clock_->tick();
             top->init = 0;

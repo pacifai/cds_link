@@ -61,15 +61,21 @@ static void put64(const char *name, unsigned long long value, const char *commen
     line("longint unsigned", name, text, comment);
 }
 
-/* An HKDF label as a string (its first character in the top byte), then its length as NAME_BYTES. */
+/* An HKDF label with character i in bits 8*i +: 8, as hkdf_sha256.info takes it, then its length as
+ * NAME_BYTES.  The comment gives the label as text. */
 static void put_label(const char *name, const char *label, const char *comment)
 {
-    char type[32], text[64], length_name[64];
-    snprintf(type, sizeof type, "logic [%zu:0]", 8 * strlen(label) - 1);
-    snprintf(text, sizeof text, "\"%s\"", label);
-    line(type, name, text, comment);
+    char   type[32], text[2 * 64 + 16], note[128], length_name[64];
+    size_t length = strlen(label), at;
+    snprintf(type, sizeof type, "logic [%zu:0]", 8 * length - 1);
+    at = (size_t)snprintf(text, sizeof text, "%zu'h", 8 * length);
+    for (size_t i = length; i > 0; i--) {
+        at += (size_t)snprintf(text + at, sizeof text - at, "%02x", (unsigned char)label[i - 1]);
+    }
+    snprintf(note, sizeof note, "\"%s\" (%s)", label, comment);
+    line(type, name, text, note);
     snprintf(length_name, sizeof length_name, "%s_BYTES", name);
-    put(length_name, (unsigned long)strlen(label), "");
+    put(length_name, (unsigned long)length, "");
 }
 
 static void section(const char *title)
@@ -272,7 +278,7 @@ int main(int argc, char **argv)
     put("SNAPSHOT_BYTES_MAX", snapshot_bytes, "the largest snapshot");
     put("SNAPSHOT_SLOTS_MAX", snapshot_slots, "slots it takes to cross");
 
-    section("Key derivation (kdf.h)");
+    section("Key derivation (kdf.h).  A label has character i in bits 8*i +: 8, as hkdf_sha256.info takes it");
     put("KDF_KEY_BYTES", KDF_KEY_BYTES, "every key and secret");
     put("KDF_NONCE_BYTES", KDF_NONCE_BYTES, "4 zero bytes, then the counter");
     put_label("KDF_LABEL_ROOT", KDF_LABEL_ROOT, "kdf_root");

@@ -283,8 +283,7 @@ static void test_seal_open_round_trip()
 static void test_python_sealed_packet()
 {
     if (PAYLOAD_BYTES != sizeof PYV_AEAD_PLAINTEXT) {
-        std::printf("    not run: this build's symbol is %d bytes, the Python's %zu\n", PAYLOAD_BYTES,
-                    sizeof PYV_AEAD_PLAINTEXT);
+        tb::skip("this build's symbol does not have the size of the Python's");
         return;
     }
     static uint8_t packet[PACKET_BYTES + sizeof PYV_AEAD_PLAINTEXT];   // room for either size
@@ -423,6 +422,29 @@ static void test_reads_close()
     top->rst = 0;
     step();
     TB_CHECK(!top->busy && !top->done);
+    check_reads_as_zeros();
+
+    // A reset while the open decrypts, which is after the tag was found right: the memory then
+    // holds part of the symbol in the clear, ok is low, and nothing can be read.
+    write_packet_symbol(packet);
+    tb::set_bytes(top->key, key, 32);
+    tb::set_bytes(top->packet_header, packet, HEADER_BYTES);
+    tb::set_bytes(top->packet_tag, packet + OFFSET_CIPHERTEXT + PAYLOAD_BYTES, TAG_BYTES);
+    busy_writes = 0;
+    top->start  = 1;
+    step();
+    top->start = 0;
+    for (unsigned n = 0; busy_writes < 3 && n < OP_LIMIT; n++) {
+        step();
+    }
+    TB_CHECK_EQ(busy_writes, 3);
+    TB_CHECK(top->busy && !top->done);
+    TB_CHECK(std::memcmp(symbol_mem.data(), symbol, 8) == 0);   // decrypted bytes are in the memory
+    top->rst = 1;
+    step();
+    top->rst = 0;
+    step();
+    TB_CHECK(!top->busy && !top->done && !top->ok);
     check_reads_as_zeros();
 
     // The module still works after all that.

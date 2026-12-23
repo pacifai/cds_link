@@ -5,42 +5,35 @@
 // Use:       Pulse `init`. Hand over the message as 32-bit words: a word is taken in each cycle
 //            in which `in_valid` and `in_ready` are both high, and only the last word may hold
 //            fewer than four bytes (`in_bytes`). Then give `finish` while `in_ready` is high.
-//            `done` pulses when `digest` holds the digest. Timing, below, has the details.
+//            `done` pulses when `digest` holds the digest.
 // Copies:    core/primitives/src/sha256.c: compress, sha256_init, sha256_update, sha256_final.
 // Spec:      PROTOCOL-edge.md 2.2.
 // Tested by: tb_sha256.cpp: the FIPS 180-4 and NIST examples of test_sha256.c, random messages of
-//            many lengths compared with the C function on the same inputs, and the handshake.
+//            many lengths compared with the C function, the handshake, the wipe and reset.
 //            tb_sha256_ref.cpp: the same comparison with an independent core added (ref/README.md),
 //            and the cycle counts. kdf_vectors.h, from the Python, through hkdf_sha256.sv.
-// Differs:   - Input. The C takes the message through calls of sha256_update, each of any length.
-//              Here the message arrives as 32-bit words that hold 1 to 4 bytes each. Only the last
-//              word of a message may hold fewer than 4 bytes; an assertion checks this.
-//            - The block buffer. Every block passes through the block buffer. The C compresses
-//              whole blocks straight from the caller's data.
+// Differs:   - Input. The C's sha256_update takes any number of bytes. Here the message arrives
+//              as 32-bit words of 1 to 4 bytes, and an assertion checks that only the last is short.
+//            - The block buffer. Every block passes through it. The C compresses whole blocks
+//              straight from the caller's data.
 //            - The schedule. The C computes all 64 schedule words before the rounds. Here W[t] is
-//              computed in round t, and only the last 16 words are kept, the word of round t at
-//              index t % 16.
-//            - The length. The C computes bit_length first and stores it later. Here bit_length is
-//              not a register: total_bytes * 8 is computed at the point where it is stored. The
-//              result is the same, because total_bytes does not change between those two points of
-//              the C.
+//              computed in round t, and only the last 16 are kept, W[t] at index t % 16.
+//            - The length. The C's bit_length is not a register: total_bytes * 8 is computed where
+//              it is stored. total_bytes does not change in between, so the result is the same.
 //            - Names. The C's Sigma0, Sigma1, sigma0 and sigma1 are big_sigma0, big_sigma1,
-//              small_sigma0 and small_sigma1 here, because Verilator's lint rejects names that
-//              differ only in case.
-//            - Wiping. a to h and t are local variables on the stack in the C. Here they are
-//              registers, and they are cleared together with W after each block.
-// Timing:    - init. It starts a hash. It is taken in IDLE and in UPDATE. It is ignored while a
-//              block is being compressed and while the hash is being finished.
-//            - in_ready. It is high while the module can take words. A word is taken in a cycle in
-//              which in_valid and in_ready are both high, and finish is taken in a cycle in which
-//              finish and in_ready are both high. The caller must not give both in one cycle; an
-//              assertion checks this.
+//              small_sigma0 and small_sigma1: Verilator's lint rejects names that differ only in
+//              case.
+//            - Wiping. The C's locals a to h and t are registers here, cleared with W after each
+//              block.
+// Timing:    - init. It starts a hash, and is taken when no hash is running and while words are
+//              being taken (in_ready high). It is ignored while a block is compressed and while
+//              the hash is finished.
+//            - in_ready. High while the module can take a word or finish. The caller must not
+//              give both in one cycle; an assertion checks this.
 //            - A block. It takes 66 cycles to compress: 1 to load a to h, 64 for the rounds, and 1
-//              to add the result into the state.
-//            - done. It is high for one cycle, the first cycle in which digest holds the digest.
-//              digest keeps that value until the next done or a wipe.
-//
-// Written: Phase 1 of docs/FPGA-PLAN-edge.md.
+//              to add the result into the state. The time depends on the message's length only.
+//            - done. High for the first cycle in which digest holds the digest. digest keeps that
+//              value until the next done, a wipe or a reset.
 
 module sha256 (
     input  logic                                           clk,
@@ -118,11 +111,9 @@ module sha256 (
         return (value << bits) | (value >> (32 - bits));
     endfunction
 
-    // The six functions of FIPS 180-4 4.1.2, as the C writes them. The C's Sigma0 and sigma0 are
-    // big_sigma0 and small_sigma0 here (and so for 1), as the lint rejects names that differ only
-    // in case. FIPS 180-4 defines the four sigma functions with rotations to the right (ROTR) and
-    // shifts to the right (SHR). The C and the RTL rotate left by 32 minus the amount, which is the
-    // same rotation. Each trailing comment gives the FIPS form.
+    // The six functions of FIPS 180-4 4.1.2, as the C writes them. FIPS defines the four sigma
+    // functions with right rotations (ROTR) and right shifts (SHR); the C and the RTL rotate left
+    // by 32 minus the amount, which is the same. Each trailing comment gives the FIPS form.
     function automatic logic [31:0] Ch(input logic [31:0] x, input logic [31:0] y, input logic [31:0] z);
         return (x & y) ^ (~x & z);  // x chooses y or z
     endfunction
@@ -142,8 +133,8 @@ module sha256 (
         return rotl32(x, 15) ^ rotl32(x, 13) ^ (x >> 10);  // ROTR 17, 19, SHR 10
     endfunction
 
-    // load_u32_be and store_u32_be (bytes.h): four bytes, byte 0 in bits 7..0 (convention 3), as a
-    // big-endian number and back. Both reverse the order of the bytes.
+    // load_u32_be and store_u32_be (bytes.h): four bytes, byte 0 in bits 7..0, as a big-endian
+    // number and back. Both reverse the order of the bytes.
     function automatic logic [31:0] load_u32_be(input logic [31:0] source);
         return {source[7:0], source[15:8], source[23:16], source[31:24]};
     endfunction
@@ -160,11 +151,10 @@ module sha256 (
         return bytes;
     endfunction
 
-    // How the module works. SHA-256 takes the message in blocks of 64 bytes. It keeps a state of
-    // eight 32-bit words, which starts at the constants H0, and mixes each block into that state:
-    // this is "compressing" the block. At the end the message is padded (the byte 0x80, zeros, and
-    // the message's length in bits in the last eight bytes of a block), the padding is compressed
-    // too, and the state is then the digest.
+    // How the module works. SHA-256 keeps a state of eight 32-bit words, which starts at H0, and
+    // mixes the message into it 64 bytes at a time: "compressing" a block. At the end the message
+    // is padded (the byte 0x80, zeros, and the message's length in bits in the last eight bytes
+    // of a block), the padding is compressed too, and the state is the digest.
     //
     //   - UPDATE collects the words of the message in `block`, and has each full block compressed.
     //   - The three COMPRESS phases are the C's compress(): 66 cycles for a block, of which 64 are
@@ -172,9 +162,9 @@ module sha256 (
     //   - The four FINAL phases are sha256_final: the padding, one or two more compressions, the
     //     digest, and the clearing of the context.
     //
-    // The C calls compress() from three places. `after_compress` records which, so that the module
-    // goes on where the C would return. Each phase is one step of the C, and a comment that starts
-    // with "C:" gives the C lines that a step copies.
+    // The C calls compress() from three places; `after_compress` records where it returns. The
+    // "steps" of compress are the numbered comments in the C. A comment that starts with "C:"
+    // gives the C lines that a phase copies.
     typedef enum logic [3:0] {
         IDLE,            // no hash started, or the last one finished
         UPDATE,          // sha256_update: taking words
@@ -205,10 +195,9 @@ module sha256 (
 
     assign in_ready = phase == UPDATE;
 
-    // The values of round t of compress. W_t is the round's schedule word: in the first 16 rounds it
-    // is a word of the block, and after that it is computed from four earlier schedule words. Only
-    // the last 16 schedule words are kept, W[t] in W[t % 16], so W[4'(t-2)] is the C's W[t - 2].
-    // T1 and T2 are the two sums from which the round makes the new e and the new a.
+    // The values of round t of compress. W_t is the round's schedule word: a word of the block in
+    // the first 16 rounds, and then computed from four earlier schedule words. W[t] is kept in
+    // W[t % 16], so W[4'(t-2)] is the C's W[t - 2]. T1 and T2 give the new e and the new a.
     always_comb begin
         if (32'(t) < SCHEDULE_WORDS) begin
             W_t = load_u32_be(block[32*t+:32]);  // C: W[t] = load_u32_be(block + 4 * t);
@@ -240,7 +229,7 @@ module sha256 (
             digest                   <= 0;
             done                     <= 0;
         end else begin
-            // done is high for one cycle: FINAL_DIGEST sets it, and this line clears it again.
+            // done is high for one cycle: FINAL_DIGEST sets it, and this line clears it.
             done <= 0;
             if (init && (phase == IDLE || phase == UPDATE)) begin
                 // sha256_init: the state starts at H0, the block is empty and no bytes are counted.
@@ -302,11 +291,9 @@ module sha256 (
                     end
 
                     COMPRESS_ROUND: begin
-                        // One round: keep this round's schedule word, and move the working variables
-                        // one place along, with new values for e and a. These are the C's eight
-                        // assignments, from h = g to a = T1 + T2. The C makes them one after another,
-                        // in an order that never reads a variable it has already changed; here all
-                        // eight take effect together at the clock edge, with the same result.
+                        // One round: keep its schedule word, and make the C's eight assignments, from
+                        // h = g to a = T1 + T2. The C's order never reads a variable it has already
+                        // changed, so making all eight at the clock edge gives the same result.
                         W[4'(t)] <= W_t;
                         h        <= g;
                         g        <= f;
@@ -324,7 +311,7 @@ module sha256 (
                     end
 
                     COMPRESS_ADD: begin
-                        // compress, step 4: add the working variables into the state. Then clear what
+                        // compress, step 4: add the working variables into the state, clear what
                         // compress used, and return to the caller.
                         // C: state[0] += a; state[1] += b; state[2] += c; state[3] += d;
                         // C: state[4] += e; state[5] += f; state[6] += g; state[7] += h;
@@ -358,9 +345,8 @@ module sha256 (
                     end
 
                     FINAL_OVERFLOW: begin
-                        // The length needs the last eight bytes of a block. If fewer than eight are
-                        // left after the 0x80, fill this block with zeros and compress it; the length
-                        // then goes into one more block.
+                        // If fewer than eight bytes are left for the length after the 0x80, fill this
+                        // block with zeros and compress it; the length goes into one more block.
                         // C: if (ctx->block_used > SHA256_BLOCK_BYTES - 8) {
                         if (32'(block_used) > SHA256_BLOCK_BYTES - LENGTH_BYTES) begin
                             // C: memset(ctx->block + ctx->block_used, 0,
@@ -418,7 +404,7 @@ module sha256 (
                     default: ;  // IDLE: wait for init
                 endcase
             end
-            // A wipe pulse clears the digest, for a caller whose C wipes its copy (convention 8).
+            // C, in the caller: secure_zero of its copy of the digest.
             if (wipe) begin
                 digest <= 0;
             end

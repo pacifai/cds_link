@@ -1,5 +1,5 @@
 #!/bin/sh
-# run.sh -- the Phase 1 Vivado checks, one after another, each even when one before it failed:
+# run.sh -- the Vivado checks, one after another, each even when one before it failed:
 #
 #   1. clock_check.tcl same_quad    the two diodes' channels on the two SFP cages (quad 225)
 #   2. clock_check.tcl split_quad   the receive diode's channel moved to quad 226
@@ -11,7 +11,7 @@
 #   sh run.sh simplex         clock_check.tcl simplex: as 1, each core a transmitter alone or a receiver
 #                             alone.  Vivado 2026.1's wizard refuses that, so no other run includes it.
 #
-# Needs Vivado on PATH (source .../Vivado/<version>/settings64.sh first).  Everything goes to reports/,
+# Needs Vivado on PATH (source Vivado's settings64.sh first).  Everything goes to reports/,
 # packed at the end into phase1_reports.tgz, the one file to send back.
 
 set -u

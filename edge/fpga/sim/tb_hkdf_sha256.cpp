@@ -139,7 +139,9 @@ static uint64_t rtl_hkdf(const Call &c, uint8_t okm[OKM_BYTES], bool garbage = t
     }
     TB_CHECK(top->busy);   // busy includes the cycle of done
     tb::get_bytes(okm, top->okm, OKM_BYTES);
+    top->start = 1;   // ignored: the cycle of done is still busy
     clock_->tick();
+    top->start = 0;
     TB_CHECK(!top->busy);
     TB_CHECK(!top->done);
     uint8_t held[OKM_BYTES];
@@ -370,10 +372,10 @@ static void test_hold_and_wipe()
     top->start = 1;
     clock_->tick();
     top->start = 0;
-    while (!top->done) {
+    for (int cycles = 0; !top->done; cycles++) {
         tb::get_bytes(held, top->okm, OKM_BYTES);
-        if (std::memcmp(held, first, OKM_BYTES) != 0) {
-            TB_CHECK_MSG(false, "okm changed before done");
+        if (std::memcmp(held, first, OKM_BYTES) != 0 || cycles > 10000) {
+            TB_CHECK_MSG(false, "okm changed before done, or done never came");
             break;
         }
         clock_->tick();
@@ -388,15 +390,21 @@ static void test_hold_and_wipe()
     tb::get_bytes(held, top->okm, OKM_BYTES);
     TB_CHECK_BYTES(held, zero, OKM_BYTES);
 
-    // A wipe in the middle of a call.
+    // A wipe in the middle of a call, with okm holding the output of the call before.
+    rtl_hkdf(b, second);
     set_inputs(a, true);
     top->start = 1;
     clock_->tick();
     top->start = 0;
     clock_->ticks(300);
+    tb::get_bytes(held, top->okm, OKM_BYTES);
+    TB_CHECK_BYTES(held, second, OKM_BYTES);
     top->wipe = 1;
     clock_->tick();
     top->wipe = 0;
+    TB_CHECK(top->busy);
+    tb::get_bytes(held, top->okm, OKM_BYTES);
+    TB_CHECK_BYTES(held, zero, OKM_BYTES);
     TB_UNTIL(*clock_, top->done, 10000);
     tb::get_bytes(held, top->okm, OKM_BYTES);
     TB_CHECK_BYTES(held, PYV_KDF_ROOT, 32);
@@ -408,7 +416,7 @@ static void test_hold_and_wipe()
 // first.  Then a reset in the middle of a call, after which the next call must be right.
 static void test_back_to_back_and_reset()
 {
-    uint8_t got[OKM_BYTES];
+    uint8_t got[OKM_BYTES], zero[OKM_BYTES] = {0};
     rtl_hkdf(root_call(PYV_KDF_PSK, PYV_KDF_RUN_ID, PYV_KDF_STATIC_SS), got);
     TB_CHECK_BYTES(got, PYV_KDF_ROOT, 32);
     rtl_hkdf(packet_key_call(PYV_KDF_ROOT, ZERO32), got);   // rtl_hkdf leaves it one cycle after done
@@ -421,6 +429,8 @@ static void test_back_to_back_and_reset()
     clock_->ticks(200);
     clock_->reset();
     TB_CHECK(!top->busy);
+    tb::get_bytes(got, top->okm, OKM_BYTES);
+    TB_CHECK_BYTES(got, zero, OKM_BYTES);   // reset clears okm, which held the last call's output
     check_cleared();
     rtl_hkdf(packet_key_call(PYV_KDF_ROOT, PYV_KDF_S), got);
     TB_CHECK_BYTES(got, PYV_KDF_PACKET_KEY, 32);

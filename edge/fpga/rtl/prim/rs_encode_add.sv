@@ -8,26 +8,23 @@
 //            K sources of a block, the repairs are complete.
 // Use:       The caller clears the repairs before the first source of a block. For each source
 //            it pulses `start` with `j` (which source) and `length` (the bytes in a symbol), and
-//            waits for `done`. The source and the repairs are in memories outside the module.
+//            waits for `done`. The source and the repairs are in memories outside the module,
+//            with the timing of ram.sv: a word arrives in the cycle after its read enable.
 // Copies:    core/primitives/src/rs.c: rs_init, rs_encode_add; core/primitives/src/gf256.c:
 //            gf_mul_add_row.
 // Spec:      PROTOCOL-edge.md 1, 5.2.
 // Tested by: tb_rs_encode_add.cpp: rs_vectors.h, from the Python; random inputs compared with the
-//            C function on the same inputs, source by source and against rs_encode.
+//            C function, source by source and against rs_encode; the handshake and reset.
 // Timing:    Each 32-bit word of a repair takes two cycles: one to read the source word and the
 //            repair word, one to write the repair word back. The time depends only on j, K, R and
 //            length, never on the bytes.
-// Differs:   rs_init's check of k and r is a check at elaboration. Its matrix C is not stored:
-//            the entry C[i][j] is computed when it is needed, by gf256_pkg::rs_cauchy, from the
-//            same formula.
-//            rs_encode's memset of the repairs is not here: the caller clears the repairs
-//            before it adds the first source of a block.
-//            gf_mul_add_row works on a 32-bit word at a time, four bytes in one step. Bytes of
-//            the last word past `length` are read but not written (their strobes are off), so
-//            their values do not matter and do not change.
-//            j and length are taken at start and held, as the C's arguments are.
-//
-// Written: Phase 1 of docs/FPGA-PLAN-edge.md.
+// Differs:   - rs_init's check of k and r is a check at elaboration. Its matrix C is not stored:
+//              gf256_pkg::rs_cauchy computes the entry C[i][j] when it is needed.
+//            - rs_encode's memset of the repairs is the caller's.
+//            - gf_mul_add_row works on a 32-bit word, four bytes in one step. Bytes of the last
+//              word past `length` are read but not written (their strobes are off), so their
+//              values do not matter and do not change.
+//            - j and length are taken at start and held, as the C's arguments are.
 
 module rs_encode_add #(
     parameter int unsigned K = cds_edge_pkg::TX_K,  // rs->k: source symbols per block
@@ -38,8 +35,8 @@ module rs_encode_add #(
 ) (
     input  logic                   clk,
     input  logic                   rst,
-    input  logic                   start,
-    input  logic [     J_BITS-1:0] j,            // which source, 0 to K - 1
+    input  logic                   start,        // one-cycle pulse, ignored while busy
+    input  logic [     J_BITS-1:0] j,            // which source, 0 to K - 1; K and up: nothing is added
     input  logic [           15:0] length,       // bytes per symbol
     output logic                   busy,
     output logic                   done,
@@ -57,8 +54,8 @@ module rs_encode_add #(
     output logic [           31:0] rep_wr_data
 );
 
-    // The check of k and r that rs_init makes when the C starts, made here when the design is built:
-    // a K or R outside the limits stops the build.
+    // rs_init's check of k and r, made when the design is built: a K or R outside the limits stops
+    // the build.
     // C: if (k < 1 || k > RS_K_MAX || m < k || m - k > RS_R_MAX) return false;
     if (K < 1 || K > cds_edge_pkg::RS_K_MAX || R > cds_edge_pkg::RS_R_MAX) begin : g_rs_init_check
         $error("rs_encode_add: K must be 1 to RS_K_MAX and R at most RS_R_MAX, as rs_init requires");
@@ -71,12 +68,12 @@ module rs_encode_add #(
     localparam logic [J_BITS-1:0] k = J_BITS'(K);
     localparam logic [I_BITS-1:0] r = I_BITS'(R);
 
-    // How the module works. It takes the repairs one at a time (the C's loop over i). For each one
-    // it first computes the eight multiples of the coefficient C[i][j], in one cycle. It then goes
-    // through the symbol a 32-bit word (four bytes) at a time, two cycles per word: one cycle to
-    // read the source word and the repair word, and one to write the repair word back with the
-    // source's share added. Each state below is one of these steps, with the C that it copies.
-    // Elsewhere, a comment that starts with "C:" gives the C line that an RTL line copies.
+    // How the module works. It takes the repairs one at a time (the C's loop over i). For each it
+    // computes the eight multiples of the coefficient C[i][j], in one cycle, and then goes through
+    // the symbol a 32-bit word at a time: one cycle to read the source word and the repair word,
+    // and one to write the repair word back with the source's share added. The trailing comments
+    // in the list of states are the C's lines. Elsewhere, a comment that starts with "C:" gives
+    // the C line that an RTL line copies.
     typedef enum logic [2:0] {
         S_IDLE,       // waiting for start
         S_CHECK_J,    // if (j >= rs->k) return;
@@ -101,7 +98,7 @@ module rs_encode_add #(
             case (state)
                 S_IDLE: begin
                     if (start) begin
-                        // Keep j and length for the whole operation, as the C's arguments are kept.
+                        // Hold j and length for the whole operation.
                         j_r <= j;
                         length_r <= length;
                         state <= S_CHECK_J;
@@ -123,8 +120,7 @@ module rs_encode_add #(
                     end
                 end
                 S_MULTIPLES: begin
-                    // The eight multiples of this repair's coefficient, C[i][j]. S_WRITE uses them for
-                    // every byte of the symbol.
+                    // The eight multiples of this repair's coefficient, C[i][j], for S_WRITE.
                     // C: gf_mul_add_row(repair[i], source, rs->C[i][j], length): its first loop.
                     multiple <= gf256_pkg::gf_multiples(gf256_pkg::rs_cauchy(K, 32'(i), 32'(j_r)));
                     b <= 0;  // C: for (size_t b = 0; b < length; b++)
@@ -136,15 +132,14 @@ module rs_encode_add #(
                     end
                 end
                 S_READ: begin
-                    // The read. In this state the outputs below address both memories, and the
-                    // source word and the repair word arrive in the next cycle.
+                    // Read the source word and the repair word (the outputs below). They arrive in
+                    // the next cycle.
                     // C: uint8_t x = src[b]
                     state <= S_WRITE;
                 end
                 S_WRITE: begin
-                    // The write. In this state the outputs below hold the new repair word and write
-                    // it. Then move on four bytes: to the next word, or to the next repair after the
-                    // last word.
+                    // Write the new repair word (the outputs below). Then move on four bytes: to the
+                    // next word, or after the last word to the next repair.
                     // C: dest[b] ^= product; and b++, for four bytes.
                     b <= b + 17'(WORD_BYTES);
                     if (b + 17'(WORD_BYTES) < 17'(length_r)) begin

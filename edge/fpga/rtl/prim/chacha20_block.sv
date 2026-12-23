@@ -4,26 +4,23 @@
 //            64-byte block that looks random to anyone without the key. The AEAD XORs such
 //            blocks with the message to encrypt it, and takes the Poly1305 key from one.
 // Use:       Pulse `start` with the key, the counter and the nonce. `done` pulses 82 cycles
-//            later, and `block` then holds the 64 bytes until the next start or a `wipe`.
+//            later, and `block` then holds the 64 bytes until the next block is done, a `wipe`
+//            or a reset. The time is the same for every input.
 // Copies:    core/primitives/src/chacha20.c: chacha20_block.
 // Spec:      PROTOCOL-edge.md 1 (RFC 8439).
 // Tested by: tb_chacha20_block.cpp: the RFC 8439 vectors, random inputs compared with the C
-//            function on the same inputs, and the handshake. tb_chacha20_block_ref.cpp: the same
+//            function, the handshake, the wipes and reset. tb_chacha20_block_ref.cpp: the same
 //            comparison with an independent core added (ref/README.md). aead_vectors.h, from the
 //            Python, through aead_chacha20poly1305.sv.
-// Differs:   - Names. The C's array `initial` is `initial_state` here, because `initial` is a
-//              keyword in SystemVerilog.
-//            - Rounds. The C's ten double rounds are done at one quarter round per cycle. Two
-//              counters keep the place: `i`, the C's loop index, and `quarter`, which says which of
-//              the loop's eight QUARTER_ROUND lines comes next.
-//            - The last loop. The C adds the initial state back and stores the 16 words in one
-//              loop. Here that loop is one cycle.
+// Differs:   - Names. The C's array `initial` is `initial_state`: `initial` is a SystemVerilog
+//              keyword.
+//            - Rounds. One quarter round per cycle. `i` is the C's loop index, and `quarter` says
+//              which of the loop's eight QUARTER_ROUND lines comes next.
+//            - The last loop. The C's loop that adds the initial state and stores the 16 words is
+//              one cycle.
 //            - The output. The C writes the block to its caller's array. Here `block` is an output
-//              register that keeps its value until the next start. A `wipe` pulse clears it; this
-//              is for the callers whose C wipes its copy of the block (block0 in compute_tag, and
-//              the keystream in chacha20_xor).
-//
-// Written: Phase 1 of docs/FPGA-PLAN-edge.md.
+//              register, and a `wipe` pulse clears it where the caller's C wipes its copy (block0
+//              in compute_tag, the keystream in chacha20_xor).
 
 module chacha20_block (
     input  logic                                            clk,
@@ -49,11 +46,9 @@ module chacha20_block (
     localparam logic [31:0] CONSTANT2 = 32'h79622d32;
     localparam logic [31:0] CONSTANT3 = 32'h6b206574;
 
-    // How the module works. The cipher's state is 16 words of 32 bits. The module fills them from
-    // the constant, the key, the counter and the nonce, mixes them in 20 rounds, and adds the
-    // starting values back. A round is four quarter rounds, and a quarter round mixes four of the
-    // 16 words. The C does all of this in one call; the module takes one clock cycle for each
-    // quarter round:
+    // How the module works. The cipher's state is 16 words of 32 bits: the constant, the key, the
+    // counter and the nonce. Twenty rounds mix them, and the starting values are added back. A
+    // round is four quarter rounds, and a quarter round mixes four of the 16 words:
     //
     //     IDLE         waits for start, and then loads the 16 words
     //     ROUNDS       80 cycles: one quarter round in each
@@ -79,10 +74,10 @@ module chacha20_block (
         return (value << shift) | (value >> (32 - shift));
     endfunction
 
-    // Which four of the 16 words this cycle's quarter round mixes. Seen as a square of four rows of
-    // four words, numbered 0 to 15 row by row, the first four quarter rounds each mix one column
-    // and the last four each mix one diagonal. The order is that of the eight QUARTER_ROUND lines
-    // in the C's loop, and each trailing comment gives that line's arguments.
+    // Which four of the 16 words this cycle's quarter round mixes. With the words as a square of
+    // four rows, numbered 0 to 15 row by row, the first four quarter rounds each mix a column and
+    // the last four a diagonal. The order is that of the eight QUARTER_ROUND lines in the C's
+    // loop; each trailing comment gives that line's arguments.
     logic [3:0] index_a, index_b, index_c, index_d;
     always_comb begin
         case (quarter)
@@ -99,10 +94,8 @@ module chacha20_block (
         endcase
     end
 
-    // The quarter round itself, the C's macro QUARTER_ROUND(a, b, c, d). It takes the four chosen
-    // words and gives their new values in a, b, c and d. It has four steps, each of them an add, an
-    // XOR and a rotation, which are the four lines of the macro, written here one statement per
-    // line. All of it is combinational: the new values are ready within the cycle.
+    // The C's macro QUARTER_ROUND(a, b, c, d), one statement per line: the new values of the four
+    // chosen words, ready within the cycle.
     logic [31:0] a, b, c, d;
     always_comb begin
         a = x[index_a];
@@ -137,18 +130,15 @@ module chacha20_block (
                 x[w]             <= 0;
             end
         end else begin
-            // A wipe pulse clears the output. It stands for the secure_zero with which the C's
-            // caller clears its copy of the block.
+            // C, in the caller: secure_zero of its copy of the block.
             if (wipe) begin
                 block <= 0;
             end
             case (state)
                 IDLE: begin
                     if (start) begin
-                        // Load the 16 starting words into both arrays: four words of the constant,
-                        // eight of the key, the counter, and three of the nonce. Taking 32 bits of
-                        // `key` or `nonce` at a time is the C's load_u32_le, by the byte order of
-                        // convention 3.
+                        // Load the 16 starting words into both arrays. Byte i of `key` and of
+                        // `nonce` is in bits 8*i +: 8, so taking 32 bits is the C's load_u32_le.
                         // C: initial[0..3] = the constant; initial[4 + i] = load_u32_le(key + 4 * i);
                         // C: initial[12] = counter; initial[13 + i] = load_u32_le(nonce + 4 * i);
                         // C: memcpy(x, initial, sizeof x);
@@ -176,9 +166,8 @@ module chacha20_block (
                     end
                 end
                 ROUNDS: begin
-                    // One quarter round: store the four mixed words, and move on to the next
-                    // quarter round. After the eighth, one pass of the C's loop is complete, and
-                    // after the tenth pass the rounds are over.
+                    // Store the four mixed words. The eighth quarter round ends a pass of the C's
+                    // loop, and the tenth pass ends the rounds.
                     // C: for (int i = 0; i < 10; i++) { QUARTER_ROUND(...) x 8 }
                     x[index_a] <= a;
                     x[index_b] <= b;
@@ -193,9 +182,9 @@ module chacha20_block (
                     end
                 end
                 ADD_INITIAL: begin
-                    // Add each starting word to its mixed word, and store the 16 sums as the 64
-                    // bytes of the block. Without this addition the rounds could be run backward
-                    // from the block. Then clear both arrays, as the C does.
+                    // The block is the 16 sums of a mixed word and its starting word. (Without the
+                    // addition the rounds could be run backward from the block.) Then clear both
+                    // arrays.
                     // C: store_u32_le(block + 4 * i, x[i] + initial[i]);
                     // C: secure_zero(x, sizeof x); secure_zero(initial, sizeof initial);
                     for (int w = 0; w < STATE_WORDS; w++) begin

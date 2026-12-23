@@ -4,6 +4,6 @@
 //            rx_window_next, deliver.
 // Spec:      PROTOCOL-edge.md 4.2 step 5.
 // Tested by: the test_block cases; compared with the C function on the same inputs; the
-//            theorems of Window.lean and Replay.lean, proved on the RTL (level 4).
+//            theorems of Window.lean and Replay/Receiver.lean, proved on the RTL (level 4).
 //
 // Not yet written: Phase 2 of docs/FPGA-PLAN-edge.md.

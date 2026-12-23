@@ -9,39 +9,36 @@
 //            lengths and, to open, the tag received. When `done` pulses, a seal has left the
 //            ciphertext in the message memory and the tag in `tag`. An open gives ok = 1 and
 //            the plaintext in the memory if the tags were equal, or ok = 0 and the memory
-//            untouched if they were not.
+//            untouched if they were not. Read `ok` only from `done` on: in an open it rises
+//            when the tags are found equal, before the message is decrypted.
+// Timing:    The cycles depend on the two lengths and, in an open, on whether the tags were
+//            equal (a refused open does not decrypt), and on nothing else.
 // Copies:    core/primitives/src/chacha20poly1305.c: compute_tag, chacha20poly1305_seal,
 //            chacha20poly1305_open; core/primitives/src/chacha20.c: chacha20_xor.
 // Spec:      PROTOCOL-edge.md 1 (RFC 8439).
-// Tested by: the RFC 8439 vectors; aead_vectors.h, from the Python; random inputs compared with
-//            the C function on the same inputs.
+// Tested by: tb_aead_chacha20poly1305.cpp: the RFC 8439 vectors; aead_vectors.h, from the Python;
+//            random inputs compared with the C functions; forgeries; resets; the cycle counts.
 // Note:      Each diode has its own instance.
-// Differs:   - Where the data is. The message is in a memory outside the module, and it is
-//              encrypted or decrypted in place, as when the C is called with plaintext ==
-//              ciphertext. The associated data is read from a second memory.
+// Differs:   - Where the data is. The message is in a memory outside the module, and is encrypted
+//              or decrypted in place, as when the C is called with plaintext == ciphertext. The
+//              associated data is read from a second memory. Both have the timing of ram.sv: a
+//              word arrives in the cycle after its read enable.
 //            - Bytes past the ends. In the last word of the associated data and of the message, the
 //              bytes past aad_len and past length are taken as zeros (the padding), whatever the
-//              memory holds there, and they are never written. Words that lie wholly past the ends
-//              are not read.
+//              memory holds there, and are never written. Words wholly past the ends are not read.
 //            - Lengths. They are 16 bits wide, so the C's check `length > AEAD_MESSAGE_BYTES_MAX`
-//              cannot fail and has no counterpart here.
+//              cannot fail and has no counterpart.
 //            - Copies of the inputs. The inputs are sampled at start. The copies of the key and of
 //              tag_in are cleared at the end.
-//            - Blocks for Poly1305. In compute_tag, the C passes the data to poly1305_update, which
-//              cuts it into 16-byte blocks with ctx->block. Here this module builds those blocks
-//              from the memories: the associated data and the ciphertext, each with its zero
-//              padding, and then the two lengths.
-//            - The tag comparison. The C compares the two tags with a constant-time loop
-//              (ct_equal). Here the 128 bits of the two tags are compared at once, so the loop has
-//              no counterpart.
-//            - The tag output. The tag is the output register `tag`. It is zero after an open,
-//              because the C wipes `expected`. The copy inside poly1305 is wiped as soon as it has
-//              been taken.
-//            - The keystream. chacha20_xor's keystream and compute_tag's block0 are one register
-//              here, the output of the single chacha20_block. It is wiped at each point where the C
-//              wipes either of them.
-//
-// Written: Phase 1 of docs/FPGA-PLAN-edge.md.
+//            - Blocks for Poly1305. The C's poly1305_update cuts the data into 16-byte blocks. Here
+//              this module builds those blocks from the memories: the associated data and the
+//              ciphertext, each with its zero padding, and then the two lengths.
+//            - The tag comparison. The C's constant-time loop (ct_equal) has no counterpart: the
+//              128 bits of the two tags are compared at once.
+//            - The tag output. `tag` is an output register. It is zero after an open, because the
+//              C wipes `expected`. The copy inside poly1305 is wiped as soon as it has been taken.
+//            - The keystream. chacha20_xor's keystream and compute_tag's block0 are one register,
+//              the output of the one chacha20_block, wiped wherever the C wipes either.
 
 module aead_chacha20poly1305 (
     input  logic                                        clk,
@@ -55,7 +52,7 @@ module aead_chacha20poly1305 (
     input  logic [  8*cds_edge_pkg::AEAD_TAG_BYTES-1:0] tag_in,       // open: the received tag
     output logic                                        busy,
     output logic                                        done,
-    output logic                                        ok,           // seal: 1; open: the tag matched
+    output logic                                        ok,           // at done. seal: 1; open: tags equal
     output logic [  8*cds_edge_pkg::AEAD_TAG_BYTES-1:0] tag,          // seal: the tag; open: 0
     // The associated data, read only.
     output logic                                        aad_rd_en,
@@ -80,9 +77,8 @@ module aead_chacha20poly1305 (
     // How the module works. It runs three functions of the C as one sequence of states.
     //
     //   - chacha20_xor (the XOR states) encrypts or decrypts the message in place. For every 64
-    //     bytes it has the ChaCha20 block make a block of keystream (counters 1, 2, ...), and XORs
-    //     the keystream into the message a word at a time: one cycle to read a word and one to
-    //     write it back.
+    //     bytes it gets a block of keystream from the ChaCha20 block (counters 1, 2, ...), and XORs
+    //     it into the message a word at a time: one cycle to read a word and one to write it back.
     //   - compute_tag (the TAG states) computes the tag. The Poly1305 key is the first 32 bytes of
     //     ChaCha20 block 0. Poly1305 is then given the associated data, the ciphertext and the two
     //     lengths, in 16-byte blocks; the first two are each padded with zeros to a whole number
@@ -309,9 +305,8 @@ module aead_chacha20poly1305 (
                     state <= XOR_WRITE;
                 end
                 XOR_WRITE: begin
-                    // Write the word back, XORed with the keystream (msg_wr_en, and msg_wr_data
-                    // above). Then go to the next word of this block of keystream, or after its last
-                    // word to the next block.
+                    // Write the word back, XORed with the keystream (msg_wr_en, msg_wr_data). Then
+                    // the next word of this block of keystream, or after its last word the next block.
                     // C: out[offset + i] = in[offset + i] ^ keystream[i];   and offset += take;
                     if (WORD_BYTES * (32'(word) + 1) < take) begin
                         word  <= word + 1;
@@ -322,11 +317,10 @@ module aead_chacha20poly1305 (
                     end
                 end
                 XOR_SECURE_ZERO: begin
-                    // Wipe the keystream (chacha_wipe). An open ends here, with success. A seal goes
-                    // on to compute the tag.
+                    // Wipe the keystream (chacha_wipe). An open ends here; a seal goes on to the tag.
                     // C: secure_zero(keystream, sizeof keystream);
                     if (open_q) begin
-                        ok    <= 1;  // C: return true;
+                        ok    <= 1;  // C: return true;   (ok is already 1, from OPEN_COMPARE)
                         state <= DONE;
                     end else begin
                         // C, seal: compute_tag(key, nonce, aad, aad_len, ciphertext, length, tag);
@@ -359,10 +353,9 @@ module aead_chacha20poly1305 (
                     state  <= TAG_AAD_LOOP;
                 end
                 TAG_AAD_LOOP: begin
-                    // The associated data, 16 bytes at a time. Four words are read into mac_block
-                    // (TAG_AAD_READ and TAG_AAD_TAKE, once for each word), and the block is handed to
-                    // Poly1305 (TAG_AAD_UPDATE). Bytes past aad_len count as zeros, which is the C's
-                    // second update, of the zero padding.
+                    // The associated data, 16 bytes at a time: four words are read into mac_block
+                    // (TAG_AAD_READ and TAG_AAD_TAKE for each), and the block goes to Poly1305
+                    // (TAG_AAD_UPDATE). Bytes past aad_len count as zeros: the C's second update.
                     // C: poly1305_update(&mac, aad, aad_len);
                     // C: poly1305_update(&mac, zeros, (16 - aad_len % 16) % 16);
                     word <= 0;
@@ -460,22 +453,20 @@ module aead_chacha20poly1305 (
 
                 // chacha20poly1305_seal and chacha20poly1305_open ----------------------------
                 SEAL_TAG: begin
-                    // Seal: the tag is the output. The C's poly1305_final writes it into the caller's
-                    // array. Here it is copied from Poly1305's register, which is then wiped
-                    // (mac_wipe).
+                    // Seal: the tag is the output, copied from Poly1305's register, which is then
+                    // wiped (mac_wipe). The C's poly1305_final writes it into the caller's array.
                     tag   <= mac_tag;
                     ok    <= 1;
                     state <= DONE;
                 end
                 OPEN_COMPARE: begin
-                    // Open: compare the tag computed with the tag received. All 128 bits are compared
-                    // at once, so the C's loop, which compares in constant time, has no counterpart.
+                    // Open: compare the tag computed with the tag received, all 128 bits at once.
                     // C: bool ok = ct_equal(expected, tag, AEAD_TAG_BYTES);
                     ok    <= mac_tag == tag_in_q;
                     state <= OPEN_SECURE_ZERO;
                 end
                 OPEN_SECURE_ZERO: begin
-                    // Wipe the tag computed (mac_wipe). If the tags were equal, decrypt. If not, stop,
+                    // Wipe the tag computed (mac_wipe). Decrypt if the tags were equal; if not, stop
                     // and leave the message as it is.
                     // C: secure_zero(expected, sizeof expected);
                     if (ok) begin

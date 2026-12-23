@@ -66,23 +66,41 @@ static uint64_t rtl_finish(uint8_t tag[16])
     TB_CHECK(!top->block_ready);
     uint64_t cycles = 1 + TB_UNTIL(*clock_, top->done, STEP_LIMIT);
     tb::get_bytes(tag, top->tag, POLY1305_TAG_BYTES);
+
+    // The module is not ready in the cycle of done: an init given in it is ignored.  (If it were
+    // taken, the callers' check_context_cleared would find the key in r and s.)
+    uint8_t ignored_key[32];
+    std::memset(ignored_key, 0xa5, sizeof ignored_key);
+    tb::set_bytes(top->key, ignored_key, POLY1305_KEY_BYTES);
+    top->init = 1;
     clock_->tick();
+    top->init = 0;
     TB_CHECK(!top->done);
     TB_CHECK(top->block_ready);
     return cycles;
 }
 
-// The context, which the C clears with secure_zero, is zero after finish.  These are Verilator's
-// internal names for r, s and h.
+// The context, which the C clears with secure_zero, is zero after finish, and so are the working
+// registers, which are computed from it.  These are Verilator's internal names: it keeps r, s, h, d
+// and w as arrays and splits g into five words.
+#define G(n) top->rootp->poly1305__DOT__g__BRA__##n##__KET__
 static void check_context_cleared()
 {
+    const auto    *root = top->rootp;
+    const uint32_t g[5] = {G(0), G(1), G(2), G(3), G(4)};
     for (int n = 0; n < 5; n++) {
-        TB_CHECK_EQ(top->rootp->poly1305__DOT__r[n], 0);
-        TB_CHECK_EQ(top->rootp->poly1305__DOT__h[n], 0);
+        TB_CHECK_EQ(root->poly1305__DOT__r[n], 0);
+        TB_CHECK_EQ(root->poly1305__DOT__h[n], 0);
+        TB_CHECK_EQ(root->poly1305__DOT__d[n], 0);
+        TB_CHECK_EQ(g[n], 0);
     }
     for (int n = 0; n < 4; n++) {
-        TB_CHECK_EQ(top->rootp->poly1305__DOT__s[n], 0);
+        TB_CHECK_EQ(root->poly1305__DOT__s[n], 0);
+        TB_CHECK_EQ(root->poly1305__DOT__w[n], 0);
+        TB_CHECK_EQ(root->poly1305__DOT__absorb_block[n], 0);
     }
+    TB_CHECK_EQ(root->poly1305__DOT__c, 0);
+    TB_CHECK_EQ(root->poly1305__DOT__f, 0);
 }
 
 // Computes the tag of a whole message with the RTL: 16-byte blocks, then a shorter last block if
@@ -337,12 +355,19 @@ static void test_handshake()
     top->block_bytes = 16;
     clock_->tick();
     top->block_valid = 0;
+    uint8_t other_key[32], other_block[16];
+    rng.fill(other_key, sizeof other_key);
+    rng.fill(other_block, sizeof other_block);
+    tb::set_bytes(top->key, other_key, 32);
+    tb::set_bytes(top->block, other_block, 16);
     for (int n = 0; n < 5; n++) {
         TB_CHECK(!top->block_ready);
-        top->finish = 1;   // ignored: not ready
+        top->init        = n % 3 == 0;   // each is ignored: not ready
+        top->block_valid = n % 3 == 1;
+        top->finish      = n % 3 == 2;
         clock_->tick();
     }
-    top->finish = 0;
+    idle();
     TB_UNTIL(*clock_, top->block_ready, STEP_LIMIT);
     clock_->ticks(3);
     TB_CHECK(!top->done);
@@ -370,6 +395,9 @@ static void test_handshake()
     tb::get_bytes(got, top->tag, 16);
     TB_CHECK_BYTES(got, zeros, 16);
     check_context_cleared();
+
+    // The tag after the reset is right.
+    check_vs_c(key, msg, sizeof msg, rng);
 }
 
 int main(int argc, char **argv)

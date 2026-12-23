@@ -12,8 +12,6 @@
 // Timing:    Combinational: only wires, with no logic that depends on the inputs' values.
 // Differs:   Combinational, so it has no clock or reset: `out` follows the inputs in the same
 //            cycle. `out` is a signal of HEADER_BYTES bytes, not a buffer in a memory.
-//
-// Written: Phase 2 of docs/FPGA-PLAN-edge.md.
 
 module wire_pack_header (
     input  logic [8*cds_edge_pkg::RUN_ID_BYTES-1:0] run_id,   // the sender's run id

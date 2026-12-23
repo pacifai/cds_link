@@ -1,5 +1,5 @@
-// tb_gf256_mul.cpp -- rtl/prim/gf256_mul.sv against the C in core/primitives/src/gf256.c and the
-// Python's tables in gf256_vectors.h.
+// tb_gf256_mul.cpp -- rtl/prim/gf256_mul.sv, the GF(2^8) multiply (combinational, so no clock),
+// against the C in core/primitives/src/gf256.c and the Python's tables in gf256_vectors.h.
 
 #include "Vgf256_mul.h"
 #include "tb_common.h"

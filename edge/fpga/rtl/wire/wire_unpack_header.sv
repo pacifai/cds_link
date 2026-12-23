@@ -20,8 +20,6 @@
 //            packet_bytes is the parameter PACKET_BYTES, fixed when the design is built.
 //            The C leaves `header` untouched when it rejects a packet. Here header_run_id and
 //            header_counter always hold the bytes of `packet`.
-//
-// Written: Phase 2 of docs/FPGA-PLAN-edge.md.
 
 module wire_unpack_header #(
     // The channel's packet size (the C's packet_bytes): by default that of the channel this end

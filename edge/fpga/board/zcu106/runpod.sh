@@ -1,5 +1,5 @@
 #!/bin/bash
-# runpod.sh -- the Phase 1 Vivado checks on a RunPod pod, in one command:
+# runpod.sh -- the Vivado checks on a RunPod pod, in one command:
 #
 #   bash runpod.sh [INSTALLER.bin]
 #
@@ -92,7 +92,7 @@ license_file() {
 #
 # udev_stub.py builds a stand-in libudev.so.1 that finds nothing, with the SONAME and the symbol
 # versions that Vivado's binaries ask for (read from them with objdump).  It is preloaded, and the
-# system's libudev.so.1 is pointed at it as well, since a preload alone did not reach the licence
+# system's libudev.so.1 is pointed at it as well, since a preload alone does not reach the licence
 # library.  The real library stays on disk: `ls -l /lib/x86_64-linux-gnu/libudev.so.1*` shows it, and
 # runpod.sh puts the link back if asked (bash runpod.sh udev-restore).  The pod is disposable, and
 # nothing else on it uses libudev.  Returns 1 if the stand-in cannot be built.

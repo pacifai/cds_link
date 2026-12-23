@@ -1,11 +1,12 @@
 // tb_aead_chacha20poly1305.cpp -- rtl/prim/aead_chacha20poly1305.sv against chacha20poly1305_seal
 // and chacha20poly1305_open in core/primitives/src/chacha20poly1305.c, called in place: the RFC
 // 8439 vectors, the Python's packet (aead_vectors.h), random cases, forgeries, garbage past the
-// ends, the handshake, and the wipes.
+// ends, the handshake, the wipes, a reset during a seal and during an open's decryption, and the
+// cycle counts, which must depend only on the two lengths and on whether an open is refused.
 //
-// The two memories are modeled here with the timing of rtl/prim/ram.sv. After a cycle in which
+// The two memories are modeled here with the timing of rtl/prim/ram.sv.  After a cycle in which
 // rd_en is high, rd_data is the word at that cycle's address, and it keeps that value until the
-// next read. A write replaces the bytes that its strobes select.
+// next read.  A write replaces the bytes that its strobes select.
 
 #include <cstring>
 #include <vector>
@@ -152,13 +153,16 @@ static Result rtl_aead(bool open, const uint8_t key[32], const uint8_t nonce[12]
     }
     TB_CHECK_MSG(top->done, "no done after %llu cycles", (unsigned long long)cycles);
     TB_CHECK(top->busy);
-    top->start   = 0;
     result.ok     = top->ok;
     result.cycles = cycles;
     tb::get_bytes(result.tag, top->tag, 16);
 
-    // done is high for one cycle; ok and tag are held while the module is idle.
+    // done is high for one cycle; ok and tag are held while the module is idle.  The cycle of done is
+    // the last busy cycle, so a start in it (given here half the time, with the changed inputs) is
+    // ignored like any other start while busy.
+    top->start = rng.below(2);
     step();
+    top->start = 0;
     TB_CHECK(!top->done);
     TB_CHECK(!top->busy);
     step();
@@ -181,22 +185,40 @@ static Result rtl_aead(bool open, const uint8_t key[32], const uint8_t nonce[12]
     return result;
 }
 
-// Everything that the C wipes is zero at the end: the ChaCha20 block (block0 and the keystream), Poly1305's
-// tag (the C's `expected`, and the module's copy of the seal tag), and the module's copies of
-// the key and the received tag.  These are Verilator's internal names (cipher.block, mac.tag).
+// Everything that the C wipes is zero at the end: the ChaCha20 block (block0 and the keystream) and
+// the cipher's working state, Poly1305's context (r and s, the one-time key, and h) and its tag (the
+// C's `expected`, and the module's copy of the seal tag), and the module's copies of the key and the
+// received tag.  These are Verilator's internal names (cipher.block, mac.tag).
 static void check_wiped()
 {
     const auto *root = top->rootp;
     for (int w = 0; w < 16; w++) {
         TB_CHECK_EQ(root->aead_chacha20poly1305__DOT__cipher__DOT__block[w], 0);
+        TB_CHECK_EQ(root->aead_chacha20poly1305__DOT__cipher__DOT__x[w], 0);
+    }
+    for (int n = 0; n < 5; n++) {
+        TB_CHECK_EQ(root->aead_chacha20poly1305__DOT__mac__DOT__r[n], 0);
+        TB_CHECK_EQ(root->aead_chacha20poly1305__DOT__mac__DOT__h[n], 0);
     }
     for (int w = 0; w < 4; w++) {
+        TB_CHECK_EQ(root->aead_chacha20poly1305__DOT__mac__DOT__s[w], 0);
         TB_CHECK_EQ(root->aead_chacha20poly1305__DOT__mac__DOT__tag[w], 0);
         TB_CHECK_EQ(root->aead_chacha20poly1305__DOT__tag_in_q[w], 0);
     }
     for (int w = 0; w < 8; w++) {
         TB_CHECK_EQ(root->aead_chacha20poly1305__DOT__key_q[w], 0);
     }
+}
+
+// Holds rst high for two cycles.  The memories go on acting on the module's outputs meanwhile, as
+// ram.sv does: its words are not reset.
+static void reset_module()
+{
+    top->rst = 1;
+    step();
+    step();
+    top->rst = 0;
+    top->eval();
 }
 
 // Seals in place with the C.
@@ -418,8 +440,8 @@ static void test_garbage_past_the_ends()
 }
 
 // The handshake: busy is high from the cycle after start; a start while busy is ignored (rtl_aead
-// gives such pulses); done is high for one cycle; ok and tag are held until the next start; the tag
-// is zero after an open; and what reset clears.
+// gives such pulses, in the cycle of done too); done is high for one cycle; ok and tag are held
+// until the next start; the tag is zero after an open; and what reset clears.
 static void test_handshake()
 {
     tb::Rng rng(36);
@@ -473,12 +495,134 @@ static void test_handshake()
         step();
     }
     TB_CHECK(top->busy);
-    clock_->reset();
+    reset_module();
     TB_CHECK(!top->busy);
     TB_CHECK(!top->ok);
     tb::get_bytes(held, top->tag, 16);
     TB_CHECK_BYTES(held, zeros, 16);
     check_wiped();
+
+    // The operations after the reset are right.
+    random_case(sizeof aad, sizeof pt, rng);
+}
+
+// A reset while an open is decrypting, which is after the tag was found right.  The module returns
+// to idle with ok low and everything wiped, and the operations that follow are right.  (The message
+// memory, which is the caller's, is then part plaintext and part ciphertext.)
+static void test_reset_during_decrypt()
+{
+    tb::Rng        rng(38);
+    uint8_t        key[32], nonce[12], aad[32], tag[16], held[16], zeros[16] = {0};
+    static uint8_t ct[300];
+    rng.fill(key, sizeof key);
+    rng.fill(nonce, sizeof nonce);
+    rng.fill(aad, sizeof aad);
+    rng.fill(ct, sizeof ct);
+    c_seal(key, nonce, aad, sizeof aad, ct, sizeof ct, tag);
+
+    mem_fill(aad_mem, GARBAGE_RANDOM, rng);
+    mem_fill(msg_mem, GARBAGE_RANDOM, rng);
+    mem_store(aad_mem, aad, sizeof aad);
+    mem_store(msg_mem, ct, sizeof ct);
+    cur_aad_len = sizeof aad;
+    cur_length  = sizeof ct;
+    top->open   = 1;
+    tb::set_bytes(top->key, key, 32);
+    tb::set_bytes(top->nonce, nonce, 12);
+    tb::set_bytes(top->tag_in, tag, 16);
+    top->aad_len = sizeof aad;
+    top->length  = sizeof ct;
+    top->start   = 1;
+    step();
+    top->start = 0;
+
+    // An open writes the message only while it decrypts: wait for its third write.
+    int      writes = 0;
+    uint64_t cycles = 0;
+    while (writes < 3 && cycles++ < OP_LIMIT) {
+        writes += top->msg_wr_en;
+        step();
+    }
+    TB_CHECK_EQ(writes, 3);
+    TB_CHECK(top->busy);
+    reset_module();
+    TB_CHECK(!top->busy);
+    TB_CHECK(!top->done);
+    TB_CHECK(!top->ok);
+    tb::get_bytes(held, top->tag, 16);
+    TB_CHECK_BYTES(held, zeros, 16);
+    check_wiped();
+
+    random_case(sizeof aad, sizeof ct, rng);
+}
+
+// Constant time: the cycles of an operation depend on the two lengths and on whether an open
+// succeeds, and on nothing else: not on the key, the nonce, the associated data or the message, and
+// for a refused open not on where the packet differs from a genuine one.
+static void test_constant_time()
+{
+    tb::Rng        rng(39);
+    const size_t   aad_len = 32, length = 208;
+    uint64_t       seal_cycles = 0, open_cycles = 0, refuse_cycles = 0;
+    static uint8_t pt[MAX_BYTES], ct[MAX_BYTES], buf[MAX_BYTES];
+    for (int n = 0; n < 12; n++) {
+        uint8_t key[32], nonce[12], aad[32], tag[16];
+        if (n < 2) {   // all zeros, then all ones
+            std::memset(key, n == 0 ? 0x00 : 0xff, sizeof key);
+            std::memset(nonce, n == 0 ? 0x00 : 0xff, sizeof nonce);
+            std::memset(aad, n == 0 ? 0x00 : 0xff, sizeof aad);
+            std::memset(pt, n == 0 ? 0x00 : 0xff, length);
+        } else {
+            rng.fill(key, sizeof key);
+            rng.fill(nonce, sizeof nonce);
+            rng.fill(aad, sizeof aad);
+            rng.fill(pt, length);
+        }
+        std::memcpy(ct, pt, length);
+        Result seal = rtl_aead(false, key, nonce, aad, aad_len, ct, length, nullptr, GARBAGE_RANDOM, rng);
+        std::memcpy(tag, seal.tag, 16);
+        std::memcpy(buf, ct, length);
+        Result open = rtl_aead(true, key, nonce, aad, aad_len, buf, length, tag, GARBAGE_RANDOM, rng);
+        TB_CHECK(open.ok);
+        TB_CHECK_BYTES(buf, pt, length);
+        if (n == 0) {
+            seal_cycles = seal.cycles;
+            open_cycles = open.cycles;
+        }
+        TB_CHECK_EQ(seal.cycles, seal_cycles);
+        TB_CHECK_EQ(open.cycles, open_cycles);
+
+        // Forgeries: the tag wrong in its first byte, in its last byte and in every byte; the
+        // ciphertext wrong in its first and in its last byte; the associated data wrong.
+        for (int forgery = 0; forgery < 6; forgery++) {
+            uint8_t bad_tag[16], bad_aad[32];
+            std::memcpy(bad_tag, tag, 16);
+            std::memcpy(bad_aad, aad, sizeof aad);
+            std::memcpy(buf, ct, length);
+            switch (forgery) {
+                case 0: bad_tag[0] ^= 0x01; break;
+                case 1: bad_tag[15] ^= 0x80; break;
+                case 2:
+                    for (int i = 0; i < 16; i++) {
+                        bad_tag[i] = (uint8_t)~bad_tag[i];
+                    }
+                    break;
+                case 3: buf[0] ^= 0x01; break;
+                case 4: buf[length - 1] ^= 0x80; break;
+                default: bad_aad[rng.below(sizeof bad_aad)] ^= 0x10; break;
+            }
+            Result refused = rtl_aead(true, key, nonce, bad_aad, aad_len, buf, length, bad_tag, GARBAGE_RANDOM, rng);
+            TB_CHECK_MSG(!refused.ok, "forgery %d opened", forgery);
+            if (n == 0 && forgery == 0) {
+                refuse_cycles = refused.cycles;
+            }
+            TB_CHECK_EQ(refused.cycles, refuse_cycles);
+        }
+        if (tb::checks_failed > 10) {
+            return;
+        }
+    }
+    TB_CHECK(refuse_cycles < open_cycles);   // a refused open stops before the decryption
 }
 
 // Reports the cycle counts for one packet: to seal it, to open it, and to refuse a forgery of it.
@@ -529,6 +673,8 @@ int main(int argc, char **argv)
     tb::run("test_random_vs_c", test_random_vs_c);
     tb::run("test_garbage_past_the_ends", test_garbage_past_the_ends);
     tb::run("test_handshake", test_handshake);
+    tb::run("test_reset_during_decrypt", test_reset_during_decrypt);
+    tb::run("test_constant_time", test_constant_time);
     tb::run("test_cycles", test_cycles);
     top->final();
     delete clock_;

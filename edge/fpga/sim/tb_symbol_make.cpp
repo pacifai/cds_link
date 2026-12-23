@@ -74,9 +74,9 @@ static void step()
 }
 
 // Runs one symbol_make(type, length) on the memories; returns the cycles from the one after the
-// start pulse to the one of done, both included.  After the start pulse the two inputs are given garbage, which the module
-// must not see.  If `restart` is set, a second start pulse is given while the module is busy, which
-// it must ignore.
+// start pulse to the one of done, both included.  After the start pulse the two inputs are given
+// garbage, which the module must not see.  If `restart` is set, a second start pulse is given while
+// the module is busy, which it must ignore.
 static uint64_t run_make(uint8_t type, unsigned length, bool restart = false)
 {
     op_length        = length;

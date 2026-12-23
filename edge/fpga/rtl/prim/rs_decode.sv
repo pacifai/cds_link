@@ -6,38 +6,35 @@
 // Use:       Put the symbols that arrived in the symbol memory, each in its own slot. Pulse
 //            `start` with `present` (one bit per symbol: 1 if it arrived) and `length` (the
 //            bytes in a symbol). When `done` pulses, `ok` is 1 if the block was rebuilt, and
-//            each missing source is then in its slot. `ok` is 0 if fewer than K symbols arrived.
+//            each missing source is then in its slot. `ok` is 0 if fewer than K symbols arrived;
+//            the memory is then untouched. The memory has the timing of ram.sv: a word arrives
+//            in the cycle after its read enable.
 // Copies:    core/primitives/src/rs.c: rs_init, rs_decode, invert, copy_source;
 //            core/primitives/src/gf256.c: gf_mul_add_row, gf_inv.
 // Spec:      PROTOCOL-edge.md 1, 5.2.
 // Tested by: tb_rs_decode.cpp: rs_vectors.h, from the Python; random inputs compared with the C
-//            function on the same inputs: every loss of one or two symbols, random losses of up
-//            to R, and more than R.
+//            function: every loss of one or two symbols, random losses of up to R, and more than
+//            R; the handshake and reset.
 // Timing:    The matrix steps take one cycle per entry. Each 32-bit word of a rebuilt source
 //            takes three cycles per term: read the word of the received symbol, read the word of
 //            the source being rebuilt, write that word back. The time depends on which symbols
 //            are present and on length, never on the bytes.
-// Differs:   The decode is in place, as when the C is called with out[j] the slot of symbol j:
-//            copy_source then copies nothing, so received sources are not touched.
-//            The C's array `use` is `use_symbol`, because `use` is a keyword in SystemVerilog.
-//            The C's matrix `M` is `matrix`, because M is the parameter, the C's rs->m.
-//            The matrix is in registers, not in a memory: it holds the code's coefficients,
-//            which are public, and no symbol byte. It is K rows of 2K bytes, and use_symbol K
-//            entries, where the C sizes both for RS_K_MAX.
-//            rs_init's check of k and r is a check at elaboration. Its matrix C is not stored:
-//            an entry is computed when it is needed, by gf256_pkg::rs_cauchy.
-//            invert multiplies with gf_mul_bitwise where the C uses gf_mul (by tables); the
-//            products are the same. Its row swap is one step per column, with no variable t.
-//            gf_mul_add_row works on a 32-bit word at a time, four bytes in one step, and the
-//            memset on a word at a time. Bytes of the last word past `length` are not written
-//            (their strobes are off), so their values do not matter and do not change.
-//            The symbol memory has one address for reading and writing, so a word of
-//            gf_mul_add_row takes three cycles: the source word and the destination word are
-//            read one after the other.
-//            present (the C's symbol[i] != NULL) and length are taken at start and held, as
-//            the C's arguments are. ok is the C's return value.
-//
-// Written: Phase 1 of docs/FPGA-PLAN-edge.md.
+// Differs:   - In place. The decode is as when the C is called with out[j] the slot of symbol j:
+//              copy_source then copies nothing, so received sources are not touched.
+//            - Names. The C's array `use` is `use_symbol` (`use` is a SystemVerilog keyword), and
+//              its matrix `M` is `matrix` (M is the parameter, the C's rs->m).
+//            - The matrix is in registers, not in a memory: it holds the code's coefficients,
+//              which are public, and no symbol byte. It is K rows of 2K bytes, and use_symbol K
+//              entries, where the C sizes both for RS_K_MAX.
+//            - rs_init's check of k and r is a check at elaboration. Its matrix C is not stored:
+//              gf256_pkg::rs_cauchy computes an entry when it is needed.
+//            - invert multiplies with gf_mul_bitwise where the C uses gf_mul (by tables); the
+//              products are the same. Its row swap is one step per column, with no variable t.
+//            - gf_mul_add_row and the memset work on a 32-bit word at a time. Bytes of the last
+//              word past `length` are not written (their strobes are off), so their values do not
+//              matter and do not change.
+//            - present (the C's symbol[i] != NULL) and length are taken at start and held, as
+//              the C's arguments are. ok is the C's return value.
 
 module rs_decode #(
     parameter  int unsigned K          = cds_edge_pkg::RX_K,             // rs->k: source symbols per block
@@ -47,12 +44,12 @@ module rs_decode #(
 ) (
     input  logic                  clk,
     input  logic                  rst,
-    input  logic                  start,
+    input  logic                  start,        // one-cycle pulse, ignored while busy
     input  logic [         M-1:0] present,      // bit i: symbol i was received (symbol[i] != NULL)
     input  logic [          15:0] length,       // bytes per symbol
     output logic                  busy,
     output logic                  done,
-    output logic                  ok,           // the C's return value
+    output logic                  ok,           // the C's return value, from done to the next start
     // The symbols of the block, read and written through one address, never both in one cycle.
     output logic                  sym_rd_en,
     output logic                  sym_wr_en,
@@ -63,8 +60,8 @@ module rs_decode #(
     output logic [          31:0] sym_wr_data
 );
 
-    // The check of k and r that rs_init makes when the C starts, made here when the design is built:
-    // a K, R or M outside the limits stops the build.
+    // rs_init's check of k and r, made when the design is built: a K, R or M outside the limits
+    // stops the build.
     // C: if (k < 1 || k > RS_K_MAX || m < k || m - k > RS_R_MAX) return false;
     if (K < 1 || K > cds_edge_pkg::RS_K_MAX || R > cds_edge_pkg::RS_R_MAX || M != K + R)
     begin : g_rs_init_check
@@ -156,8 +153,7 @@ module rs_decode #(
             case (state)
                 S_IDLE: begin
                     if (start) begin
-                        // Keep present and length for the whole operation, as the C's arguments are
-                        // kept.
+                        // Hold present and length for the whole operation.
                         present_r <= (cds_edge_pkg::RS_M_MAX + 1)'(present);
                         length_r <= length;
                         ok <= 0;
@@ -169,8 +165,7 @@ module rs_decode #(
 
                 // --- rs_decode: choose use[] ------------------------------------------------------
                 S_CHOOSE: begin
-                    // Go through the symbols in order, one per cycle, and note the first K that are
-                    // present.
+                    // One symbol per cycle, in order: note the first K that are present.
                     if (i < m && found < k) begin
                         if (present_r[i]) begin  // C: if (symbol[i] != NULL)
                             use_symbol[found] <= i;  // C: use[found++] = i;
@@ -348,8 +343,7 @@ module rs_decode #(
                     end
                 end
                 S_MEMSET: begin
-                    // Clear the slot, one word per cycle: the outputs below write zeros to word b / 4
-                    // of symbol `row`.
+                    // Clear the slot, one word per cycle (the outputs below).
                     // C: memset(dest, 0, length);
                     if (b + 17'(WORD_BYTES) < 17'(length_r)) begin
                         b <= b + 17'(WORD_BYTES);
@@ -367,8 +361,7 @@ module rs_decode #(
                     end
                 end
                 S_MULTIPLES: begin
-                    // The eight multiples of this term's coefficient, which is entry [row][t] of the
-                    // inverse.
+                    // The eight multiples of this term's coefficient, entry [row][t] of the inverse.
                     // C: gf_mul_add_row(dest, symbol[use[t]], M[row][k + t], length): its first loop.
                     multiple <= gf256_pkg::gf_multiples(matrix[row][K+32'(t)]);
                     b <= 0;  // C: for (size_t b = 0; b < length; b++)
@@ -392,8 +385,8 @@ module rs_decode #(
                     state <= S_WRITE;
                 end
                 S_WRITE: begin
-                    // The write. In this state the outputs below hold the new word and write it. Then
-                    // move on four bytes: to the next word, or to the next term after the last word.
+                    // Write the new word (the outputs below). Then move on four bytes: to the next
+                    // word, or after the last word to the next term.
                     // C: dest[b] ^= product; and b++, for four bytes.
                     b <= b + 17'(WORD_BYTES);
                     if (b + 17'(WORD_BYTES) < 17'(length_r)) begin

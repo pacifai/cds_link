@@ -42,7 +42,11 @@ static uint64_t rtl_block(const uint8_t key[32], uint32_t counter, const uint8_t
     uint64_t cycles = 1 + TB_UNTIL(*clock_, top->done, BLOCK_LIMIT);
     TB_CHECK(top->busy);
     tb::get_bytes(block, top->block, CHACHA20_BLOCK_BYTES);
+
+    // The cycle of done is the last busy cycle: a start in it is ignored.
+    top->start = 1;
     clock_->tick();
+    top->start = 0;
     TB_CHECK(!top->busy);
     TB_CHECK(!top->done);
     return cycles;
@@ -208,6 +212,26 @@ static void test_handshake()
     top->wipe = 0;
     tb::get_bytes(got, top->block, 64);
     TB_CHECK_BYTES(got, zeros, 64);
+
+    // A wipe while a block is computed clears the block held from before, and the new block is
+    // still right.
+    rtl_block(key, 7, nonce, got);
+    set_inputs(key, 8, nonce);
+    top->start = 1;
+    clock_->tick();
+    top->start = 0;
+    clock_->ticks(20);
+    top->wipe = 1;
+    clock_->tick();
+    top->wipe = 0;
+    TB_CHECK(top->busy);
+    tb::get_bytes(got, top->block, 64);
+    TB_CHECK_BYTES(got, zeros, 64);
+    TB_UNTIL(*clock_, top->done, BLOCK_LIMIT);
+    tb::get_bytes(got, top->block, 64);
+    chacha20_block(key, 8, nonce, want);
+    TB_CHECK_BYTES(got, want, 64);
+    clock_->tick();
 
     // Reset clears the block and stops a block in progress.
     rtl_block(key, 1, nonce, got);

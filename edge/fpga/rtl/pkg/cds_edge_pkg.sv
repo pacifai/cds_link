@@ -106,18 +106,18 @@ package cds_edge_pkg;
     localparam int unsigned     SNAPSHOT_BYTES_MAX         = 35172;  // the largest snapshot
     localparam int unsigned     SNAPSHOT_SLOTS_MAX         = 9;  // slots it takes to cross
 
-    // Key derivation (kdf.h)
+    // Key derivation (kdf.h).  A label has character i in bits 8*i +: 8, as hkdf_sha256.info takes it
     localparam int unsigned     KDF_KEY_BYTES              = 32;  // every key and secret
     localparam int unsigned     KDF_NONCE_BYTES            = 12;  // 4 zero bytes, then the counter
-    localparam logic [127:0]    KDF_LABEL_ROOT             = "udp-link/v9 root";  // kdf_root
+    localparam logic [127:0]    KDF_LABEL_ROOT             = 128'h746f6f722039762f6b6e696c2d706475;  // "udp-link/v9 root" (kdf_root)
     localparam int unsigned     KDF_LABEL_ROOT_BYTES       = 16;
-    localparam logic [175:0]    KDF_LABEL_PACKET_KEY       = "udp-link/v9 packet key";  // kdf_packet_key
+    localparam logic [175:0]    KDF_LABEL_PACKET_KEY       = 176'h79656b2074656b6361702039762f6b6e696c2d706475;  // "udp-link/v9 packet key" (kdf_packet_key)
     localparam int unsigned     KDF_LABEL_PACKET_KEY_BYTES = 22;
-    localparam logic [175:0]    KDF_LABEL_ERA_SECRET       = "udp-link/v9 era secret";  // kdf_era_secret
+    localparam logic [175:0]    KDF_LABEL_ERA_SECRET       = 176'h746572636573206172652039762f6b6e696c2d706475;  // "udp-link/v9 era secret" (kdf_era_secret)
     localparam int unsigned     KDF_LABEL_ERA_SECRET_BYTES = 22;
-    localparam logic [167:0]    KDF_LABEL_PQ_STATIC        = "udp-link/v9 pq static";  // kdf_pq_static_secret
+    localparam logic [167:0]    KDF_LABEL_PQ_STATIC        = 168'h6369746174732071702039762f6b6e696c2d706475;  // "udp-link/v9 pq static" (kdf_pq_static_secret)
     localparam int unsigned     KDF_LABEL_PQ_STATIC_BYTES  = 21;
-    localparam logic [119:0]    KDF_LABEL_PSK              = "udp-link/v9 psk";  // kdf_psk_from_shares
+    localparam logic [119:0]    KDF_LABEL_PSK              = 120'h6b73702039762f6b6e696c2d706475;  // "udp-link/v9 psk" (kdf_psk_from_shares)
     localparam int unsigned     KDF_LABEL_PSK_BYTES        = 15;
 
     // Primitives (core/primitives/include)

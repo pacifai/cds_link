@@ -10,8 +10,6 @@
 //            from the cycle after rd_en, and keeps it until the next rd_en. A read and a write
 //            of the same address in the same cycle return the old word. Reset clears rd_data,
 //            not the words.
-//
-// Written: Phase 1 of docs/FPGA-PLAN-edge.md.
 
 module ram #(
     parameter int unsigned WORDS     = 2,

@@ -39,6 +39,10 @@ static bool parse(const uint8_t *symbol)
         // The module has no body output: its caller reads the data from byte SYMBOL_HEADER_BYTES.
         TB_CHECK(want_body == symbol + SYMBOL_HEADER_BYTES);
     }
+    // Accepted or rejected, the two outputs hold the symbol's bytes (the C leaves its outputs
+    // untouched on a rejection): they depend on nothing else.
+    TB_CHECK_EQ(top->length, (unsigned)symbol[0] << 8 | symbol[1]);
+    TB_CHECK_EQ(top->symbol_type, symbol[2]);
     return ok;
 }
 

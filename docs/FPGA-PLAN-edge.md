@@ -1,6 +1,6 @@
 # FPGA plan for the cds_link edge link
 
-Revised December 20, 2026
+Revised December 22, 2026
 
 ## Summary
 
@@ -83,7 +83,7 @@ Nineteen of the twenty decisions are taken, including the board (an AMD ZCU106),
 | --- | --- | --- | --- |
 | **0. Prepare the C** | Changes to the C, the spec and the Lean models that change no packet ([steps below](#phase-0-step-by-step)) | All existing tests pass and no packet has changed | Done: all 8 steps |
 | **1. Primitives** | ChaCha20, Poly1305, the AEAD, GF(2^8), Reed-Solomon encode and decode, SHA-256, HKDF. A check in Vivado of the transceiver clocks (decision 19) | Level 1 passes. Cycle counts are measured and this plan's estimates updated. The clocks are confirmed or decision 19 changed | Done. Every module passes level 1 (`make fpga-sim`), and the estimates below are updated. In Vivado 2026.1 for the ZCU106's part (`edge/fpga/board/zcu106/`), each primitive placed and routed on its own meets the 62.5 MHz clock, the slowest (Poly1305) with room for 120 MHz, and the clock check confirms decision 19 |
-| **2. Wire, blocks, key frames, Ethernet** | Header and symbol, seal and open, the transmit block, the reorder window, key-frame reassembly, the fixed-rate links, the application FIFOs, the two Ethernet halves, the receive queue | Level 2 passes | In progress. Written, and equal to the C in their testbenches at both channels' sizes: the header (`wire_pack_header`, `wire_unpack_header`), the symbol (`symbol_make`, `symbol_parse`), and seal and open (`wire_seal`, `wire_open`, which also reproduce and open the Python's packet). The rest is not started |
+| **2. Wire, blocks, key frames, Ethernet** | Header and symbol, seal and open, the transmit block, the reorder window, key-frame reassembly, the fixed-rate links, the application FIFOs, the two Ethernet halves, the receive queue | Level 2 passes | In progress. Written, and equal to the C in their testbenches at both channels' sizes: the header (`wire_pack_header`, `wire_unpack_header`), the symbol (`symbol_make`, `symbol_parse`), seal and open (`wire_seal`, `wire_open`, which also reproduce and open the Python's packet), and the transmit block (`tx_block`). The rest is not started |
 | **3. The two diodes** | `tick_timer`, `sender`, `receiver`, `rx_era_keys`, `rx_stall`, `rx_flood`, `rx_trial`, the two register blocks, and the top-level modules `tx_diode` and `rx_diode` | Level 3 passes in all three pairings, and the isolation check passes | Not started |
 | **4. Formal proofs** | The assertions of Phases 1 to 3, proved with SymbiYosys. The two-copy proofs. `Store.lean`. The checks that tie the RTL to the Lean | Level 4 passes: every property is proved for a run of any length (or the README states the bound reached), each old rule gives its counterexample, and `make proofs` passes with the new files | Not started |
 | **5. Engine firmware** | The unchanged C, bare-metal on one Arm core, with the default crypto backend. `engine_io` over registers. The random source, the timer and the FRAM. Key provisioning, with the two PSK shares stored apart. Firmware in read-only memory. Then a simulation of the whole peer | Level 5 passes on the target, and each era's snapshot is published within half its deadline | Not started |
@@ -233,8 +233,8 @@ The diodes also share the board's reset and power. Each has its own clock; the t
 - **Each state of a state machine is one step of the C function**, in the C's order, with a comment quoting the C line.
 - **A module does one operation at a time.** Datapaths are 32 bits wide, with no pipelining and no unrolled rounds. Modules share no hardware, so each diode has its own AEAD, hashes and memories.
 - **Memories are laid out like the C arrays.** Block `b` is in slot `b % WINDOW_BLOCKS`, and within it symbol `i`, byte `n`.
-- **The RTL contains no literal numbers.** Every constant comes from a generated package.
-- **Style is checked by tools.** `make fpga-sim` runs Verilator's lint at `-Wall` and the Verible formatter before any test.
+- **The RTL takes its numbers from the C.** Every size and constant of a C header comes from a generated package. A literal appears only where the copied C line has the same one, and a constant that a standard defines is a named parameter (`edge/fpga/README.md`, convention 6).
+- **Style is checked by tools.** `make fpga-sim` runs Verilator's lint at `-Wall` and the Verible format check before any test. The format check is skipped where Verible is not installed.
 - **Each Lean theorem about a module is an assertion in that module**, under the theorem's name: `insert_never_evicts_complete` is in `rx_window.sv`. Every simulation checks the assertions, and Phase 4 proves them. They are immediate assertions inside clocked blocks, which Verilator and the open-source Yosys front ends can all read.
 - **Storage is kept apart from control.** Every data memory is an instance of `prim/ram.sv`, and every use of the AEAD or a hash goes through that primitive's ports. A proof can then leave out the stored bytes and the cryptography, and keep only the registers that decide what happens: `present`, the counts, the block numbers and the clocks.
 - **The RTL wipes what the C wipes.** Where the C calls `secure_zero` on a key, symbol or slot, the RTL clears the matching register or memory, and the co-simulation compares the two.
@@ -249,13 +249,13 @@ Copying one function at a time works because the C already follows the repositor
 - The only clock crossing is in the receive diode's `pcs_rx.sv`, from the recovered clock.
 - Each diode's registers are on that diode's clock, and reach the CPU through a bus port the other diode does not use.
 
-Phase 1 checks this arrangement against the transceiver's configuration.
+Phase 1 checked this arrangement against the transceiver's configuration (decision 19).
 
 #### The RTL is easy to update when the C changes
 
 1. **The most likely changes need no RTL.** The key exchange and the era schedule are firmware, so changing them needs only a firmware rebuild.
-2. **The constants are generated.** A small C program, `gen_pkg.c`, includes `constants.h`, `exchange.h`, `schedule.h`, `rs.h` and `kdf.h`, and prints the RTL package `cds_edge_pkg.sv`. It calls `channel_for()`, `channel_key_rows()` and `era_channel_at_rate()` for the build's role and rates, refuses any configuration that `peer_start` would refuse, and prints the HKDF labels. Compiling it checks every `_Static_assert` in those headers. `make fpga-pkg` regenerates the package, and `make fpga-sim` fails if the committed copy differs from a fresh one.
-3. **A sync manifest records what each module copies**: the C files and functions, and the Lean files whose theorems it asserts, each with its git blob hash when the module was last checked. `make fpga-sync` reports every module whose C or Lean file has changed since.
+2. **The constants are generated.** A small C program, `gen_pkg.c`, includes `constants.h`, `exchange.h`, `schedule.h`, `kdf.h`, `wire.h` and the primitives' headers, and prints the RTL package `cds_edge_pkg.sv`. It calls `channel_for()`, `channel_key_rows()` and `era_channel_at_rate()` for the build's role and rates, refuses any configuration that `peer_start` would refuse, and prints the HKDF labels. Compiling it checks every `_Static_assert` in those headers. `make fpga-pkg` regenerates the package, and `make fpga-sim` fails if the committed copy differs from a fresh one.
+3. **A sync manifest records what each module copies**: the C files and functions, each file with its git blob hash when the module was last checked. `make fpga-sync` reports every module whose C file has changed since. Phase 4 adds the Lean files whose theorems a module asserts.
 4. **The testbenches run the current C.** Each Verilator testbench links the C and compares the RTL with it, so a C change the RTL has not followed fails that module's test.
 5. **Changes start in the C**, with its tests and the Python. The RTL is then changed to match.
 
@@ -285,7 +285,7 @@ The engine reaches the two diodes only through the functions of one header, `edg
 - in the Verilator co-simulation: a bridge to the simulated RTL
 - on the FPGA: memory-mapped registers
 
-The guard works the same way: its `fw/csr.h` is implemented by its C model today and by registers later (`SPEC/REGISTERS.md`). The edge link's registers will be specified in a new file, `SPEC/REGISTERS-edge.md`, with offsets assigned when the RTL is written.
+The guard works the same way: its `fw/csr.h` is implemented by its C model today and by registers later (`SPEC/REGISTERS.md`). The edge link's registers are specified in `SPEC/REGISTERS-edge.md`; their offsets are assigned when the RTL is written.
 
 #### The registers
 
@@ -379,7 +379,7 @@ The FPGA replaces behaviour that exists only because the C runs on an operating 
 | Counter limit | A variable the engine sets, always one reserve higher than before | Written once with the first counter, then raised exactly one reserve per write (decision 14) | Same limits |
 | Key storage | Files, refused if other users can read them | The same text format, in protected storage. Where the two PSK shares are kept apart is open | Same keys |
 | Randomness | `getentropy` | A hardware entropy source, tested at start-up and while running, conditioned by the firmware (decision 17) | Both give random values |
-| Start and stop | Start-up options. A signal stops the program and wipes its secrets | Power-on or reset starts a new run. A reset wipes every key register and memory | A restart is a new run in both (5.3) |
+| Start and stop | Start-up options. A signal stops the program and wipes its secrets | Power-on or reset starts a new run. A reset wipes every key register and memory (the registers today; the memories once the diodes' top levels are written, Phase 3) | A restart is a new run in both (5.3) |
 | Messages | Warnings and alarms on standard error | Stall and silence alarms on two receive-diode pins (decision 16). Other messages are status bits, plus a UART log in debug builds | No packet is affected |
 | Flood alarm | None. The stall alarm fires only when no new packet of the run gets through | A third receive-diode pin, raised when frames arrive at more than twice the peer's rate or the receive queue drops a packet (decision 20) | No packet is affected |
 | Running without a counter file | Allowed for tests: the first counter comes from the wall clock | Not offered | Test option only |
@@ -399,11 +399,11 @@ The readable design fits in the on-chip memory of a mid-size FPGA, and at the de
 | Era snapshots: the one in use and the one arriving | 2 × (36 fragments × 973 + keys), the C's worst case | \~70,400 |
 | Receive queue, replacing the 4 MiB socket buffer | 64 forward packets (still to be chosen) | 65,536 |
 | Transmit block | `tx_block_t`: 22 × 976 | 21,472 |
-| Key objects waiting for the engine | 8 × `key_object_t` | \~19,100 |
+| Key objects waiting for the engine | `LINK_OBJECT_QUEUE`: 4 × `key_object_t` | \~9,550 |
 | Key-frame reassembly | 6 slots × 3,072 | 18,432 |
 | Delivered block | 16 × 976 | 15,616 |
-| Era keys waiting for the receive diode | 8 × 56 | 448 |
-| **Total** |  | **\~665 KB, 5.3 Mbit** |
+| Era keys waiting for the receive diode | `LINK_KEY_QUEUE`: 4 × 56 | 224 |
+| **Total** |  | **\~656 KB, 5.3 Mbit** |
 
 - These are the maxima in `constants.h`, large enough for either channel. A build for one role needs less: the enclave end sends the backward channel, whose transmit block and snapshots are several times smaller than the forward channel's.
 - The receive queue is the first size to reconsider: it holds 32 ms of forward packets at the default rate, against about 0.9 s in the C's socket buffer.
@@ -472,7 +472,7 @@ Each level reuses tests the repository already has, so the FPGA must pass the sa
 | Level | What is tested | Expected values from | Runs on |
 | --- | --- | --- | --- |
 | 1. Primitives | ChaCha20-Poly1305 seal and open, GF(2^8) multiply, Reed-Solomon encode and decode, SHA-256, HKDF | RFC 8439. Vectors from the Python (the C headers `gen_vectors.py` writes, which the testbenches include). Random inputs, compared with the C | Verilator |
-| 2. Modules | Header checks, symbols, the transmit block, the reorder window, key-frame reassembly, the fixed-rate links, the Ethernet halves, the receive queue | The cases of `test_wire`, `test_block`, `test_keyframe`, `test_stream` and the link model, with every call compared with the C function. Ethernet halves: frames with known check sequences, and the code tables of IEEE 802.3 clause 36. Receive queue: the packets put in, in order, less those it counts as dropped | Verilator |
+| 2. Modules | Header checks, symbols, seal and open, the transmit block, the reorder window, key-frame reassembly, the fixed-rate links, the application FIFOs, the Ethernet halves, the receive queue | The cases of `test_wire`, `test_block`, `test_keyframe`, `test_stream` and the link model, with every call compared with the C function. Ethernet halves: frames with known check sequences, and the code tables of IEEE 802.3 clause 36. Receive queue: the packets put in, in order, less those it counts as dropped | Verilator |
 | 3. Diodes | Each whole diode, simulated alone as its own top-level module | The link simulator `link_sim.h`, with the RTL replacing `prepare()` and `receive_turn()`, in three pairings: RTL to C, C to RTL, RTL to RTL | Verilator with the C link simulator |
 | 4. Proofs | The properties from `formal/`, on the RTL, for every input and any run length. The new Lean models | The Lean theorems, rewritten as RTL assertions ([Formal verification](#formal-verification)) | SymbiYosys; Lean |
 | 5. Firmware | The engine, the key exchange, the key files, the counter store | `test_exchange`, `test_era`, `test_session`, `test_keyframe`, `test_persist` and the primitives tests, compiled for the target | The target CPU |
@@ -559,7 +559,7 @@ Three rules make the proofs trustworthy:
 | Property | RTL | What is proved |
 | --- | --- | --- |
 | `secure_zero` | Every module holding a key | After a reset, and after each wipe the C makes, key registers are zero. For a memory, the checker picks any address, and the word there is zero when the wipe ends |
-| The constant-time rule of `docs/BUILDING.md` | `prim/aead_chacha20poly1305.sv`, `prim/gf256_mul.sv`, `prim/rs_encode_add.sv`, `wire_seal.sv`, `wire_open.sv` | Two-copy proof: copies differ only in key and data, and finish on the same cycle. `wire_open` takes the same time wherever the first differing tag byte is |
+| The C's constant-time aim (`core/primitives/README.md`: no secret-dependent branches or memory indices) | `prim/aead_chacha20poly1305.sv`, `prim/gf256_mul.sv`, `prim/rs_encode_add.sv`, `wire_seal.sv`, `wire_open.sv` | Two-copy proof: copies differ only in key and data, and finish on the same cycle. `wire_open` takes the same time wherever the first differing tag byte is |
 | `next_interval_ns` in `sender.c` | `tick_timer.sv` | The carry stays below one interval, so `n` ticks take `n` intervals, to within one clock cycle |
 | The flood alarm | `rx/rx_flood.sv` | The pin is high from the cycle after the receive queue drops a packet, and from the cycle on which the frames counted in the current window of one era's time pass two eras' worth. It falls only at the end of a whole window with neither. It has no input from a key, a register or the application |
 
@@ -584,7 +584,7 @@ The models in `formal/` follow the spec, which this plan changes in two places. 
 - **A table of theorems.** `edge/fpga/formal/README.md` lists each Lean theorem beside the RTL assertion that restates it. `make fpga-formal` fails if a theorem in the table is missing from `scripts/axioms.lean`, or if an assertion in the table was not proved.
 - **A comparison of constants.** `Params.lean` evaluates the presets of `constants.h`, the header the RTL package is generated from. `make fpga-formal` compares the two: fragments per object, cycle lengths, era length in blocks, `KEEP_DK` and `KEEP_ERAS`.
 - **The Lean model as a second reference in tests.** Some Lean models are executable: `Window.insertLoop` and `next`, `Replay.stallStep` and `Budget.step`, `KeySchedule.store` and `retireKeys`. The module's testbench runs them beside the C on random inputs. This tests, but does not prove, that the assertion matches the theorem.
-- **The sync manifest** names the Lean file behind each assertion, so `make fpga-sync` reports a module when its theorem changes.
+- **The sync manifest** will name the Lean file behind each assertion, so that `make fpga-sync` reports a module when its theorem changes. Today it names only the C files.
 
 #### What is not proved
 
@@ -680,11 +680,11 @@ All dates are in December 2026. The reasons follow the table.
 | A large receiver | Slow progress, subtle mismatches | The receiver is the largest module (650 lines of C) and the most sensitive to the order of operations. Write one module per C function, and compare with the C after every packet. Fallback: a small second CPU runs the receive control, while RTL keeps the AEAD, the erasure code and the window |
 | The C changes | RTL out of step | Start from a tagged commit. The sync manifest and the testbenches that link the C report a mismatch the day it appears |
 | The fixed-rate links | Later delivery, lost key objects | A snapshot or era key arrives up to one slot later than through a mailbox, and a held-up engine can lose key objects that `cdslink` would receive again. A slot is 1 ms, against deadlines of 22 and 48 ms. Phase 0 chose queue lengths of 4 with the hold-up scenario. The engine runs bare-metal, so no other software can hold it up |
-| Hardware-only faults | Failures no C test shows | Clock crossings, resets and memory timing. Each diode has one clock and one reset, the only crossing (`pcs_rx.sv`) is tested and proved on its own, and Phase 1 confirms the clocks (decision 19). The whole peer is simulated before it runs on the board |
+| Hardware-only faults | Failures no C test shows | Clock crossings, resets and memory timing. Each diode has one clock and one reset, the only crossing (`pcs_rx.sv`) is tested and proved on its own, and Phase 1 confirmed the clocks (decision 19). The whole peer is simulated before it runs on the board |
 | A flood of forged or replayed packets | Blocks lost while the flood lasts | Nothing is exposed, and the flood alarm reports it where the stall alarm need not (decision 20). A faster ChaCha20 and Poly1305 come first in Phase 7, or move into Phase 3 if the board will sit on a shared network (decision 18) |
 | Our own Ethernet halves | More RTL to get right | Their mistakes show only on real fibre. Each half does the least Ethernet allows: one speed, full frames only, no negotiation. Level 2 tests them against the standard's code tables and known frames, and Phase 6 against a commercial network card |
 | The engine joins both diodes | Received data shapes what is sent | The registers limit the engine to keys and key material, and a proof shows it cannot change a packet's timing, length or headers, whatever the firmware does, except for at most one silent stretch per 2^22 counters (decision 14). It never holds application bytes, a second proof shows the application's reading cannot reach it, its only outside input is key objects authenticated under `K0`, and it runs from read-only memory. On the ZCU106 its CPU has powers beyond the registers, left to Phase 7 and a later board (decision 1) |
-| Secret-dependent timing | A side channel | Keep the C's constant-time rules: the bitwise GF multiply on plaintext, and fixed cycle counts in the AEAD. Packets leave on the tick whatever was prepared. Two-copy proofs in Phase 4 show both |
+| Secret-dependent timing | A side channel | Keep the C's constant-time practice: the bitwise GF multiply on plaintext, and fixed cycle counts in the AEAD. Packets leave on the tick whatever was prepared. Two-copy proofs in Phase 4 show both |
 | An unfinished proof | Tested, not proved | The induction may lack an invariant, or the receiver may have too much state. Leave memories and cryptography out, prove one module at a time, and take the invariant from the Lean file. Failing that, report the bound reached and call it a bound |
 | A drifting assertion | Wrong property proved | Four checks: the table of theorems, the Lean model run as a second reference, the old rules the checker must reject, and the sync manifest |
 
@@ -715,13 +715,13 @@ Every C function of the edge link goes to one of three places: an RTL module, th
 
 ### Layout in the repository
 
-The FPGA code is in `edge/fpga/`, next to the C it copies, using the same folder names where possible. The top-level `Makefile` gains five targets: `fpga-pkg`, `fpga-sync`, `fpga-sim`, `fpga-formal` and `fpga-fw`.
+The FPGA code is in `edge/fpga/`, next to the C it copies, using the same folder names where possible. The top-level `Makefile` has the targets `fpga-pkg`, `fpga-pkg-check`, `fpga-sim` and `fpga-sync`, and gains `fpga-formal` in Phase 4 and `fpga-fw` in Phase 5.
 
 ```
 edge/fpga/
 ├── Makefile           builds the package, lints the RTL and runs the testbenches (`make fpga-pkg`, `fpga-pkg-check`, `fpga-sim`, `fpga-sync`)
 ├── README.md          the C-to-RTL map, the differences from the C, how to build and test
-├── SYNC               per RTL module: the C files and functions it copies, the Lean files it asserts, and their git blob hashes
+├── SYNC               per RTL module: the C files and functions it copies, with the files' git blob hashes; from Phase 4, the Lean files it asserts
 ├── sync.sh            the script behind `make fpga-sync`
 ├── gen/               the program that includes the C headers and prints the RTL package
 ├── rtl/               the RTL of the two diodes
