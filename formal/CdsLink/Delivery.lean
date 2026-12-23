@@ -7,10 +7,12 @@ identity secret) could neither read nor inject application data.
 
 **Key rows are always under `K0`, and the erasure decoder uses them**: `rs_decode` takes the `k`
 present symbols with the lowest indices, key rows first.  When a data row is missing, every
-rebuilt data row is a linear combination that includes the key rows.  So a `K0` holder on the
-path who replaces a key row (and drops a data row) shifts the rebuilt data by an amount of its
+rebuilt data row is a linear combination that includes the key rows.  So a holder of `K0` on the
+path who replaces a key row and drops a data row shifts the rebuilt data by an amount of its
 choosing.  The flaw is accepted and documented in 5.6 (`formal/README.md`, finding 1), and the
 rule is unchanged (`receiver.c` `deliver_block`, `block.c` `deliver`).
+
+Main results, most important first:
 
 * `current_rule_unsound`: a counterexample with a genuine MDS code, a single XOR parity (the
   Reed–Solomon code with `r = 1`).  The block passes the current rule, yet the delivered data

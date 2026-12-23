@@ -8,6 +8,8 @@ The model is a state machine of one sender across any number of runs and crashes
 counter file holds the first counter not yet reserved.  The transmit thread sends only below
 `limit`, and the engine raises `limit` only to a value already durably written.
 
+Main results, most important first:
+
 * `counters_nodup`: with a durable counter file, no counter is ever sent twice.
 * `runs_ordered`: every counter of a later run exceeds every counter of an earlier run.  The
   receiver's high-water rule relies on this (5.3).
@@ -53,7 +55,7 @@ inductive Step (R P : Nat) : St → St → Prop
       Step R P s { s with sent := (s.run, s.next) :: s.sent, next := s.next + 1 }
   /-- A missed or unreserved tick: the counter moves on and nothing is sent (`skip_tick`). -/
   | skip (s : St) (h : s.running = true) : Step R P s { s with next := s.next + 1 }
-  /-- A successful durable write to the file of a value no smaller than the one it holds
+  /-- A successful durable write: the file gets a value no smaller than the one it holds
   (`persist_write_u64`).  `keep_counter_reserved` writes a value one reserve further on. -/
   | write (s : St) (v : Nat) (h : s.running = true) (hv : s.file ≤ v) :
       Step R P s { s with file := v }
@@ -79,7 +81,7 @@ structure Inv (s : St) : Prop where
   /-- While running, the send limit is at most the value in the file, because only durable
   values are published. -/
   limit_le   : s.running = true → s.limit ≤ s.file
-  /-- While running, every counter sent is below the next one. -/
+  /-- While running, every counter sent is below `next`. -/
   below_next : s.running = true → ∀ p ∈ s.sent, p.2 < s.next
   /-- Every packet belongs to the current run or an earlier one. -/
   run_le     : ∀ p ∈ s.sent, p.1 ≤ s.run
@@ -92,6 +94,8 @@ structure Inv (s : St) : Prop where
   nodup      : (s.sent.map Prod.snd).Nodup
   /-- Later runs have larger counters: the second result (`runs_ordered`). -/
   ordered    : ∀ p ∈ s.sent, ∀ q ∈ s.sent, p.1 < q.1 → p.2 < q.2
+
+/-! ## Supporting lemmas -/
 
 /-- The invariant holds at power-on, when nothing has been sent yet. -/
 theorem inv_init (N : Nat) : Inv (init N) := by
@@ -165,6 +169,8 @@ theorem inv_reach {R P N : Nat} (hP : 0 < P) {s : St} (h : Reach R P (init N) s)
   | refl => exact inv_init N
   | step _ hst ih => exact inv_step hP ih hst
 
+/-! ## Results -/
+
 /-- **No counter is sent twice**, whatever the interleaving of sends, missed ticks,
 reservations and crashes, as long as the counter file is never rolled back. -/
 theorem counters_nodup {R P N : Nat} (hP : 0 < P) {s : St} (h : Reach R P (init N) s) :
@@ -195,7 +201,7 @@ inductive ReachR (R P : Nat) (s0 : St) : St → Prop
 structure InvR (s : St) : Prop where
   /-- Every packet belongs to the current run or an earlier one. -/
   run_le     : ∀ p ∈ s.sent, p.1 ≤ s.run
-  /-- While running, the current run's counters are below the next one. -/
+  /-- While running, the current run's counters are below `next`. -/
   below_next : s.running = true → ∀ p ∈ s.sent, p.1 = s.run → p.2 < s.next
   /-- No `(run, counter)` pair occurs twice: the result (`pairs_nodup_with_rollback`). -/
   nodup      : s.sent.Nodup
@@ -250,9 +256,9 @@ theorem nodup_map_of_inj {α β : Type} (f : α → β) :
     exact hnd.1 (hinj b (by simp [hb]) a (by simp) hfb ▸ hb)
 
 /-- **Nonce uniqueness under rollback.**  `key r c` is the key that seals counter `c` in run
-`r`.  Assume that keys of different runs differ (`hkey`), which is justified because each key
-is derived from `root`, salted with that run's fresh `run_id`, and HKDF is collision resistant.
-Then no `(key, nonce)` pair is ever used twice. -/
+`r`.  Assume that keys of different runs differ (`hkey`).  The assumption is justified because
+each key is derived from `root`, salted with its run's fresh `run_id`, and HKDF is collision
+resistant.  Then no `(key, nonce)` pair is ever used twice. -/
 theorem nonce_unique_with_rollback {Key : Type} (key : Nat → Nat → Key)
     (hkey : ∀ r r' c c', r ≠ r' → key r c ≠ key r' c')
     {R P N : Nat} {s : St} (h : ReachR R P (init N) s) :

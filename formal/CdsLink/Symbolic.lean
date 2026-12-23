@@ -4,8 +4,8 @@
 Messages are terms, and the attacker can derive new terms only by the rules of `Derives`:
 
 * X25519: from a scalar `a` and a public key `g^b` the attacker gets the shared value `g^(ab)`,
-  which is the same term whichever side computes it.  It cannot take discrete logarithms and
-  has no other way to compute a Diffie–Hellman value (the CDH assumption).
+  which is the same term whichever side computes it.  The attacker cannot take discrete
+  logarithms and has no other way to compute a Diffie–Hellman value (the CDH assumption).
 * ML-KEM: encapsulating needs the public key and the coins, and decapsulating needs the
   decapsulation key.  The shared secret cannot be learned in any other way (IND-CCA).
 * SHA-256 and HKDF: the attacker can hash known terms, but cannot invert a hash or find a
@@ -14,10 +14,11 @@ Messages are terms, and the attacker can derive new terms only by the rules of `
   the hashes and the symmetric secrets (the PSK shares and the pair secret) are unaffected.
 
 Given the set `S` of atoms the attacker knows, `good S q` is a set of terms closed under
-every rule (`derives_good`), so a term outside it cannot be derived.  Each negative theorem
-is then a computation (`not_derives`), and each positive one an explicit derivation.  The
-impersonation theorems hold whatever `CT` or `EK` the attacker builds: one input of the era
-secret is out of its reach, and so is any hash of it (`hash_not_good`).
+every rule (`derives_good`); `q` says whether the attacker is quantum.  A term outside that set
+cannot be derived.  Each negative theorem is then a computation (`not_derives`), and each
+positive one an explicit derivation.  The impersonation theorems hold whatever `CT` or `EK` the
+attacker builds: one input of the era secret is out of the attacker's reach, and so is any hash
+that takes that input (`hash_not_good`).
 
 The atoms used in the scenarios (named in `Atom` below):
 
@@ -44,14 +45,32 @@ static ML-KEM key and PSK share `a` (`senderKeyFile`, `receiverKeyFile`).  Every
 except `one_share_no_psk` hands the attacker the *whole* PSK (`wholePsk`), which is more than
 a key file gives.
 
-Assumptions: the symbolic rules above, and that the attacker knows only `know`: everything on
-the wire (`wire`) plus the secret atoms it is handed.  A secret it is not handed, such as an
-ephemeral key, is taken to have been wiped or never to have left its end.
+Assumptions: the symbolic rules above, and that the attacker knows only `know`, which is
+everything on the wire (`wire`) plus the secret atoms it is handed.  A secret it is not handed,
+such as an ephemeral key, is taken to have been wiped or never to have left its end.
 
 The terms follow `core/primitives/src/kdf.c`: `psk` is `kdf_psk_from_shares`, `staticSS` is
 `kdf_pq_static_secret` (or, in classical mode, the X25519 static secret alone), `root` is
 `kdf_root`, `K0` and `Kg` are `kdf_packet_key` (with an all-zero secret for `K0`), and `ssC`
 and `ssQ` are `kdf_era_secret`.
+
+Main results, most important first:
+
+* `forward_secrecy`: once an era's ephemeral secrets are wiped, both key files and the whole PSK
+  do not give `K_g`, in either mode.
+* `quantum_passive_pq`: harvest now, decrypt later: the same against a quantum attacker, for a
+  hybrid era key.
+* `no_forged_era_from_receiver_keys`, `no_read_from_sender_keys`: one end's key file and the
+  whole PSK do not let their holder pose as the other end.
+  `quantum_receiver_keyfile_no_forge_pq` and `quantum_sender_keyfile_no_read_pq` are the same
+  against a quantum attacker in quantum-safe mode.
+* `quantum_psk_no_K0_pq`: in quantum-safe mode, a quantum attacker with the whole PSK and no key
+  file derives neither `K0` nor an era key.  `quantum_active_breaks_classical`: in classical mode
+  it derives both.
+* `psk_alone_no_K0`, `one_share_no_psk`: the whole PSK without a key file does not give `K0`, and
+  one PSK share gives nothing.
+* `era_secret_agrees`: both ends derive the same era secret.
+* `derives_good`: the closure lemma behind every negative result.
 -/
 
 namespace CdsLink.Symbolic
@@ -223,8 +242,8 @@ def senderSS : Bool → Msg
 
 /-- The same era secret as the receiver computes it (`exchange_decaps`), from
 `X25519(dk, fresh)`, `X25519(own identity, fresh)` and `X25519(dk, sender identity)`.
-Quantum-safe mode adds the secrets it decapsulates with its ephemeral and static ML-KEM keys,
-and the `kem_se` it kept with `dk`. -/
+Quantum-safe mode adds the secrets the receiver decapsulates with its ephemeral and static
+ML-KEM keys, and the `kem_se` it kept with `dk`. -/
 def receiverSS : Bool → Msg
   | false => ssC (mkDH receiverEphX senderFreshX) (mkDH receiverIdX senderFreshX)
                  (mkDH receiverEphX senderIdX)
@@ -239,9 +258,9 @@ theorem era_secret_agrees (pq : Bool) : senderSS pq = receiverSS pq := by
 
 /-- The era secret the receiver derives when an attacker poses as the sender with a `CT` built
 from a fresh scalar `x` and coins `r1` (for `kem_ee`) and `r2` (for `kem_es`).  These may be
-any atoms: its own (atoms 8 and 15, say) or honest ones it replays.  The attacker does not
-choose `se = X25519(dk_j, sender identity)`, nor `kem_se`, which comes from the receiver's own
-`EK` and is encapsulated to the real sender's static key. -/
+any atoms: the attacker's own (atoms 8 and 15, say) or honest ones it replays.  The attacker
+does not choose `se = X25519(dk_j, sender identity)`, nor `kem_se`, which comes from the
+receiver's own `EK` and is encapsulated to the real sender's static key. -/
 def forgedCTSS (x r1 r2 : Nat) : Bool → Msg
   | false => ssC (mkDH receiverEphX x) (mkDH receiverIdX x) (mkDH receiverEphX senderIdX)
   | true  => ssQ (mkDH receiverEphX x) (mkDH receiverIdX x) (mkDH receiverEphX senderIdX)
@@ -250,9 +269,9 @@ def forgedCTSS (x r1 r2 : Nat) : Bool → Msg
 
 /-- The era secret the sender derives when an attacker poses as the receiver with an `EK` made
 from a scalar `x`, an ML-KEM key `k` and an encapsulation to the sender's static key with
-coins `r`.  These may again be any atoms (its own are atoms 8, 9 and 15).  The attacker does
-not choose `es = X25519(fresh, receiver identity)`, nor `kem_es`, which is encapsulated to the
-real receiver's static key. -/
+coins `r`.  These may again be any atoms (the attacker's own are atoms 8, 9 and 15).  The
+attacker does not choose `es = X25519(fresh, receiver identity)`, nor `kem_es`, which is
+encapsulated to the real receiver's static key. -/
 def substEKSS (x k r : Nat) : Bool → Msg
   | false => ssC (mkDH senderFreshX x) (mkDH senderFreshX receiverIdX) (mkDH senderIdX x)
   | true  => ssQ (mkDH senderFreshX x) (mkDH senderFreshX receiverIdX) (mkDH senderIdX x)
@@ -366,7 +385,7 @@ theorem forward_secrecy (pq : Bool) :
 
 /-- **The receiver's key file does not let its holder pose as the sender.**  An attacker with
 the receiver's key file, the whole PSK and its own fresh keys cannot derive the era key the
-receiver computes for a forged `CT`, whatever scalar and coins it is built from:
+receiver computes for a forged `CT`, whatever scalar and coins the `CT` is built from:
 `se = X25519(dk_j, sender identity)` needs `s_S` or `dk_j`.  (In quantum-safe mode `kem_se`
 also needs the sender's static ML-KEM key or the receiver's ephemeral coins.) -/
 theorem no_forged_era_from_receiver_keys (pq : Bool) (x r1 r2 : Nat) :
@@ -394,7 +413,7 @@ theorem receiver_keys_give_K0 (pq : Bool) :
 
 /-- **The sender's key file does not let its holder pose as the receiver.**  An attacker with
 the sender's key file, the whole PSK and its own keys cannot derive the era key the sender
-computes for a substituted `EK`, whatever scalar, ML-KEM key and coins it is built from:
+computes for a substituted `EK`, whatever scalar, ML-KEM key and coins the `EK` is built from:
 `es = X25519(fresh, receiver identity)` needs the fresh secret or `s_R`.  (In quantum-safe
 mode `kem_es` also needs the receiver's static ML-KEM key.) -/
 theorem no_read_from_sender_keys (pq : Bool) (x k r : Nat) :
@@ -440,10 +459,11 @@ theorem quantum_breaks_classical : Derives true (know wholePsk) (Kg false (sende
     quantum_dh senderFreshX receiverIdX,
     quantum_dh senderIdX receiverEphX⟩
 
-/-- **The classical-mode gap: an active quantum attacker with the whole PSK.**  It recovers
-both identity secrets from their public keys, so it holds `K0`; it then substitutes its own
-`EK` in the key rows and derives the era key the sender uses.  Classical mode has no pair
-secret and no ML-KEM identities to stop it, which is one reason section 8 switches it off. -/
+/-- **The classical-mode gap: an active quantum attacker with the whole PSK.**  The attacker
+recovers both identity secrets from their public keys, so it holds `K0`.  It then substitutes
+its own `EK` in the key rows and derives the era key the sender uses.  Classical mode has no
+pair secret and no ML-KEM identities to stop the attacker, which is one reason section 8
+switches classical mode off. -/
 theorem quantum_active_breaks_classical :
     Derives true (know (wholePsk ++ attackerOwn)) (K0 false) ∧
     Derives true (know (wholePsk ++ attackerOwn))
@@ -504,8 +524,8 @@ theorem quantum_sender_keyfile_no_read_pq (x k r : Nat) :
 
 /-- Why the ephemeral secrets are wiped: given the sender's `kem_ee` coins on top of what
 `quantum_passive_pq` allows, the quantum attacker derives the hybrid era key.  The sender
-wipes its one-time secrets at once, and the receiver its `EK` secret after `KEEP_DK` eras
-(2.3, 4.1). -/
+wipes its one-time secrets at once, and the receiver wipes its `EK` secret after `KEEP_DK`
+eras (2.3, 4.1). -/
 theorem ephemeral_secrets_matter :
     Derives true (know (senderKeyFile ++ receiverKeyFile ++ wholePsk ++ [senderCoinsEE]))
       (Kg true (senderSS true)) := by

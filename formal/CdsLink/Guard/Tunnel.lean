@@ -14,22 +14,24 @@ The model covers one direction of the tunnel hop, starting from the first sealed
   counter only if it was sealed under that key with that counter, and a forgery opens under
   nothing.
 * The **receiver** (`dp_rx_cell`) holds the key in use.  At every step, the environment chooses
-  whether it also holds the next key.  (Firmware fills that slot when it decapsulates a CT, and
-  `KeySwitch` proves that the slot is filled whenever the sender changes key.)  The receiver
-  opens a cell under the key in use at the counter it expects, or under the next key at that
-  same counter, and delivers the contents of a cell that opens.  (The C picks the slot by the
-  epoch bit.  With ideal cryptography, that is the same as trying both.)  Once a cell has
-  opened, the run is *established*.  From then on, a cell that does not open ends the run
-  (`dead`; `rx_end_run`), and nothing is delivered afterward (`dp_pop_tlp` delivers only while
-  `dp_link_up`).
+  whether the receiver also holds the next key.  (Firmware fills the next-key slot when it
+  decapsulates a CT, and `KeySwitch` proves that the slot is filled whenever the sender changes
+  key.)  The receiver opens a cell under the key in use at the counter it expects, or under the
+  next key at that same counter, and delivers the contents of a cell that opens.  (The C picks
+  the slot by the epoch bit.  With ideal cryptography, that is the same as trying both.)  Once
+  a cell has opened, the run is *established*.  From then on, a cell that does not open ends the
+  run (`dead`; `rx_end_run`), and nothing is delivered afterward (`dp_pop_tlp` delivers only
+  while `dp_link_up`).
 
 Left out: the C also ends a run on a malformed cell, a flow-control breach, a full control queue
-or a key past `key_cells_max`, each of which only cuts delivery short; and HELLO cells, which
-are not sealed and do not touch the lane.
+or a key past `key_cells_max`.  Each of these only cuts delivery short.  HELLO cells are also
+left out: they are not sealed and do not touch the lane.
 
 The results hold for the guard's counter rule: the counter is the cell's position in the run,
-`lane->position`, which `lane_switch` does not reset (it resets only the key's own cell count,
-`lane->counter`).
+`lane->position`.  `lane_switch` does not reset the position; it resets only the key's own cell
+count, `lane->counter`.
+
+Main results, most important first:
 
 * `delivered_prefix`: whatever the wire does and whenever the next key is held, the receiver
   delivers a prefix of what was sent: in order, each cell once, and nothing else.
@@ -38,8 +40,8 @@ The results hold for the guard's counter rule: the counter is the cell's positio
 * `faithful_wire_delivers_all`: if the wire passes on what was sent, in order, and the next key
   is held at each change, the receiver delivers everything.
 * `restart_rule_deletes_silently` (finding 8 in `formal/README.md`): if the counter restarts at
-  0 for each key, as in an earlier draft, a wire that drops the last cell before a key change
-  goes unnoticed, and what the receiver delivers is not a prefix of what was sent.
+  0 for each key, as in an earlier draft, the wire can drop the last cell before a key change
+  unnoticed, and then what the receiver delivers is not a prefix of what was sent.
 -/
 
 namespace CdsLink.Guard.Tunnel
@@ -79,9 +81,9 @@ structure Rx (α : Type) where
 def Rx.init {α : Type} : Rx α :=
   { key := 0, ctr := 0, pos := 0, established := false, dead := false, out := [] }
 
-/-- Open one wire item (`none` is a forgery; `nx` says whether the next key is held): `cell_open`
-under `lane->cur` or `lane->next`, at the expected counter.  Returns whether the next key was
-used and the cell's contents, or `none` if the item does not open. -/
+/-- Open one wire item: `cell_open` under `lane->cur` or `lane->next`, at the expected counter.
+The item `none` is a forgery, and `nx` says whether the next key is held.  Returns whether the
+next key was used and the cell's contents, or `none` if the item does not open. -/
 def openItem {α : Type} (restart : Bool) (sent : List (Cell α)) (r : Rx α) (nx : Bool) :
     Option Nat → Option (Bool × α)
   | none => none
@@ -108,8 +110,8 @@ def step {α : Type} (restart : Bool) (sent : List (Cell α)) (r : Rx α) (nx : 
       out := r.out ++ [b] }
   | none => if r.established then { r with dead := true } else r
 
-/-- The receiver after a whole wire, given as a list of items, each paired with whether the next
-key is held when it arrives. -/
+/-- The receiver after a whole wire.  The wire is a list of items, each paired with whether the
+next key is held when the item arrives. -/
 def run {α : Type} (restart : Bool) (sent : List (Cell α)) (r : Rx α) : List (Bool × Option Nat) → Rx α
   | [] => r
   | (nx, w) :: ws => run restart sent (step restart sent r nx w) ws
@@ -187,12 +189,14 @@ structure Inv {α : Type} (sent : List (Cell α)) (r : Rx α) : Prop where
   /-- The run is established exactly when at least one cell has opened. -/
   est    : r.established = true ↔ 0 < r.pos
 
+/-! ### Supporting lemmas -/
+
 /-- The invariant holds at the start of a run. -/
 theorem inv_init {α : Type} (sent : List (Cell α)) : Inv sent (Rx.init : Rx α) :=
   ⟨rfl, rfl, by simp [Rx.init], by simp [Rx.init], by simp [Rx.init]⟩
 
-/-- An item that opens is exactly the next cell sent: it is cell `pos`, its contents are `b`, and
-its key is the next key if `sw` and the key in use otherwise. -/
+/-- Under the guard's rule, an item that opens is exactly the next cell sent: it is cell `pos`,
+its contents are `b`, and its key is the next key if `sw` and the key in use otherwise. -/
 theorem open_is_next {α : Type} (es : List (Bool × α)) (r : Rx α) (hr : Inv (send false es) r)
     (nx : Bool) (w : Option Nat) (sw : Bool) (b : α)
     (h : openItem false (send false es) r nx w = some (sw, b)) :
@@ -250,13 +254,15 @@ theorem inv_step {α : Type} (es : List (Bool × α)) (r : Rx α) (hr : Inv (sen
       · simp only; omega
       · simp
 
-/-- The invariant holds after any wire (any mix of genuine cells, replays, reorderings and
-forgeries) and any timing of the next key. -/
+/-- Any wire and any timing of the next key keep the invariant.  The wire may be any mix of
+genuine cells, replays, reorderings and forgeries. -/
 theorem inv_run {α : Type} (es : List (Bool × α)) (r : Rx α) (hr : Inv (send false es) r)
     (ws : List (Bool × Option Nat)) : Inv (send false es) (run false (send false es) r ws) := by
   induction ws generalizing r with
   | nil => exact hr
   | cons x ws ih => obtain ⟨nx, w⟩ := x; exact ih _ (inv_step es r hr nx w)
+
+/-! ### Results -/
 
 /-- **What is delivered was sent, in order, and once.**  For any sender, any wire and any timing
 of the next key, the receiver's output is the contents of the first `n` cells sent, for some `n`
@@ -291,8 +297,8 @@ theorem dead_final {α : Type} (restart : Bool) (sent : List (Cell α)) (r : Rx 
     simp only [run, step, hd, ite_true]; exact ih
 
 /-- **Any deviation ends an established run.**  Once a cell has opened, any item other than
-exactly the next cell sent kills the receiver: a drop, a repeat, a reordering, a forgery, or a
-cell under a key the receiver has not been given. -/
+exactly the next cell sent ends the run: a drop, a repeat, a reordering, a forgery, or a cell
+under a key the receiver has not been given. -/
 theorem deviation_ends_run {α : Type} (es : List (Bool × α)) (r : Rx α) (hr : Inv (send false es) r)
     (hest : r.established = true) (hd : r.dead = false) (nx : Bool) (w : Option Nat)
     (hw : w ≠ some r.pos) : (step false (send false es) r nx w).dead = true := by

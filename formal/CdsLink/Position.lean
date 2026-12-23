@@ -5,6 +5,14 @@
 size and `E` is the era length in blocks (`era_blocks`).  Proved here: a counter can be recovered
 from its block and index, the row kinds partition a block, and the rounding in
 `choose_first_counter` starts every run on an era boundary whose first packet is a key row.
+
+Main results, most important first:
+
+* `first_packet_is_key_row`: a run starts at index 0 of the first block of an era, and the row at
+  that index is a key row.
+* `position_injective`: two counters with the same block and index are equal.
+* `rowKind_spec`: the row kinds partition the indices of a block as section 1 states.
+* `era_mono`: a later counter is never in an earlier era.
 -/
 
 namespace CdsLink.Position
@@ -55,8 +63,8 @@ theorem le_roundUp (N P : Nat) (hP : 0 < P) : N ≤ roundUp N P := by
   have := Nat.lt_div_mul_add (a := N + P - 1) hP
   omega
 
-/-- The first counter is less than one era above that value, so if the reserve is longer than an
-era, the run starts inside the range it reserved (`Params.era_within_reserve`). -/
+/-- The first counter is less than one era above the value read, so if the reserve is longer
+than an era, the run starts inside the range it reserved (`Params.era_within_reserve`). -/
 theorem roundUp_lt (N P : Nat) (hP : 0 < P) : roundUp N P < N + P := by
   unfold roundUp
   have := Nat.div_mul_le_self (N + P - 1) P

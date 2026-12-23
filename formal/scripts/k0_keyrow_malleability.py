@@ -1,14 +1,42 @@
-"""A holder of K0 rewrites application data in an FEC-rebuilt block by forging a key row.
+"""Demonstrates an accepted flaw: a holder of K0 can change delivered application data.
 
-The concrete counterpart of CdsLink/Delivery.lean `current_rule_unsound`, with the real
-Reed-Solomon code and the forward preset (k = 16, m = 22, one key row, 976-byte symbols).
-It uses the reference RSCode and symbol layout from ref_python/secure_link.py and does no
-cryptography: the attacker's only power is the one K0 gives, to seal any symbol it likes
-at a key row (and to read the genuine one), plus dropping one packet.
+Exit status 0 means the attack succeeded: the receiver's rule passed the block and the
+delivered row differs from the sender's.
 
-Here the attacker shifts data it cannot read.  On an idle link the dropped data row is a
-decoy, whose contents are public, so the same shift can make the rebuilt row any
-application data the attacker chooses: injection, not only alteration (SPEC/PROTOCOL-edge.md 5.6).
+The rule under attack (SPEC/PROTOCOL-edge.md 4.2 step 5): deliver application data only
+from a block in which no data row or repair opened under K0.  K0 is the bootstrap key,
+which a thief of one end's long-term keys holds; data rows and repairs are sealed under
+an era key K_g, which the thief does not hold.
+
+Why the rule is not enough: key rows are always sealed under K0, and the Reed-Solomon
+decoder uses them.  When a data row is lost, the decoder rebuilds it as a linear
+combination of the k lowest-numbered rows it has, key rows included.  So changing a key
+row changes the rebuilt data row, by an amount that depends only on the code.
+
+The attack, on one block of the forward preset (k = 16, m = 22, one key row, 976-byte
+symbols):
+
+1. Drop data row 5, so the receiver must rebuild it.
+2. Replace key row 0 by the genuine one XOR (the wanted change / the weight key row 0
+   has in rebuilt row 5).  Holding K0 lets the attacker read the genuine row and seal
+   the replacement.
+3. The block passes the rule, since the only forged row is a key row.  Rebuilt row 5
+   reads "PAY 900 TO MALLO" where the sender wrote "PAY 100 TO ALICE"; the other data
+   rows are unchanged.
+
+The attacker needs only the XOR of the old and new text, not the old text itself.  This
+script shows that alteration.  It does not show the stronger variant of 5.6: on an idle
+link the dropped row is a decoy, whose contents are public, so the attacker can make the
+rebuilt row any application data it chooses.
+
+What is modelled: the real RSCode and symbol layout of ref_python/secure_link.py.  There
+is no encryption: which key sealed a row is a label, and the attacker's power is to
+replace a row labelled K0.  What the receiver makes of the forged key row is not modelled.
+
+This is the concrete counterpart of `current_rule_unsound` in CdsLink/Delivery.lean,
+which proves the same with a single XOR parity; `fixed_rule_sound` there proves a
+receiver-only fix.  The flaw is documented in formal/README.md (finding 1) and
+SPEC/PROTOCOL-edge.md 5.6.
 
     python3 -I formal/scripts/k0_keyrow_malleability.py ref_python
 """

@@ -18,10 +18,12 @@ Keys are modeled as terms, with HKDF and SHA-256 treated as injective, as in `Sy
 What a guard seals in one run and direction is a list of cells.  The `i`-th cell is sealed under
 some key of that run and direction, with counter `i` (`dp_tx_cell` seals with `lane->position`).
 The nonce is the key's 4-byte salt followed by the 64-bit counter (`kdf10_nonce`), so distinct
-counters under one key give distinct nonces.  Sealed records work the same way, with a key
-derived from the storage key and the record's sequence number in place of the counter.  That key
-changes every 2^24 records: record `i` of a run is sealed under the run's sub-key for epoch
-`i >> 24`.
+counters under one key give distinct nonces.  Sealed records work the same way: the key is
+derived from the storage key, and the record's sequence number takes the place of the counter.
+That key changes every 2^24 records: record `i` of a run is sealed under the run's sub-key for
+epoch `i >> 24`.
+
+Main results, most important first:
 
 * `seals_nodup`: across all the runs of a host guard and an accelerator guard, in both
   directions, no (key, counter) pair occurs twice, provided that each guard's nonces differ
@@ -83,6 +85,8 @@ across the runs in which it sealed at least one cell. -/
 def SenderNoncesFresh (runs : List RunLog) : Prop :=
   ∀ d, ((runs.filter fun x => 0 < x.cells d).map fun x => senderNonce d x.run).Nodup
 
+/-! ## Supporting lemmas -/
+
 /-- A list `[f 0, f 1, ...]` whose entries carry their own index has no duplicates. -/
 theorem nodup_map_indexed {β : Type} (f : Nat → β × Nat) (hf : ∀ i, (f i).2 = i) (n : Nat) :
     ((List.range n).map f).Nodup :=
@@ -121,10 +125,12 @@ theorem RunLog.seals_nodup (x : RunLog) : x.seals.Nodup := by
   have h1 := mem_sealsIn ha; have h2 := mem_sealsIn hb
   rw [hab] at h1; rw [h1.1] at h2; cases h2.1
 
+/-! ## Results -/
+
 /-- **No key and counter twice.**  Across all the runs in `runs`, no (key, counter) pair is
-sealed twice.  The only assumption is `SenderNoncesFresh`; runs in which a guard sealed nothing
-are left out of it, whatever their nonces.  Nothing is assumed about the peer's nonces, because
-each guard's own nonce keeps its own direction apart.  Nothing is persisted.
+sealed twice.  The only assumption is `SenderNoncesFresh`, which leaves out runs in which a guard
+sealed nothing, whatever their nonces.  Nothing is assumed about the peer's nonces, because a
+guard's own nonce is enough to tell apart the runs it seals in.  Nothing is persisted.
 
 The C ensures the assumption.  A guard draws a fresh nonce whenever it starts over
 (`begin_hello`, called by `fw_init` and `fw_restart`).  It seals only once it is KEYED:
@@ -164,8 +170,8 @@ theorem seals_nodup (runs : List RunLog) (fresh : SenderNoncesFresh runs) :
     obtain ⟨hrb, hpb⟩ := mem_runSeals hb
     exact notLater a.1.dir hpa y hmem hpb (by rw [← hrb, hra])
 
-/-- No (key, counter) pair is sealed twice if each guard draws a fresh nonce in every run, whether
-it seals or not, since that implies the assumption of `seals_nodup`. -/
+/-- If each guard draws a fresh nonce in every run, whether it seals or not, no (key, counter)
+pair is sealed twice.  Such nonces satisfy the assumption of `seals_nodup`. -/
 theorem seals_nodup_of_fresh (runs : List RunLog)
     (fresh : (runs.map fun x => x.run.host).Nodup ∧ (runs.map fun x => x.run.acc).Nodup) :
     (allSeals runs).Nodup :=
@@ -175,8 +181,8 @@ theorem seals_nodup_of_fresh (runs : List RunLog)
     · exact fresh.2.sublist (List.Sublist.map _ List.filter_sublist)
 
 /-- **A replayed HELLO cannot make a key recur.**  The answering guard seals under keys of a run
-whose own half of the run id is its fresh nonce `freshAcc`.  None of them is a key it sealed
-under in any run `r` in which its own nonce was different, whatever the replayed half
+in which its half of the run id is its fresh nonce `freshAcc`.  None of these keys is one it
+sealed under in any run `r` in which its own nonce was different, whatever the replayed half
 `replayedHost` is.  The theorem is stated for the accelerator guard; the host guard's case is
 the same with the two halves exchanged. -/
 theorem replayed_hello_new_keys (replayedHost freshAcc : Nat) (keyOf : Nat → Nat) (n : Nat)
@@ -191,8 +197,8 @@ theorem replayed_hello_new_keys (replayedHost freshAcc : Nat) (keyOf : Nat → N
 
 /-- A seal key as a term: its run and its epoch.  Each run has one seal root, derived from the
 storage key and the run id (`become_keyed` calls `kdf10_seal_key`; `csr_seal_key_write` refuses
-a second root), so a run has one sequence.  Record `i` is sealed under the root's sub-key for
-epoch `e = i >> 24`, `AES(root, B(e,0)) || AES(root, B(e,1))`.  (The rule before the review of
+a second root), so a run has one sequence of records.  Record `i` is sealed under the root's sub-key
+for epoch `e = i >> 24`, `AES(root, B(e,0)) || AES(root, B(e,1))`.  (The rule before the review of
 2026-12-03, one key per run, is the case with all epochs equal.) -/
 structure SealKey where
   run   : Run
@@ -209,10 +215,10 @@ theorem recordsPerKey_eq : recordsPerKey = 2 ^ 24 := rfl
 def sealKeyOf (r : Run) (i : Nat) : SealKey := ⟨r, i / recordsPerKey⟩
 
 /-- The `n` records sealed in run `r`, each given by its key and its sequence number.  The nonce
-is the record's sequence number in the run (`seal_record` uses `kdf10_nonce(salt,
+counter is the record's sequence number in the run (`seal_record` uses `kdf10_nonce(salt,
 seal_sequence)`, and `gov_restart` restarts `seal_sequence` at 0).  Only the accelerator guard
-seals records, and only while KEYED, so (as argued at `seals_nodup`) its runs that seal records
-have distinct accelerator nonces. -/
+seals records, and only while KEYED, so its runs that seal records have distinct accelerator
+nonces, as argued at `seals_nodup`. -/
 def recordsIn (r : Run) (n : Nat) : List (SealKey × Nat) :=
   (List.range n).map fun i => (sealKeyOf r i, i)
 
@@ -237,7 +243,7 @@ theorem records_nodup (runs : List (Run × Nat)) (fresh : (runs.map fun x => x.1
       exact fresh.1 (List.mem_map.mpr ⟨y, hmem, by rw [hr]⟩)
 
 /-- Among the first `n` sequence numbers, at most 2^24 fall in any one epoch `e`, and at most
-`n − e · 2^24` (the second bound is what makes the induction go through). -/
+`n − e · 2^24`.  The second bound is what makes the induction go through. -/
 theorem epoch_count_le (e : Nat) : ∀ n : Nat,
     ((List.range n).filter (fun i => i / 16777216 = e)).length ≤ 16777216 ∧
       ((List.range n).filter (fun i => i / 16777216 = e)).length ≤ n - e * 16777216
@@ -251,8 +257,7 @@ theorem epoch_count_le (e : Nat) : ∀ n : Nat,
     all_goals omega
 
 /-- **No seal sub-key seals more than 2^24 records.**  Within a run, the records under one key
-are those of one epoch, and keys of different runs are different terms, since a key names its
-run. -/
+are those of one epoch.  Keys of different runs are different terms, since a key names its run. -/
 theorem records_per_key_le (r : Run) (n : Nat) (key : SealKey) :
     ((recordsIn r n).filter (fun x => x.1 = key)).length ≤ recordsPerKey := by
   unfold recordsIn

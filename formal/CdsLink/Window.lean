@@ -15,13 +15,15 @@ The model keeps only what the loop reads: the head, the highest block seen, and 
 symbols each block holds.  The flag `waited` stands for the loss timeout of `rx_window_next`
 (`later_packets >= LOSS_TIMEOUT_BLOCKS * m`) and may take any value.
 
-* `next_gives_up_only_incomplete`: `rx_window_next` gives up only on a block holding fewer than
-  `k` symbols.
+Main results, most important first:
+
 * `insert_never_evicts_complete`: every block the insert pushes out held fewer than `k` symbols.
 * `drain_first_head_delivered`: when the insert asks for a drain, the next drain step delivers
   the head block.
-* `old_insert_can_drop_complete`: the previous loop pushed out a block holding `k` symbols; from
-  the same state the new loop asks for a drain instead.
+* `next_gives_up_only_incomplete`: `rx_window_next` gives up only on a block holding fewer than
+  `k` symbols.
+* `old_insert_can_drop_complete`: on an example, the previous loop pushed out a block holding `k`
+  symbols; from the same state the fixed loop asks for a drain instead.
 
 Not modeled: the two other ways the window moves, a rejoin (a packet more than `REJOIN_BLOCKS`
 blocks past `high_block`) and the adoption of a run.  Both restart the window with
@@ -56,8 +58,8 @@ inductive Drain | delivered | lost | nothing
   deriving DecidableEq
 
 /-- `rx_window_insert` for a symbol of block `b`, after the fix.  While `b` is more than `W`
-blocks past the head, the loop drops the head, unless the head holds `k` symbols; in that case
-it raises `high` and asks for a drain.  `fuel` bounds the loop, and `b - next` is enough.
+blocks past the head, the loop drops the head.  If the head holds `k` symbols, the loop instead
+raises `high` and asks for a drain.  `fuel` bounds the loop, and `b - next` is enough.
 Not modeled: a late or repeated symbol.  The C answers `RX_LATE` before the loop and
 `RX_REPEATED` after it and places nothing, whereas `place` here always adds a symbol. -/
 def insertLoop (k W b : Nat) : Nat → Win → Ins × Win

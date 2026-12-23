@@ -62,7 +62,7 @@ one is given.  Every fix dated 2026-12-13 to 2026-12-15 was uncommitted when rec
 
 | Item | In one line | Status | Date | Note |
 |---|---|---|---|---|
-| F1 | `formal/README.md` and a `Replay.lean` docstring said the count alarm wipes the keys within `T + 1` datagrams; the C can take `2T + 1` | Resolved | 2026-12-13 | Model keeps `fresh_seen`; `stale_traffic_wipes_keys` proves `2 (T + 1)`; `fresh_k0_spares_one_alarm` shows `T + 1` is not met |
+| F1 | `formal/README.md` and a `Replay.lean` docstring (since moved to `Replay/Silence.lean`) said the count alarm wipes the keys within `T + 1` datagrams; the C can take `2T + 1` | Resolved | 2026-12-13 | Model keeps `fresh_seen`; `stale_traffic_wipes_keys` proves `2 (T + 1)`; `fresh_k0_spares_one_alarm` shows `T + 1` is not met |
 | F2 | `scripts/axioms.lean` printed the axioms; nothing failed on a bad one | Resolved | 2026-12-13 | `#audit` fails `make proofs` on any axiom outside the three standard ones |
 | F3 | The proofs compile and the axiom audit passes | Resolved | 2026-12-06 | None |
 | F4 | In the C, repeats of one later packet counted toward the loss timeout | Resolved | 2026-12-13 | `rx_window_insert` counts only newly inserted packets; `test_repeats_do_not_time_out` |
@@ -127,7 +127,8 @@ one is given.  Every fix dated 2026-12-13 to 2026-12-15 was uncommitted when rec
 
 **Resolved 2026-12-13.**
 - **Where.**  `formal/README.md` line 131 and finding 11 (line 294); `Replay.lean` lines 1080-1081 ("while no
-  packet is fresh, every `T + 1` datagrams wipe the keys at least once") and 1055-1056.  C:
+  packet is fresh, every `T + 1` datagrams wipe the keys at least once") and 1055-1056, as the file was
+  before its split into `Replay/` (this part is `Replay/Silence.lean`).  C:
   `edge/src/receiver.c` `check_stall_by_count`.
 - **Problem.**  The C's count alarm wipes only when `fresh_seen <= stall_seen`.  `fresh_seen` is set by any
   new packet (under `K0` or an era key); `stall_seen` restarts only on a new packet under an era key, on
@@ -135,7 +136,7 @@ one is given.  Every fix dated 2026-12-13 to 2026-12-15 was uncommitted when rec
   `1 <= j <= T`, the first alarm does not wipe and the second does: up to `2T + 1` datagrams (forward: 11,881
   instead of 5,941).  The silence alarm still wipes within `S` ticks (`junk_cannot_silence`).  The SPEC
   (4.2 step 6, 5.6) was right; only `formal/README.md` and the docstring were wrong.
-- **Fix (the user chose to change the model).**  `Replay.lean` tells `Kind.fresh` from `Kind.freshK0` and
+- **Fix (the user chose to change the model).**  `Replay/Silence.lean` tells `Kind.fresh` from `Kind.freshK0` and
   keeps `fresh_seen` as `Clocks.fresh`.  `stale_traffic_wipes_keys` now proves `n` datagrams wipe at least
   `n / (T + 1) - 1` times, so `2 (T + 1)` always do; `fresh_k0_spares_one_alarm` shows the gap.  Main
   theorems now 153 (108 edge); README and `docs/BUILDING.md` say so.  Built and audited with Lean 4.36.0 in

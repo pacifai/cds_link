@@ -2,7 +2,7 @@
 
 This map is everything the firmware of an FPGA edge link may do to its two diodes, the transmit side and the receive side.  The firmware runs the engine, the C code that makes each era's keys ([PROTOCOL-edge.md, section 6](PROTOCOL-edge.md#6-the-c-peer)); the design is in [docs/FPGA-PLAN-edge.md](../docs/FPGA-PLAN-edge.md).
 
-In this repository the map exists as C calls.  The engine (`peer_step` in [peer.c](../edge/src/peer.c)) reaches the two sides only through the eight functions of [engine_io.h](../edge/include/engine_io.h).  `cdslink` implements them with threads ([engine_io_threads.c](../edge/src/engine_io_threads.c)), the tests with a model of the FPGA's links ([engine_io_links.c](../edge/tests/engine_io_links.c)), and the FPGA's firmware will implement them with the registers below.  Offsets and widths are assigned when the RTL is written; the registers, their directions and their effects are the specification.
+In this repository the map exists as C calls.  The engine (`peer_step` in [peer.c](../edge/src/peer.c)) reaches the two sides only through the eight functions of [engine_io.h](../edge/include/engine_io.h).  `cdslink` implements them with threads ([engine_io_threads.c](../edge/src/engine_io_threads.c)), the tests with a model of the FPGA's links ([engine_io_links.c](../edge/tests/engine_io_links.c)), and the FPGA's firmware implements them with the registers below.  This document specifies the registers, their directions and their effects; offsets and widths belong to the RTL.
 
 The registers are in two blocks, one inside each diode, on that diode's clock and bus port.  The engine has no other connection to a diode.
 
