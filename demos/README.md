@@ -14,9 +14,9 @@ The pages need no server and no build step: open them straight from disk in any 
 ## Reading a page
 
 - **Two lanes, side by side.**  The left lane is the *reference*: the wire untouched.  The right lane is the *attacked* wire.  A few scenarios compare two honest runs instead (an idle link beside a busy one, for example).
-- **The page opens on the wire**, drawn as an outside observer sees it.  Every packet or cell is the same gray, because they are all sealed and all the same size.  Three colors carry the story: **gray** is traffic, **magenta** is what the attacker did (dropped, altered, added, held back, read), and **green** or **red** is what became of the data.  The guard page adds gold for a HELLO, the one kind of cell that travels in the clear.
-- **Point at the traffic to see inside.**  A round lens follows the pointer and shows what each packet or cell under it carried and what the receiver did with it.  The other lane shows the same lens at the same spot, so the two wires can be compared place for place.  A tooltip beside the lens describes the mark at its center.  On a touch screen, tap; with a keyboard, Tab to the drawing and use the arrow keys.
-- **X-ray**, at the end of the control bar, shows the whole drawing that way.  It also adds what the wire view leaves out: the edge link's return channel and the receiver's reasons for refusing, the guard's runs and key changes, and the tables behind the request and write strips.  Press it again to go back to the wire.
+- **Each lane is drawn as an X-ray**: what each packet or cell carried and what the receiver did with it.  **Magenta** is what the attacker did (dropped, altered, added, held back, read), and **green** or **red** is what became of the data.  The guard page also shows its runs and key changes, and tables of the host's requests and the accelerator's writes.
+- **Point at a mark** for a tooltip that describes it.  On a touch screen, tap; with a keyboard, Tab to the drawing and use the arrow keys.
+- **On the edge page, a switch over the lanes picks the direction**: External → Enclave, where the attacks are, with the receiver's reasons for refusing; or Enclave → External, the backward channel.
 - **The control bar** stays in view as you scroll.  It holds every control, and the outcome.
   - **The attack picker** comes first, with previous and next buttons on either side.
   - **Play and speed** are beside it.  Under them, the clock shows *link time*: the time inside the recording, slowed down so you can follow it.  The scrubber goes to any moment; its marks are the events of the attack, and the diamond is the verdict.  The Left and Right keys step one event at a time.
@@ -45,7 +45,7 @@ Each scenario is two runs of the project's own C code, recorded by a test progra
 
 Every attack comes from the threat suites (`edge/tests/test_threats.c`, `guard/tests/test_threats.c`), which test the same attacks as pass/fail.
 
-**What a replay is not.**  It is not a speed measurement: the clock is link time, slowed for reading (`make bench-link` and `make guard-bench` measure speed).  Nor is it hardware: everything runs in one process on one machine.  Each page says this in its "Recorded run" section, with the recorder, source revision, date, seed and parameters.
+**What a replay is not.**  It is not a speed measurement: the clock is link time, slowed for reading (`make bench-link` and `make guard-bench` measure speed).  Nor is it hardware: everything runs in one process on one machine.  Each page says this under "How was this recorded, and what are its limits?", with the recorder, source revision, date, seed and parameters.
 
 ### Rules the demos follow
 
@@ -63,7 +63,7 @@ The recorders and the validator, [`tools/demo_check.py`](../tools/demo_check.py)
 
 ### Edge link
 
-The edge link sends fixed-size packets at a fixed rate.  It groups them in *blocks* of 16 data packets plus 6 *repair* packets, so the receiver can rebuild a block that loses up to 6 packets.  (Blocks on the return channel are 8 data plus 4 repair.)  Keys change every *era*, about a second.  Scenarios run in quantum-safe mode unless stated otherwise.  Each recording covers 48 blocks (528 ms of link time) once the first era's keys are in use.
+The edge link sends fixed-size packets at a fixed rate.  It groups them in *blocks* of 16 data packets plus 6 *repair* packets, so the receiver can rebuild a block that loses up to 6 packets.  (Blocks on the backward channel, from the enclave to the external, are 8 data plus 4 repair.)  Keys change every *era*, about a second.  Scenarios run in quantum-safe mode unless stated otherwise.  Each recording covers 48 blocks (528 ms of link time) once the first era's keys are in use.
 
 | Attack | Scenario | What happens | Verdict |
 |---|---|---|---|
@@ -73,14 +73,14 @@ The edge link sends fixed-size packets at a fixed rate.  It groups them in *bloc
 | | `inject` | Forged packets, both random and with a genuine-looking header.  All refused. | held |
 | | `replay` | Recorded packets sent again.  Refused. | held |
 | | `reorder` | Packets swapped and delayed.  Accepted, as long as they arrive within the reorder window. | held |
-| | `earlier-run` | A recording of a whole earlier session played back.  Refused as an old session. | held |
+| | `earlier-run` | A recording of a whole earlier run played back.  Refused as an old run. | held |
 | Watching the wire | `watch` | An idle link beside a busy one.  On the wire they look the same: same packet size, same rate. | held |
 | Keys | `stolen-key` | The pre-shared key is stolen.  The attacker can neither read the traffic nor pose as one end. | held |
 | | `quantum` | A future quantum computer against classical mode (a documented gap), beside quantum-safe mode.  Classical mode is deprecated and switched off in the programs; the recorder still runs it, in process, to show why.  The simulated attacker is simply handed the classical (X25519) secrets, and the page says so. | known gap |
 
 ### Guard
 
-The guard sends one encrypted 4,108-byte *cell* per time slot in each direction, busy or not.  Keys change every era.  Any interference ends the current *run* (session), and the two guards start a new one with fresh keys.  So that you can follow it, the attacker acts once per scenario (twice in `replay-cell`), and uses only what it can see on the wire.  The recordings use the test suite's short eras of 64 cells so that several fit on screen; the page gives the real-world figures beside them.
+The guard sends one encrypted 4,108-byte *cell* per time slot in each direction, busy or not.  Keys change every era.  Any interference ends the current *run*, and the two guards start a new one with fresh keys.  So that you can follow it, the attacker acts once per scenario (twice in `replay-cell`), and uses only what it can see on the wire.  The recordings use the test suite's short eras of 64 cells so that several fit on screen; the page gives the real-world figures beside them.
 
 | Attack | Scenario | What happens | Verdict |
 |---|---|---|---|
@@ -96,7 +96,7 @@ The guard sends one encrypted 4,108-byte *cell* per time slot in each direction,
 | | `host-reads` | The host tries to reach memory outside the allow-list.  Every request is refused. | held |
 | | `firmware-hang` | The guards' firmware stops.  The hardware keeps going, and wipes its key on its own once the key's usage limit is reached. | contained |
 
-**Not covered by either demo:** altering or forging the key-exchange messages themselves (beyond what the threat suites already test), and the separate analysis in `formal/scripts/k0_keyrow_malleability.py`.
+**Not covered by either demo:** altering or forging key-exchange messages beyond what the threat suites test, and the accepted flaw shown by `formal/scripts/k0_keyrow_malleability.py`: the holder of one end's keys can alter data in a block rebuilt from repairs.
 
 ## Regenerating the data
 
@@ -133,9 +133,9 @@ demos/
 │                      site.js    brand text and links between pages
 │                      KIT.md     reference for page authors
 │                      fixture/   a test page with synthetic data (never bundled)
-├── edge/            index.html, edge.js (draws the block grid, from outside and inside), data/ (the recordings)
-├── guard/           index.html, guard.js and guard.css (draw the cell tape from outside and inside, the
-│                    budget chart and the requests and writes), data/ (the recordings)
+├── edge/            index.html, edge.js (draws the block grid, one view per direction), data/ (the recordings)
+├── guard/           index.html, guard.js and guard.css (draw the cell tape, the budget
+│                    chart and the request and write tables), data/ (the recordings)
 ├── gallery/         the demos as Markdown pages with screenshots, for browsing on GitHub (generated:
 │                    python3 demos/gallery/make_gallery.py after make demo-data)
 └── pacifai-tabs.json   the site tabs demo_publish.py and the gallery put around the demos

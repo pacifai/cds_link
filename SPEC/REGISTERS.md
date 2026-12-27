@@ -17,12 +17,12 @@ Access: **R** firmware reads, **W** firmware writes, **RC** read clears, **WO** 
 | 0x020 | `ALARMS` | RC | `csr_alarms` | bit 0 tag.  bit 1 protocol.  bit 2 key limit.  bit 3 control overflow.  bit 4 cap.  bit 5 filter.  bit 6 unseal.  Bits 0 to 3 mean the run has ended: the receive lane has wiped its keys (bits 0, 1, 3), or the lane concerned has (bit 2) |
 | 0x028 | `RESTART` | W | `csr_restart` | Any write ends the run.  Wiped: both lanes, the seal and unseal roots and the record keys derived from them, the HELLO received, both control queues, every queued TLP (including records the governor still held) and the flow-control state.  The policy is unloaded and data disabled.  Kept: the governor's bucket, its clock, and the sealed window's position (records released since power-on) |
 
-## Configuration (strapped or written once before the first run)
+## Configuration (fixed at power-on; firmware reads only)
 
 | Offset | Register | Access | C call | Contents |
 |---|---|---|---|---|
 | 0x040 | `ERA_CELLS` | R | `dp_config_t` | Cell times per era: what the governor's release clock divides |
-| 0x048 | `KEY_CELLS_MAX` | R | `dp_config_t` | Cells one key may seal or open: (1 + grace eras) × `ERA_CELLS`.  A lane that reaches it wipes its key and raises the key-limit alarm.  Firmware cannot write it after power-on, so the limit holds when firmware errs |
+| 0x048 | `KEY_CELLS_MAX` | R | `dp_config_t` | The configured limit on the cells one key may seal or open: (1 + grace eras) × `ERA_CELLS`, never more than the constant `KEY_CELLS_MAX` of [PROTOCOL-guard.md, section 2.5](PROTOCOL-guard.md#25-how-much-one-key-may-seal).  A lane that reaches it wipes its key and raises the key-limit alarm.  Firmware cannot write it after power-on, so the limit holds when firmware errs |
 
 ## HELLO
 

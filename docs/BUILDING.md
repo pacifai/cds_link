@@ -3,7 +3,7 @@
 The C in this repository implements two links for [SL5](https://sl5.org/) data centers:
 
 - **the edge link** ([`edge/`](../edge), ported from the Python in [`ref_python/`](../ref_python)), which joins a weight enclave to the subnet of agents that use it, data centers to one another, or a data center to the Internet;
-- **the guard** ([`guard/`](../guard); left as it stands for now), between a host and an accelerator inside the enclave.
+- **the guard** ([`guard/`](../guard)), between a host and an accelerator inside the enclave.  Work on the guard is paused (as of December 2026).
 
 Both are written with a future hardware implementation in mind, and keep to these guidelines where feasible:
 
@@ -14,20 +14,12 @@ Both are written with a future hardware implementation in mind, and keep to thes
 
 ## Layout
 
-The [README](../README.md#layout) has the tree of the whole repository.  The top-level [`Makefile`](../Makefile) holds every build and test target (`make help`).  What each part holds:
+The [README](../README.md#layout) has the tree of the whole repository, and each directory's README lists its own files.  The top-level [`Makefile`](../Makefile) holds every build and test target (`make help`).  The two specifications:
 
 - [SPEC/PROTOCOL-edge.md](../SPEC/PROTOCOL-edge.md): the edge link's protocol: where it runs, its rate limits and how they add up to an enclave's budget, the persisted packet counter, the key exchange in each direction, key rows and eras, and how the C peer splits its work between threads.
 - [SPEC/PROTOCOL-guard.md](../SPEC/PROTOCOL-guard.md): the guard's protocol: fixed-size sealed cells, runs keyed from two fresh nonces, the same per-direction key exchange, the hand-over of keys, the datapath's own key-use limit, and the accelerator guard's policy.
-- [core/primitives](../core/primitives): the low-level algorithms (hashing, the two AEADs, X25519, ML-KEM-768 and -1024, Reed-Solomon, the key derivations), tested against the Python references, independent vectors and vendored third-party libraries.  By default the hashes, ChaCha20-Poly1305, X25519 and ML-KEM-768 come from those libraries and the rest from the in-house code; `BACKEND=src` builds everything from the in-house code.
-- [core](../core): the key management the two links share.
-- [edge](../edge): one end of the edge link as one program, `cdslink`.
-- [guard](../guard): the guard's datapath model and control plane, and `softguard`, which runs them as a program.
-- [ref_python](../ref_python): the Python references the C tests check against.  [`gen_vectors.py`](../core/primitives/tests/gen_vectors.py) and [`gen_vectors_v10.py`](../core/primitives/tests/gen_vectors_v10.py) generate test vectors from them, and [`edge/tests/interop.sh`](../edge/tests/interop.sh) runs the C peer against `pipe_tool.py`.
-- [formal](../formal): Lean proofs of what the two protocol specifications claim, with the models' assumptions and findings.
-- [demos](../demos): the two replay demos: the kit, the pages and the recorded traces.
-- [tools](../tools): `link_budget.py`, `rcalc.py`, `guard_keygen.c`, `tlp.py`, and the demos' validator, packager and publisher (`demo_check.py`, `demo_bundle.py`, `demo_publish.py`).
 
-Each directory's README lists its own files.
+By default most primitives come from vendored libraries; [core/primitives/README.md](../core/primitives/README.md#building-and-testing) says which, and how `BACKEND=src` builds everything from the in-house code.
 
 ## Targets
 
@@ -36,8 +28,9 @@ Run every target from the repository's top directory.
 | Target | What it does |
 |---|---|
 | `make` | builds `core/primitives/libcdscrypto.a`, `edge/cdslink`, `guard/softguard/softguard` and `tools/guard_keygen` |
-| `make tests` | every test target below, one after another, continuing past failures: `short-tests`, `long-tests`, `crosscheck`, `srctest`, `asan`, `tsan`, `interop`, `threats`, `scale`, `bench`, `bench-link`, `guard-threats`, `guard-demo`, `guard-bench` and `demo-check`.  It needs what each of them needs (real-time priority for the edge link's end-to-end tests, a Python with `numpy`, `cryptography` and `kyber-py`), and does not run `make proofs` |
-| `make short-tests` | every suite: the 15 [primitives](../core/primitives) test programs (the 8 whose code differs between backends run a second time against the in-house code), the 12 [edge](../edge/tests) unit-test programs, the 6 [guard](../guard) test programs, then the edge link's end-to-end tests (two real peers over loopback) |
+| `make tests` | every test target below, one after another, continuing past failures: `short-tests`, `long-tests`, `crosscheck`, `srctest`, `asan`, `tsan`, `interop`, `threats`, `threats-links`, `fpga-pkg-check`, `fpga-sim`, `scale`, `bench`, `bench-link`, `guard-threats`, `guard-demo`, `guard-bench` and `demo-check`.  It needs what each of them needs (real-time priority for the edge link's end-to-end tests, a Python with `numpy`, `cryptography` and `kyber-py`, Verilator for `fpga-sim`), and does not run `make proofs`.  Each target's output goes to `test-logs/`, and a summary report ends the run; `RUN_TESTS="short-tests asan"` runs only those |
+| `make test-summary` | the summary report of the last `make tests` again, from its logs |
+| `make short-tests` | every suite: the 15 [primitives](../core/primitives) test programs (the 8 whose code differs between backends run a second time against the in-house code), the 13 [edge](../edge/tests) unit-test programs, the 6 [guard](../guard) test programs, then the edge link's end-to-end tests (two real peers over loopback) |
 | `make unit` | the same without the end-to-end tests: no network, no real-time priority needed |
 | `make long-tests` | the primitives tests over far more inputs (about three minutes) |
 | `make crosscheck` | the in-house primitives against the vendored third-party libraries |
@@ -45,7 +38,7 @@ Run every target from the repository's top directory.
 | `make asan` | AddressSanitizer and UndefinedBehaviorSanitizer builds of all three suites (the primitives with the vendored code too) and of the guard's threat suite |
 | `make bench` | microseconds per primitive operation |
 | `make vectors` | regenerates both links' test vectors from [`ref_python`](../ref_python) (`ACVP=DIR` adds NIST's ML-KEM-1024 vectors) |
-| `make proofs` | builds the Lean 4 proofs in [formal](../formal) and prints the axioms behind each of the 153 main theorems (108 for the edge link, 45 for the guard).  It fails if any theorem rests on an axiom beyond Lean's three standard ones.  Needs Lean 4.36.0 through elan; about 10 seconds |
+| `make proofs` | builds the Lean 4 proofs in [formal](../formal) and prints the axioms behind each main theorem ([formal/README.md](../formal/README.md) gives the count).  It fails if any theorem rests on an axiom beyond Lean's three standard ones.  Needs Lean 4.36.0 through elan; about 10 seconds |
 | `make clean` | removes everything the Makefiles built |
 
 The edge link:
@@ -57,12 +50,23 @@ The edge link:
 | `make interop` | the C peer against the Python reference, in both directions, on both channels |
 | `make scale` | throughput and latency of two C peers over loopback as the forward rate rises (a measurement, about two minutes) |
 | `make threats` | the threat suite: 29 scenarios, one per adversary capability, each reported PASS, GAP (a documented weakness) or FAIL.  27 run both ends in one process; 2 run real peers over loopback and need real-time priority as `make link` does (about 15 seconds) |
+| `make threats-links` | the threat suite's 27 in-process scenarios again, with the engine reaching the two diodes through the model of the FPGA's fixed-rate links (PROTOCOL-edge.md 6.3) in place of the mailboxes |
+| `make links-holdup` | what a held-up engine costs for each length of the links' queues, and with the mailboxes for comparison (a measurement) |
 | `make bench-link` | processor time per packet (send; receive with no loss and with 10 % loss) and per era's key exchange: Table 3 of `Overview.pptx` for the C (a few seconds, no privileges) |
 | `make budget` | what can leave an enclave by its edge links ([`tools/link_budget.py`](../tools/link_budget.py)), and whether each link's pair of rates keeps the protocol's guarantees.  `BUDGET_ARGS` names the links, as in `BUDGET_ARGS="--hold-days 365 enclave:250:2000 external:220:500"`; with none it prints the presets and the floors.  Arithmetic only: nothing is measured or enforced |
 
 `scale`, `threats` and `bench-link` are the C counterparts of `link_tests.py sweep`, `threats` and `bench` in `ref_python`; [edge/tests/README.md](../edge/tests/README.md) describes each.
 
 **The mode.**  Every program and target runs the quantum-safe key exchange.  Classical mode is deprecated and switched off (`CLASSICAL_MODE` in [`edge/include/constants.h`](../edge/include/constants.h) section 8 and in [`ref_python/secure_link.py`](../ref_python/secure_link.py)).  The unit tests still check its code.  Its end-to-end tests run only with `CLASSICAL=1` (`make CLASSICAL=1 link`, and likewise `interop`, `threats`, `scale` and `bench-link`), which builds separate programs with the switch on ([`edge/tests/README.md`](../edge/tests/README.md)).
+
+The edge link on an FPGA ([`edge/fpga`](../edge/fpga/README.md)):
+
+| Target | What it does |
+|---|---|
+| `make fpga-pkg` | regenerates the RTL package of constants (`edge/fpga/rtl/pkg/cds_edge_pkg.sv`) from the C headers |
+| `make fpga-pkg-check` | fails if the committed package differs from what `fpga-pkg` would write |
+| `make fpga-sim` | the package check, lint, then each written RTL module against the C it copies under Verilator, and a summary report.  Needs Verilator on the PATH, or `VERILATOR=` naming it |
+| `make fpga-sync` | lists each RTL module whose copied C file has changed since the module was last checked against it (`edge/fpga/SYNC`) |
 
 The guard:
 
@@ -90,7 +94,7 @@ A suite runs to completion even when an earlier one failed, and the exit status 
 
 ## Not built here
 
-- **Hardware.**  The guard has no RTL in this repository; `guard/model` is what RTL would be checked against.
+- **Hardware.**  The guard has no RTL in this repository; `guard/model` is what RTL would be checked against.  The edge link's RTL is in [`edge/fpga`](../edge/fpga/README.md).
 
 ---
-*The design is Ari Trachtenberg's; Claude wrote much of the code from it.  The author has reviewed the edge link, the primitives it uses and its proofs, but has not yet fully reviewed the guard, its proofs or the version-10 additions under `core/` ([README](../README.md#authorship-and-review)).*
+*Authorship and review: see the [README](../README.md#authorship-and-review).*

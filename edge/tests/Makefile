@@ -3,7 +3,7 @@
 #   make              run every test: the unit tests, then the end-to-end link tests
 #   make unit         the unit tests only (no network, no real-time priority needed)
 #   make link         the end-to-end tests: the real programs over UDP on loopback
-#   make interop      the C programs against the Python reference (needs the venv; see interop.sh)
+#   make interop      the C programs against the Python reference (needs a Python with numpy, cryptography and kyber-py; PY=... names it; see interop.sh)
 #   make asan         the unit tests under AddressSanitizer + UndefinedBehaviorSanitizer
 #   make tsan         the lock-free rings (stream, ring) under ThreadSanitizer
 #   make scale        the live throughput and latency sweep: two peers (a DEBUG build, cdslink_dbg)

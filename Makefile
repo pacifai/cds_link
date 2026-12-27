@@ -137,9 +137,17 @@ ALL_TESTS = short-tests long-tests crosscheck srctest asan tsan interop threats 
 RUN_TESTS ?= $(ALL_TESTS)
 TEST_LOGS ?= test-logs
 
+# The seed of the FPGA testbenches' random inputs (edge/fpga/sim/tb_common.h): TB_SEED if given,
+# else a fresh one for each run, passed to every testbench and printed with the summary.
+ifeq ($(origin TB_SEED),undefined)
+TB_SEED := $(shell od -An -N8 -tu8 /dev/urandom | tr -d ' ')
+endif
+export TB_SEED
+
 tests:
 	@mkdir -p "$(TEST_LOGS)"; rm -f "$(TEST_LOGS)"/*.log "$(TEST_LOGS)"/*.status "$(TEST_LOGS)"/*.seconds \
 	"$(TEST_LOGS)"/summary.txt; \
+	echo "FPGA testbench seed: TB_SEED=$(TB_SEED) (give it to make to repeat this run's inputs)" > "$(TEST_LOGS)/notes"; \
 	for t in $(RUN_TESTS); do echo "######## make $$t"; start=$$(date +%s); \
 	{ $(MAKE) $$t; echo $$? > "$(TEST_LOGS)/$$t.status"; } 2>&1 | tee "$(TEST_LOGS)/$$t.log"; \
 	echo $$(( $$(date +%s) - start )) > "$(TEST_LOGS)/$$t.seconds"; echo; done; \

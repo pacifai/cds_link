@@ -5,9 +5,9 @@ The kit is `demos/shared/`: `demo.css` (every token and component), `demo.js` (t
 code that draws one lane.  The engine builds everything else from `data/index.js` and the traces (the
 recording format is in [../README.md](../README.md#recording-format)).  Section 9 lists what it builds.
 
-A page opens on a plain view of the traffic (the *wire*, as both demos call it).  The pointer carries a
-**lens** that shows a second, fuller view of whatever lies under it, and one button shows the whole drawing
-that way (sections 3, 5 and 6).
+A page can open on a plain view of the traffic (the *wire*) and carry a **lens** that shows a second,
+fuller view under the pointer; one button then shows the whole drawing that way (sections 3, 5 and 6).
+The fixture does this.  The edge and guard pages show only the fuller view.
 
 This file is the whole interface; you should not need to read `demo.js`.  The worked example is the
 fixture, `demos/shared/fixture/` (`fixture.js` is a complete lane view of about 190 lines).
@@ -460,7 +460,7 @@ of traffic use the `k-*` tokens.  In a wire view, draw what an observer sees: ev
 dropped; `crossed` in `attack`: altered or added, and not accepted) and what became of the data.  Where
 a wire view does lean on color (a cell the attacker read or held is `filled` in `attack` beside `filled`
 in `sealed`), say the same thing in words on the drawing, as the edge grid's line "Read by the attacker"
-and the guard tape's flags do.
+does in its X-ray.
 
 ## 8. CSS classes and tokens a lane view may use
 
@@ -630,8 +630,8 @@ everywhere, for demos hosted at separate addresses; the value `none` removes it,
 shows as plain text.  `--extra-tabs FILE` adds demos hosted elsewhere (a JSON list of `{name, href, note}`,
 such as `demos/pacifai-tabs.json`): the header lists them first and the landing page gives each a card.
 
-Three more `site.js` keys suit a host site with its own header (set them by hand; the bundler doesn't
-write them yet): `brand: false` replaces the brand with a "Demos" label, `theme: false` keeps the light
+Three more `site.js` keys suit a host site with its own header (the bundler does not write them; set
+them by hand): `brand: false` replaces the brand with a "Demos" label, `theme: false` keeps the light
 theme and drops the theme control, and `nums: { edge: "A", guard: "B" }` labels the two demos instead of
 numbering them on from the extra tabs.
 
@@ -640,8 +640,8 @@ frame on a host site: the engine leaves out the header, the lead and the footer,
 and posts messages to the parent window, `{ source: "cds-demo", type: "height", height }` whenever its
 height changes (set the frame to it, so the frame never scrolls) and `{ source: "cds-demo", type:
 "recorded", text }` with the recorded line.  The page keeps a 4 px gutter for focus rings, so widen the
-frame by 4 px on each side.  The control bar doesn't stick to the top in a frame.  demo.pacif.ai's
-`/cross-domain/` page is the worked example.
+frame by 4 px on each side.  The control bar doesn't stick to the top in a frame.  A live example is
+https://demo.pacif.ai/cross-domain/.
 
 `OUT` must be new, empty, or a folder the bundler wrote before (it keeps a list in `OUT/.demo_bundle`); a
 run replaces only what it wrote.  The bundler exits 1 when the page references a file outside its own

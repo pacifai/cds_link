@@ -18,8 +18,8 @@ or `make proofs` from the repository's top directory.  Of the 161 main theorems,
 What the modeling found ([Findings](#findings) has the full list):
 
 - **Edge link, one open flaw.**  A holder of `K0` can rewrite application data in a block rebuilt by the erasure code, or inject data on an idle link (PROTOCOL-edge.md 4.2 step 5).  Accepted as out of scope: the protocol does not defend against a holder of the PSK and an identity secret (PROTOCOL-edge.md 5.6).
-- **Edge link, two flaws now fixed.**  An on-path attacker with no key could keep the stall alarm quiet by replaying a recorded packet ([finding 10](#fixed)), and junk or replays could keep the silence alarm quiet and the era keys in memory ([finding 11](#fixed)).
-- **Guard, two flaws now fixed** in the specification, the C model and the tests.  The cell counter restarted with each key, so an attacker on the hop could delete the last cells before a key change without an alarm ([finding 8](#fixed)).  And the accelerator could signal the host outside the governor, through the credit and refusals the guard sends back ([finding 12](#fixed), found by the review of 2026-12-03; `Guard/Inbound.lean`).
+- **Edge link, two flaws, fixed.**  An on-path attacker with no key could keep the stall alarm quiet by replaying a recorded packet ([finding 10](#fixed)), and junk or replays could keep the silence alarm quiet and the era keys in memory ([finding 11](#fixed)).
+- **Guard, two flaws, fixed** in the specification, the C model and the tests.  The cell counter restarted with each key, so an attacker on the hop could delete the last cells before a key change without an alarm ([finding 8](#fixed)).  And the accelerator could signal the host outside the governor, through the credit and refusals the guard sends back ([finding 12](#fixed), found by the review of 2026-12-03; `Guard/Inbound.lean`).
 
 ## Layout
 
@@ -29,6 +29,7 @@ formal/
 ├── CdsLink.lean            the library's root: imports every file below
 ├── CdsLink/                the edge link: Carousel, Counter, Delivery, Exfil, KeySchedule, Links,
 │   │                       Params, Position, Replay, Symbolic, Window (one section each below)
+│   ├── Replay/             Receiver, Budget, Stall, Silence (imported by Replay.lean)
 │   └── Guard/              the guard: Governor, Inbound, KeySwitch, Nonce, Params, Tunnel
 ├── scripts/
 │   ├── axioms.lean         prints the axioms behind every main theorem; fails on any but the standard three
@@ -129,7 +130,7 @@ PROTOCOL-edge.md 4.2, 5.1, 5.3, 5.6.  The proofs are in four files under [`Repla
 - **Application data is never delivered twice, whatever the high-water file holds after a restart** (`data_nodup`), provided the sender's runs are ordered by counter (`RunsOrdered`, which `Counter.runs_ordered` proves for a counter file that is never rolled back).  With a rolled-back counter file a block can be delivered twice (`rollback_redelivers`; [finding 2](#open)).
 - Within one lifetime no block is delivered twice (`window_nodup`), and **the high-water mark never falls** (`high_mono`).
 - Adoption only moves to newer runs (`adopt_only_newer`).  A run whose genuine counters are all at or below the mark is never adopted for the rest of the receiver's lifetime: this is the rollback lock-out (`below_mark_not_adopted`).
-- **At most one trial per `m` datagrams, plus one, per kind** (`trials_le`); two per `m` for both kinds (`two_kinds_trials_le`); the first packet of a new run may be tried at once (`first_trial_allowed`).  This holds for any spacing of at least `m` datagrams.  Since the review of 2026-12-03 the receiver draws the spacing at random from `m` to `2m − 1`, so an injector cannot time its forgeries just before each trial.
+- **At most one trial per `m` datagrams, plus one, per kind** (`trials_le`); two per `m` for both kinds (`two_kinds_trials_le`); the first packet of a new run may be tried at once (`first_trial_allowed`).  This holds for any spacing of at least `m` datagrams.  The receiver draws the spacing at random from `m` to `2m − 1`, so an injector cannot time its forgeries just before each trial.
 - **A lock-out raises the stall alarm** once every `STALL_ERAS` eras' worth of datagrams for as long as it lasts (`lockout_alarms`).  The stall clock is modeled inside the receiver, as `process_packet` runs it (`dstep_life`).  The alarm keeps coming while every datagram is a forgery or a packet of another run at or below the mark (`lockout_alarms_in_receiver`), including a rolled-back sender's (`rollback_lockout_alarms`).
 - **Replays cannot keep the alarm quiet**, even replays of current-run packets the window already took in (`replays_cannot_silence`).  A rule that restarts the clock on every packet that opens lets them ([finding 10](#fixed): `old_rule_replay_silences_alarm`).
 - **Nothing but a fresh packet keeps the era keys in memory** ([finding 11](#fixed)).  A separate model of the two clocks that wipe them: the silence clock, which counts time and restarts only on a packet the window takes in as new, and the count alarm, which counts datagrams.  While no packet is fresh, the keys are wiped at least once every `S` ticks of 50 ms (`junk_cannot_silence`) and at least once every `2 (T + 1)` datagrams (`stale_traffic_wipes_keys`), whatever else arrives and at any rate.  It is `2 (T + 1)`, not `T + 1`, because the first count alarm spares the keys when a new packet under `K0`, such as a key row, was among the datagrams it counted (`fresh_k0_spares_one_alarm`).  The two weaker rules of the same model, `anyDatagram` and `authenticated`, fail (`old_rule_junk_keeps_keys`, `auth_rule_replays_silence`, `timeout_rule_junk_stuck`).
@@ -156,7 +157,7 @@ PROTOCOL-edge.md 4.2 step 5.  The receive window of `block.c`: the head block, t
 
 - **The drain gives up only on incomplete blocks** (`next_gives_up_only_incomplete`).
 - **A packet far ahead pushes out only incomplete blocks** (`insert_never_evicts_complete`).  When a complete block is in the way, the insert asks for a drain, whose next step delivers it (`drain_first_head_delivered`).
-- **The previous insert lost complete blocks** (`old_insert_can_drop_complete`): finding 7.
+- **An insert that pushes out every block it passes loses complete blocks** (`old_insert_can_drop_complete`, [finding 7](#fixed)).
 
 Not modeled: a rejoin or the adoption of a run clears the window with `rx_window_reset` without draining it, so a complete block waiting behind an incomplete one is lost.  That costs liveness only.
 
@@ -236,7 +237,7 @@ PROTOCOL-guard.md 2.2, 6.2; `fw.c` `begin_hello`, `governor.c` `seal_record`.
 
 - **No key and counter are used twice, with nothing persisted** (`seals_nodup`), over every run either guard takes part in, both directions, and any pattern of key changes.  The one assumption, which `fw.c` ensures, is that each guard's own nonce differs across the runs in which it seals.  An unkeyed guard may keep its nonce when the peer's changes, but it seals nothing until keyed, and draws a fresh nonce whenever it leaves a keyed run.  Fresh nonces in every run are a special case (`seals_nodup_of_fresh`).  Era secrets need not be distinct: the run-wide counter alone separates a run's cells.
 - **A replayed HELLO cannot make a key recur** (`replayed_hello_new_keys`).
-- The same for sealed records (`records_nodup`).  Since the review of 2026-12-03 a run's records are sealed under a new sub-key every 2^24 records, and **no sub-key seals more than 2^24** (`records_per_key_le`).
+- The same for sealed records (`records_nodup`).  A run's records are sealed under a new sub-key every 2^24 records, and **no sub-key seals more than 2^24** (`records_per_key_le`).
 
 ### [`Guard/Params.lean`](CdsLink/Guard/Params.lean)
 
@@ -246,9 +247,9 @@ PROTOCOL-guard.md 1, 2.5, 4.3, 6.3, evaluated from `guard_constants.h`.
 - The throughput ratio R of the table `tools/rcalc.py` prints (`r_table`).  R ≥ 0.99 for *every* payload size the accelerator may use, and in flit mode (`r_at_least_099`), not only the five sizes in the table.  This is why the cell is 4,096 bytes: at 2,048, R falls below 0.99 (`r_2048_falls_short`).
 - Cells per one-second era at PCIe 5.0, 6.0 and 7.0 x16 (`cells_per_era_table`).  Grace eras of 5, 2 and 0 keep one key within 2^34.5 AES blocks, and one more would not (`grace_fits_usage_limit`, `grace_is_largest`).
 - `K0` seals at most one era's cells at any era length (`k0_within_one_era`); bring-up takes 31.25 ms (`bringup_ms`).
-- A seal sub-key's 2^24 records are under 2^32 AES blocks, within the same limit (`seal_epoch_within_limit`).  Before, one key sealed every record of a run, with no limit.
+- A seal sub-key's 2^24 records are under 2^32 AES blocks, within the same limit (`seal_epoch_within_limit`).
 - The governor's charges name every count they must (`charges_name_the_counts`), and the default cap's figures (`default_cap_figures`: 932 bytes a release, at most 59,968 bytes of view an era, 19 days for 100 GB).
-- **An era holds at most the declared number of release intervals** (`intervals_per_era_le`), now that `csr_policy_load` rounds the interval up.  Before the review of 2026-12-03 it rounded down: 64 intervals at the defaults fell 48 cells short of an era, so an era could hold 65 releases, and up to about twice the declared number with few cells per interval.
+- **An era holds at most the declared number of release intervals** (`intervals_per_era_le`), because `csr_policy_load` rounds the interval up.  Rounding down would not do: 64 intervals at the defaults would fall 48 cells short of an era, so an era could hold 65 releases, and up to about twice the declared number with few cells per interval.
 
 ### [`Guard/Tunnel.lean`](CdsLink/Guard/Tunnel.lean)
 
@@ -262,7 +263,7 @@ PROTOCOL-guard.md 1, 4.3, 5.4; `datapath.c`.  One direction of the tunnel, from 
 ### Not covered for the guard
 
 - The C itself, as for the edge link: the models follow `datapath.c`, `fw.c` and `governor.c` rule by rule, but are models.  Tested, not proved: the packing of TLPs into cells (the first-TLP offset), and flow control on the host guard's side and in the outbound direction.  `Inbound` proves only that the accelerator's side returns credit independently of the accelerator.
-- The sealed records' addresses: `Governor` covers the bytes charged across restarts, not where records are written.  A restart used to show the host how many sealed records were held (the review's restart leak).  It was fixed in the C on 2026-12-03, where a record now takes its place in the window only when released, and is tested by `test_places_after_restart`, not proved.  Restore (`restore`) is not modeled.
+- The sealed records' addresses: `Governor` covers the bytes charged across restarts, not where records are written.  A record takes its place in the window only when released, so a restart does not show the host how many sealed records were held; that is tested by `test_places_after_restart`, not proved.  Restore (`restore`) is not modeled.
 - HELLO: unauthenticated by design; denial of service through it is out of scope.  `Nonce` covers what a HELLO can do to keys.
 - Timing: that a CT arrives before the key pair it answers is wiped (`KEEP_DK`) is a real-time argument, as for the edge link.  `KeySwitch` assumes only in-order queues.
 - The policy's signature, and side channels outside PCIe.

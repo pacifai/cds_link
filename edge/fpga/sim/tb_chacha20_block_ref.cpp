@@ -115,12 +115,12 @@ static void test_ref_rfc8439_2_3_2()
     check_three(key, 1, nonce);
 }
 
-// 2,000 random keys, counters and nonces.
+// 20,000 random keys, counters and nonces.
 static void test_random_vs_ref()
 {
     tb::Rng rng(51);
     uint8_t key[32], nonce[12];
-    for (int n = 0; n < 2000; n++) {
+    for (int n = 0; n < 20000; n++) {
         rng.fill(key, sizeof key);
         rng.fill(nonce, sizeof nonce);
         check_three(key, rng.u32(), nonce);

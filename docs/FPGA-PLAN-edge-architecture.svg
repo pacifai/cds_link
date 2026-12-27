@@ -30,7 +30,7 @@
   <!-- Network -->
   <rect x="632" y="116" width="104" height="444" rx="8" fill="none" stroke="#a9a79e" stroke-width="1.25"/>
   <text x="684" y="140" text-anchor="middle" font-size="13" font-weight="600" fill="#1f1f1f">Network</text>
-  <text x="684" y="156" text-anchor="middle" fill="#5c5c5c">two fibres</text>
+  <text x="684" y="156" text-anchor="middle" fill="#5c5c5c">two fibers</text>
   <text x="684" y="172" text-anchor="middle" fill="#5c5c5c">to the peer:</text>
   <text x="684" y="188" text-anchor="middle" fill="#5c5c5c">C, Python or</text>
   <text x="684" y="204" text-anchor="middle" fill="#5c5c5c">another FPGA</text>
@@ -73,8 +73,8 @@
 
   <!-- Connector labels -->
   <text x="164" y="160" text-anchor="middle" fill="#5c5c5c">bytes in</text>
-  <text x="596" y="160" text-anchor="middle" fill="#5c5c5c">fibre out</text>
-  <text x="596" y="498" text-anchor="middle" fill="#5c5c5c">fibre in</text>
+  <text x="596" y="160" text-anchor="middle" fill="#5c5c5c">fiber out</text>
+  <text x="596" y="498" text-anchor="middle" fill="#5c5c5c">fiber in</text>
   <text x="164" y="498" text-anchor="middle" fill="#5c5c5c">bytes out</text>
   <text x="310" y="256" fill="#5c5c5c">snapshot: keys, key material</text>
   <text x="490" y="256" fill="#5c5c5c">counter</text>

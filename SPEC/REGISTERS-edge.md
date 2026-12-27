@@ -8,7 +8,7 @@ The registers are in two blocks, one inside each diode, on that diode's clock an
 
 Access: **R** firmware reads, **W** firmware writes, **W1** written once per run (a later write has no effect), **WO** write-only (a read returns zeros).
 
-The registers other than the `ID`, write-once, `GO` and debug registers are ends of the fixed-rate links ([PROTOCOL-edge.md 6.3](PROTOCOL-edge.md#63-rules)): a value written crosses at the diode's next slot, and a value read was sampled at its last one.  A slot is `LINK_SLOT_NS` (1 ms).  Constants such as `LINK_SLOT_NS` are those of the generated package [cds_edge_pkg.sv](../edge/fpga/rtl/pkg/cds_edge_pkg.sv).
+The registers other than the `ID`, write-once, `GO` and debug registers are ends of the fixed-rate links ([PROTOCOL-edge.md, section 6.3](PROTOCOL-edge.md#63-rules)): a value written crosses at the diode's next slot, and a value read was sampled at its last one.  A slot is `LINK_SLOT_NS` (1 ms).  Constants such as `LINK_SLOT_NS` are those of the generated package [cds_edge_pkg.sv](../edge/fpga/rtl/pkg/cds_edge_pkg.sv).
 
 ## The transmit diode
 
@@ -30,7 +30,7 @@ The registers other than the `ID`, write-once, `GO` and debug registers are ends
 | Register | Access | C call | Contents |
 |---|---|---|---|
 | `RX_ID` | R | — | As `TX_ID` |
-| `RX_SECRETS` | W1, WO | `receiver_config_t` | The pre-shared key (32), the static secret (32), this end's `run_id` (16), the trial key (32), and the persisted high-water mark (8) with a bit saying whether there is one |
+| `RX_SECRETS` | W1, WO | `receiver_config_t` | The pre-shared key (32), the static secret (32), this end's `run_id` (16), the trial key (32): fresh random bytes that key the random wait between trials of a new peer run ([PROTOCOL-edge.md, section 5.3](PROTOCOL-edge.md#53-a-new-run-of-the-peer)), and the persisted high-water mark (8) with a bit saying whether there is one |
 | `RX_GO` | W | the receive thread | Starts the diode.  No effect unless `RX_SECRETS` is written |
 | `ERA_KEY_PUT` | WO | `engine_io_put_era_key` | A port: one era key as the peer's `run_id` (16), the era (8) and the key (32), queued for the link.  A status bit says the engine's own queue is full, and a write is then refused.  The receive diode's queue holds `LINK_KEY_QUEUE` keys; when it is full the oldest is dropped, and nothing tells the firmware |
 | `KEY_OBJECT` | R | `engine_io_take_key_object` | A port: the oldest key object waiting, and a valid bit; reading it removes it.  One fixed length: the peer's `run_id` (16), that run's root (32), the adoption count at completion (8), the receive diode's slot count at completion (8), the kind (1, `K_EK` or `K_CT`), its number (8), its length (2), and `KEY_OBJ_MAX_BYTES` bytes.  The engine's queue holds `LINK_OBJECT_QUEUE` objects; when it is full the oldest is dropped |
@@ -45,7 +45,7 @@ A reset wipes every register and memory that holds a key, in both diodes, and en
 
 The receive diode drives three pins, and no register shows any of them:
 
-- **stall**: one pulse for each stall alarm (PROTOCOL-edge.md 4.2: `STALL_ERAS` eras without a usable era key).
+- **stall**: one pulse for each stall alarm ([PROTOCOL-edge.md, section 5.6](PROTOCOL-edge.md#56-security-properties): more than `STALL_ERAS` eras without a usable era key).
 - **silence**: high during that pulse if silence raised the alarm.
 - **flood**: rises when more than `RX_FLOOD_FRAMES` frames of any kind arrive in one era's time (`RX_ERA_NS`), or when the receive queue drops a packet; falls after one era's time with neither.
 
@@ -56,12 +56,12 @@ Anyone on the path can raise all three without a key, so a register would make t
 The register map limits the firmware whatever it does (next section).  The link's other properties rely on the firmware doing the following, which the RTL does not check unless stated.  The C engine run unchanged as firmware does items 2 to 8 already; the list is for anyone who changes it.
 
 1. **Start in order.**  Write `TX_RUN_KEYS`, `TX_FIRST` and `RX_SECRETS`, publish the first era's snapshot, wait `SNAPSHOT_SLOTS_MAX` slots for it to cross, and only then write `TX_GO`.  A transmit diode started with no snapshot sends its first era under `K0` with no key material.
-2. **Draw `run_id` and the trial key fresh** from the entropy source at every start, and derive the root and `K0` from the pre-shared key, the static secret and that `run_id` (PROTOCOL-edge.md 2.2).
-3. **Choose the first counter** as PROTOCOL-edge.md 5.1 says: the first era boundary at or above the reserve last stored.  The RTL checks only that the first limit is within one reserve of the first counter.
+2. **Draw `run_id` and the trial key fresh** from the entropy source at every start, and derive the root and `K0` from the pre-shared key, the static secret and that `run_id` ([PROTOCOL-edge.md, section 2.2](PROTOCOL-edge.md#22-per-run-keys)).
+3. **Choose the first counter** as [PROTOCOL-edge.md, section 5.1](PROTOCOL-edge.md#51-the-persisted-counter) says: the first era boundary at or above the reserve last stored.  The RTL checks only that the first limit is within one reserve of the first counter.
 4. **Store a reserve before raising the limit.**  Write `COUNTER_LIMIT` only once the new reserve is in non-volatile memory, so that no counter is used that a restart would not know of.  The firmware may leave the limit where it is; the transmit diode then sends nothing once its counter reaches it, and such a stretch can begin at most once per reserve.
-5. **Step the engine at least once per slot** (`peer_step`, every `LINK_SLOT_NS`), so that each era's snapshot is published `PREPARE_AHEAD_BLOCKS` blocks ahead and has `SNAPSHOT_SLOTS_MAX` slots to cross, and so that no queue fills.  A firmware that falls behind loses key objects at its own queue, and its end may start an era before that era's snapshot arrives (PROTOCOL-edge.md 4.1); no packet's timing, length or header changes.
+5. **Step the engine at least once per slot** (`peer_step`, every `LINK_SLOT_NS`), so that each era's snapshot is published `PREPARE_AHEAD_BLOCKS` blocks ahead and has `SNAPSHOT_SLOTS_MAX` slots to cross, and so that no queue fills.  A firmware that falls behind loses key objects at its own queue, and its end may start an era before that era's snapshot arrives ([PROTOCOL-edge.md, section 4.1](PROTOCOL-edge.md#41-once-per-era)); no packet's timing, length or header changes.
 6. **Date each key object** as `engine_io_take_key_object` documents: its age is `RX_SLOT` less the slot count it carries, and its date is `TX_COUNTER`, read in the same step, less the packets sent in that age.  Never compare `RX_SLOT` with anything of the transmit diode's.
-7. **Store the high-water mark** whenever `RX_ADOPTIONS` changes and once per era, and give the stored mark to `RX_SECRETS` at the next start, so that a replayed run is not adopted after a restart (PROTOCOL-edge.md 5.1).
+7. **Store the high-water mark** whenever `RX_ADOPTIONS` changes and once per era, and give the stored mark to `RX_SECRETS` at the next start, so that a replayed run is not adopted after a restart ([PROTOCOL-edge.md, section 5.1](PROTOCOL-edge.md#51-the-persisted-counter)).
 8. **Hand each era key to `ERA_KEY_PUT`** as soon as a `CT` yields it.  A key the port refuses is lost, and that era's packets will not open.
 9. **Check the `ID`s.**  The firmware is built from the same headers as the package.  If the role, the rates or the version of either `ID` differ from its own, it must not start either diode.
 
@@ -75,4 +75,4 @@ The register map limits the firmware whatever it does (next section).  The link'
 - No way to read a traffic total outside a debug build.  The totals are a side channel, as the C's `DEBUG=1` statistics are.
 - No way for one diode's registers to reach the other diode.
 
-These are limits of the RTL.  On a board whose CPU can reach the fabric without using the registers, nothing limits that (docs/FPGA-PLAN-edge.md, decision 1).
+These are limits of the RTL.  A CPU built into the FPGA, as on the ZCU106, can reach the fabric without using the registers: it can reload or read back the fabric, and it has peripherals of its own.  The registers do not limit that ([docs/FPGA-PLAN-edge.md](../docs/FPGA-PLAN-edge.md), decision 1).

@@ -67,7 +67,7 @@ Each guarantee below holds in the C model and is checked by a scenario of the th
 
 - The host reaches only the accelerator ranges on the allow-list, atomics included.  Requests outside it are refused, and answered by the guard if they expect an answer.
 - Readable output never exceeds the cap, at any moment and across restarts: over `T` release intervals, at most `burst + T × cap per interval` bytes (`Governor.window_bound`).  The default is 60,000 bytes per era, 0.48 Mbit/s: the application data the edge link's backward channel carried in its classical mode, kept as the starting figure.  In quantum-safe mode that channel carries 0.41 Mbit/s.
-- Nothing else of the accelerator reaches the host: the accelerator guard returns credit and answers refused requests as TLPs arrive, not as the accelerator takes them, so the host's own backpressure and its refusals do not depend on the accelerator (`Inbound.takes_invisible`, `Inbound.credit_returned`; `Inbound.old_rule_takes_signal` is the channel the earlier rule left open).  The price: an accelerator that falls more than 1 MiB behind in taking TLPs loses them, and the host's driver must pace what it sends to what the accelerator sinks.
+- Nothing else of the accelerator reaches the host: the accelerator guard returns credit and answers refused requests as TLPs arrive, not as the accelerator takes them, so the host's own backpressure and its refusals do not depend on the accelerator (`Inbound.takes_invisible`, `Inbound.credit_returned`; returning credit as the accelerator takes TLPs would open a channel, `Inbound.old_rule_takes_signal`).  The price: an accelerator that falls more than 1 MiB behind in taking TLPs loses them, and the host's driver must pace what it sends to what the accelerator sinks.
 - Sealed output shows the host nothing but how many records leave in each release interval.  The sizes, addresses, headers and order of the accelerator's writes are hidden, and the cap is charged for the count (`Governor.views_le`).
 - Sealed records that the host altered, spliced or invented are not restored to the accelerator.  A genuine record given back twice, or an older one in place of a newer one, is restored: restore checks that a record is genuine, not that it is current.
 
@@ -220,7 +220,7 @@ The guard's key derivations are also checked against OpenSSL, which shares no co
 - `test_refill_does_not_wrap`: with a cap of 2^32 − 1 bytes in one interval, the bucket fills to the burst at every interval.
 - `test_allow_list`: fourteen inbound TLPs against a four-row list, to the word at the edges of the range, atomics among them.  Refused requests are answered by the guard even when the cap lets nothing else out.
 - `test_refused_on_arrival`, `test_refusal_without_room`, `test_dropped_when_full`: with an accelerator that takes nothing, refusals come back in the cell time of the request and the host's writes never wait; a refusal that finds no room is counted and not sent, and the ones sent are the first, in order; TLPs that find the queue toward the accelerator full are lost and counted, and the run goes on.
-- `test_noninterference`: the same host twice, against an accelerator that takes all it can every cell time and one that takes nothing for 400 cell times and then follows a secret bit pattern: which TLPs the host's guard accepted and when, and what it delivered and when, are the same in both, cell for cell, over 1,600 cell times.  (Built against the earlier rule, which returned credit and refused as the accelerator took TLPs, the same test fails at the first refusal, in the second cell time.)
+- `test_noninterference`: the same host twice, against an accelerator that takes all it can every cell time and one that takes nothing for 400 cell times and then follows a secret bit pattern: which TLPs the host's guard accepted and when, and what it delivered and when, are the same in both, cell for cell, over 1,600 cell times.  A guard that returned credit and refused as the accelerator took TLPs would fail this test at the first refusal, in the second cell time.
 
 #### `test_keys`: the shared core in the guard's mode (5 tests)
 - `test_exchange_matches_python`: EK, CT and the era secret for fixed seeds match the Python's (kyber-py, OpenSSL's X25519). [Py]
@@ -245,7 +245,7 @@ The pair, and the threat suite below, run the firmware as it would run beside ha
 
 #### `test_threats`: the threat suite (31 scenarios)
 
-One scenario per adversary capability, each reported PASS, GAP (a documented weakness) or FAIL, with what was measured.  Twenty carry over from the edge link's suite.  Seven of those have a new expected result, because the guard detects damage that the edge link repaired or ignored.  *Dropping the cells before a key change* was added when the proofs found that an earlier counter rule let it pass unnoticed ([formal/README.md](../formal/README.md), finding 8).  The output is in the three groups below; `[new]` marks the eleven scenarios with no counterpart in the edge link's suite.
+One scenario per adversary capability, each reported PASS, GAP (a documented weakness) or FAIL, with what was measured.  Twenty carry over from the edge link's suite.  Seven of those have a new expected result, because the guard detects damage that the edge link repaired or ignored.  *Dropping the cells before a key change* checks finding 8 of [formal/README.md](../formal/README.md#fixed).  The output is in the three groups below; `[new]` marks the eleven scenarios with no counterpart in the edge link's suite.
 
 | On the tunnel hop | With keys | At the ends |
 |---|---|---|
@@ -281,19 +281,20 @@ The benchmark is [`tests/bench_guard.c`](tests/bench_guard.c), built twice.  `BE
 | 6. R and throughput measured on the model | Payload delivered over cells sent at saturation, for accelerator payloads of 256 to 4,096 bytes, beside [rcalc](../tools/rcalc.py)'s formula and in flit mode.  Then the same as Gbit/s of payload at PCIe 5.0 and 6.0 x16: a plain hop, the tunnel, and the guarded link end to end |
 | 7. Latency | Through a guard pair, in cell times, by offered load (10 to 99 %), with what that is at PCIe 5.0 and 6.0 |
 
-Figures from a full `make bench` on 2026-11-24, on an Apple M3 Pro (Apple clang, OpenSSL 3.6.5 from MacPorts), machine otherwise idle.  The build was the in-house code's, which was then the default and is now `BACKEND=src`; only the exchange's row depends on that:
+Figures from a full `make bench` on 2026-11-24, on an Apple M3 Pro (Apple clang, OpenSSL 3.6.5 from MacPorts), machine otherwise idle, built with `BACKEND=src`.  Only the exchange's rows depend on the backend; the second of them is from another machine:
 
 | Measure | Result |
 |---|---|
 | Seal or open one cell | 67 to 71 µs with the reference AES; 0.5 µs with OpenSSL's hardware AES (64 Gbit/s on one core) |
 | Cores of that speed one guard needs | 16 at PCIe 5.0 x16, 29 at 6.0 |
-| One era's X25519 + ML-KEM-1024 exchange, per guard | 6.1 ms (5.5 ms with ML-KEM-768) with the in-house code: 0.6 % of a one-second era.  With the default build, whose X25519 is the vendored library's: 1.1 ms (0.7 ms), measured on 2026-12-13 on an Apple-silicon MacBook Air in a Linux VM with gcc, where the in-house code took 9.4 ms (8.4 ms) |
+| One era's X25519 + ML-KEM-1024 exchange, per guard, `BACKEND=src` | 6.1 ms (5.5 ms with ML-KEM-768): 0.6 % of a one-second era |
+| The same, default build (X25519 from the vendored library) | 1.1 ms (0.7 ms), against 9.4 ms (8.4 ms) for `BACKEND=src` on the same machine: an Apple-silicon MacBook Air, in a Linux VM with gcc, 2026-12-13 |
 | `softguard`'s ceiling, reference cipher | about 3,600 cells a second each way (116 Mbit/s of TLPs) |
 | R measured on the model | agrees with rcalc's to the third decimal at every payload size, and to the fourth at all but 2,048 bytes (1.0194 at 256-byte payloads, 0.9922 at 4,096) |
 | Payload throughput end to end, one direction | PCIe 5.0 x16: 461 Gbit/s at 256-byte payloads (the plain hops' rate), 497 at 4,096 (the tunnel's rate, 3.9 Gbit/s below a plain link).  PCIe 6.0 x16: 882 to 933 Gbit/s, 0.8 % below a plain link at every size |
 | Latency | one cell time at 10 % load; p99 of 4 cell times at 90 % and 40 at 99 % (queueing near capacity) |
 
-An earlier run on a 2.1 GHz two-core Xeon took 220 to 240 µs a cell with the reference AES and 0.6 µs with AES-NI (18 and 33 cores), and 15 to 19 ms for an era's exchange (the in-house code).
+On a 2.1 GHz two-core Xeon, a run took 220 to 240 µs a cell with the reference AES and 0.6 µs with AES-NI (18 and 33 cores), and 15 to 19 ms for an era's exchange (the in-house code).
 
 **Why R can be above 1, and why that is not a faster link.**  Below PCIe 6, every TLP on a plain link pays 8 bytes of framing (a start token and a link CRC) on top of its header and payload.  The tunnel sends one large TLP per cell.  It pays that framing, a 12-byte header, a 4-byte cell header and a 16-byte tag once per 4,116 bytes on the wire, 40 bytes in all, and it packs the inner TLPs back to back with only their own headers.  At 256-byte payloads a plain link spends 8 of every 280 bytes on framing (2.9 %), while the cell spends 40 of 4,116 (0.97 %).  So the tunnel hop carries about 2 % more payload per wire byte: R = 1.0194.  The break-even is near 800-byte payloads, and at 4,096 bytes the cell's overhead dominates (R = 0.9922).
 
@@ -309,7 +310,7 @@ Software figures size the cipher engines and confirm the protocol's arithmetic; 
 - keys change only to a key the receiver holds;
 - no key and counter are used twice, with nothing persisted, and no seal key protects more than 2^24 records;
 - the governor's bound, including what the shape of the output reveals, restarts included;
-- the accelerator guard's inbound rule: the credit and refusals the host sees are the same wherever the accelerator's takes fall, every byte that arrives is returned, and the earlier rule let the accelerator send any bit string through the credit field ([Inbound.lean](../formal/CdsLink/Guard/Inbound.lean));
+- the accelerator guard's inbound rule: the credit and refusals the host sees are the same wherever the accelerator's takes fall, every byte that arrives is returned, and returning credit as the accelerator takes TLPs would let it send any bit string through the credit field ([Inbound.lean](../formal/CdsLink/Guard/Inbound.lean));
 - the numbers in [SPEC/PROTOCOL-guard.md](../SPEC/PROTOCOL-guard.md), among them that an era holds at most the intervals its policy names and that an epoch of records stays within a key's limit.
 
 [formal/README.md](../formal/README.md) lists the theorems.

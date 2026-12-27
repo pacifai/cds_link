@@ -37,7 +37,7 @@ copied without change from the core's `src/rtl/`.
 
 | Folder | Core | License | Checks | Run with |
 | --- | --- | --- | --- | --- |
-| `secworks_sha256/` | [secworks/sha256](https://github.com/secworks/sha256), commit `ccb3c08a2e268dfffd14d0a9f3fc55bf36de2b48` (9 December 2026) | [BSD 2-Clause](secworks_sha256/LICENSE) | `rtl/prim/sha256.sv` | `make sim-sha256_ref` |
+| `secworks_sha256/` | [secworks/sha256](https://github.com/secworks/sha256), commit `ccb3c08a2e268dfffd14d0a9f3fc55bf36de2b48` (copied on 21 December 2026) | [BSD 2-Clause](secworks_sha256/LICENSE) | `rtl/prim/sha256.sv` | `make sim-sha256_ref` |
 | `secworks_chacha/` | [secworks/chacha](https://github.com/secworks/chacha), commit `c853bb38937b4f4616ea9ca9a8667617aa3de065` (copied on 21 December 2026) | [BSD 2-Clause](secworks_chacha/LICENSE) | `rtl/prim/chacha20_block.sv` | `make sim-chacha20_block_ref` |
 | `secworks_poly1305/` | [secworks/poly1305](https://github.com/secworks/poly1305), commit `b783219ec67283c175281ee6ed5faf4b1b42c1d5` (copied on 21 December 2026) | [BSD 2-Clause](secworks_poly1305/LICENSE) | `rtl/prim/poly1305.sv` | `make sim-poly1305_ref` |
 

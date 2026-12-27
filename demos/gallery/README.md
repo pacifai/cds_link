@@ -8,11 +8,11 @@
 
 ### Can an attacker corrupt data across these links?
 
-The edge link joins an SL5 weight enclave to the subnet of agents that use it, and data centers to one another. The guard sits inside the enclave, between a host CPU and an accelerator that holds model weights.
+A cross-domain solution is a controlled connection between networks of different trust. The edge link joins an SL5 weight enclave (where AI model weights are guarded at the top security level, against nation-state attackers) to the agents that use it, and data centers to one another. The guard sits inside the enclave, between a host CPU and an accelerator that holds model weights.
 
 Two demos replay the project's code side by side: untouched on the left, with an attacker on the wire on the right. Pick an attack and see what gets through.
 
-**[▶ Open the interactive site](https://demo.pacif.ai/cds-link/)** — the replays below run there in your browser.
+**[▶ Open the interactive site](https://demo.pacif.ai/cds-link/)** — each demo below links to its replay there.
 
 ---
 
@@ -50,7 +50,7 @@ Training-step verification checks that each step of an LLM training run used the
 
 <sub>Weight enclave ↔ agents · protocol version 9, recorded 2026-12-03</sub>
 
-Every packet is encrypted, the same size and sent at a fixed rate, so the link can be neither read nor used covertly. Lost or corrupted packets are rebuilt.
+Every packet is encrypted, the same size and sent at a fixed rate, so an observer can neither read the traffic nor learn its timing or volume. Lost or corrupted packets are rebuilt.
 
 [![Edge link demo](img/edge-drop-within-budget.png)](edge-link.md)
 
@@ -62,7 +62,7 @@ Every packet is encrypted, the same size and sent at a fixed rate, so the link c
 
 <sub>Enclave accelerator ↔ host CPU · protocol version 10, recorded 2026-12-03</sub>
 
-A pair of devices on the PCIe link between the host CPU and an accelerator that holds model weights. It withstands link tampering, a hostile host, a leaky accelerator and failed firmware.
+A pair of devices on the PCIe link between the host CPU and an accelerator that holds model weights. The demo attacks it with link tampering, a hostile host, a leaky accelerator and failed firmware.
 
 [![Guard demo](img/guard-alter-cell.png)](guard.md)
 

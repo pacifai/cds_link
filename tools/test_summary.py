@@ -17,7 +17,8 @@ lines the suites print:
              (guard/tests/demo.sh)
 
 A target that counts none of these (a benchmark, a measurement, the trace validator) is judged by
-its exit status alone.  The report is also written to LOG_DIR/summary.txt.  The exit status is 1 if
+its exit status alone.  The lines of LOG_DIR/notes, if it exists (the run's seed, for example), are
+printed before the verdict.  The report is also written to LOG_DIR/summary.txt.  The exit status is 1 if
 any target failed or has no log, 0 otherwise.  Standard library only.
 """
 
@@ -161,6 +162,13 @@ def main(argv: list[str]) -> int:
     if details:
         out += ["", "Failures and documented gaps:"] + details
     out.append("")
+    try:
+        with open(os.path.join(log_dir, "notes"), encoding="utf-8") as f:
+            notes = [line.rstrip() for line in f if line.strip()]
+    except OSError:
+        notes = []
+    if notes:
+        out += notes + [""]
     out.append(f"{title}: all targets passed" if not bad_targets
                else f"{title}: failed: " + " ".join(bad_targets))
     report = "\n".join(out) + "\n"

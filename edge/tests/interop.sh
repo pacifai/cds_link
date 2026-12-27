@@ -17,7 +17,7 @@
 # channel and receives the forward one, the external the reverse.
 #
 # Needs a Python with numpy, cryptography and kyber-py.  Set PY to that
-# interpreter; it defaults to the venv the vectors were generated with.
+# interpreter (default: python3).
 set -e
 
 CDSLINK=${1:-./cdslink}
@@ -26,7 +26,7 @@ MODES=${*:-pq}
 for mode in $MODES; do
     case $mode in pq|classical) ;; *) echo "usage: $0 [PATH_TO_CDSLINK [pq|classical ...]]"; exit 2 ;; esac
 done
-PY=${PY:-$HOME/.venvs/cds-vectors/bin/python3}
+PY=${PY:-python3}
 PY_REF=../../ref_python
 SECRET="interop test passphrase"
 DEADLINE=${DEADLINE:-120}   # seconds a sending peer may take before the run is failed (a sender holds its

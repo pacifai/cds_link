@@ -8,12 +8,12 @@ In this repository it sizes the problem the edge link in [../edge](../edge) solv
 
 ## Two transport modes
 
-| Mode | Dimensions | Needs | Status |
-|------|-----------|-------|--------|
-| `udp` | timing (any M) + datagram **length** | nothing (plain sockets) | **tested** |
-| `tcp` | timing + IP/TCP **header fields** + **behaviors** | root + scapy + controlled link | reference |
+| Mode | Dimensions | Needs |
+|------|-----------|-------|
+| `udp` | timing (any M) + datagram **length** | nothing (plain sockets) |
+| `tcp` | timing + IP/TCP **header fields** + **behaviors** | root + scapy + controlled link |
 
-`udp` mode needs no privileges and is tested.  `tcp` mode crafts standalone packets with scapy, and is a reference implementation to validate on your own veth/netns setup.  A real TCP stack would normalize or reject such packets, as a defender's normalizer does, so measure over the path you actually care about.
+`tcp` mode crafts standalone packets with scapy; [Tested vs reference](#tested-vs-reference) says which mode has been run end to end.  A real TCP stack would normalize or reject such packets, as a defender's normalizer does, so measure over the path you actually care about.
 
 ## Covert dimensions
 
@@ -65,7 +65,12 @@ Each run compares the known payload with the decoded carriers:
   - *Symbol dimensions*: the capacity of the run's confusion matrix (for each symbol sent, how often each symbol was received, a lost carrier counting as an output of its own), computed by the Blahut–Arimoto iteration and stopped at an upper bracket.  It is never taken below the M-ary symmetric channel at the measured SER, `log2(M) − H₂(p) − p·log2(M−1)`: by Fano's inequality, the least any channel with that error rate carries when every symbol is sent equally often.  Structured errors cost little.  Sizes padded to a multiple of 8 bytes arrive "wrong" 7 times in 8 and still carry 7 of `length`'s 10 bits.  Gaps read one symbol off 30% of the time still carry 1.93 of 3 bits at M=8 (1.89 with every symbol equally likely), where the symmetric figure alone gives 0.71 and 1.28.
   - *Bit-fields*: each bit position is its own binary symmetric channel, `Σᵢ (1−H₂(pᵢ))` over the carriers received, times the fraction received (a lost carrier is an erasure, not `width` bit flips).  Bits a path rewrites cost only themselves; a change that spans bits, such as an offset added to the field, counts as noise.
   - *Chance*: frequencies from a finite run read chance agreement as signal, so a channel that carries nothing still measures as carrying something.  The report's `chance` column gives that figure for the run: the same estimate with the received column shuffled against the sent one.  It is shown, not subtracted.  It is small when every symbol has tens of carriers (M=4, 64 carriers: 0.2 bit) and large for a large alphabet (`length`, 64 carriers: about 6 bits).
-  - *Runs too short for the alphabet*: n carriers show at most n distinct values, so the estimate cannot exceed log2 of the values seen, and structure in a large alphabet (padding) looks like noise.  If the estimate is within 0.25 bit of that ceiling, there are fewer than 10 carriers per value seen, and the figure would be below log2(M), the dimension is counted as log2(M) and marked `*`: the run cannot bound it lower.  Through a path that pads sizes, `length` needs about 1,300 carriers (a 2 KB payload at M=4) to be measured.
+  - *Runs too short for the alphabet*: n carriers show at most n distinct values, so the estimate cannot exceed log2 of the values seen, and structure in a large alphabet (padding) looks like noise.  So the dimension is counted as log2(M) and marked `*`, since the run cannot bound it lower, when all three hold:
+    - the estimate is within 0.25 bit of that ceiling;
+    - there are fewer than 10 carriers per value seen;
+    - the estimate is below log2(M).
+
+    Through a path that pads sizes, `length` needs about 1,300 carriers (a 2 KB payload at M=4) to be measured.
 - **Aggregate throughput** = (Σ per-dimension usable bits/carrier) × carriers/sec.
 
 Sweeping the base time `unit` (or M) traces the curve; the headline is the best usable bps.  Each packet's payload carries a 2-byte carrier index, so loss and reordering in transport do not count against the channel.  The index is measurement scaffolding, not covert payload, and overall errors still show in a diff of `sent.bin` against the received file.  Index 0 is the marker, so a run carries at most 65,535 carriers; the client and the server both refuse a payload that needs more, before anything is sent.

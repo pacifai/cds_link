@@ -217,19 +217,22 @@ static void test_ref_fips_examples()
     }
 }
 
-// Every length from 0 to 256, then 60 random lengths up to 4000, with random timing at sha256.sv.
+// Every length from 0 to 256, four random messages each, then 500 random lengths up to 4,000, with
+// random timing at sha256.sv.
 static void test_random_vs_ref()
 {
     tb::Rng              rng(41);
     std::vector<uint8_t> message(4000);
     for (size_t length = 0; length <= 256; length++) {
-        rng.fill(message.data(), length);
-        check_three(message.data(), length, &rng);
-        if (tb::checks_failed > 5) {
-            return;
+        for (int sample = 0; sample < 4; sample++) {
+            rng.fill(message.data(), length);
+            check_three(message.data(), length, &rng);
+            if (tb::checks_failed > 5) {
+                return;
+            }
         }
     }
-    for (int i = 0; i < 60; i++) {
+    for (int i = 0; i < 500; i++) {
         size_t length = 1 + rng.below((uint32_t)message.size());
         rng.fill(message.data(), length);
         check_three(message.data(), length, &rng);
@@ -295,12 +298,12 @@ static void test_length_field_vs_ref()
     }
 }
 
-// 30 random lengths from 4,000 to 100,000 bytes, with random timing at sha256.sv.
+// 60 random lengths from 4,000 to 100,000 bytes, with random timing at sha256.sv.
 static void test_random_long_vs_ref()
 {
     tb::Rng              rng(45);
     std::vector<uint8_t> message(100000);
-    for (int i = 0; i < 30; i++) {
+    for (int i = 0; i < 60; i++) {
         size_t length = 4000 + rng.below(100000 - 4000 + 1);
         rng.fill(message.data(), length);
         check_three(message.data(), length, &rng);

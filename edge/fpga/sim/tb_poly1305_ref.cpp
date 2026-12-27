@@ -154,29 +154,31 @@ static void test_ref_rfc8439_2_5_2()
     check_three(key, (const uint8_t *)message, sizeof message - 1, rng);
 }
 
-// Every length from 0 to 200 bytes, with a random key and message for each: no block, one short
+// Every length from 0 to 200 bytes, with four random keys and messages for each: no block, one short
 // block, whole blocks, and whole blocks with a short one after them.
 static void test_every_length_vs_ref()
 {
     tb::Rng rng(61);
     uint8_t key[32], msg[200];
     for (size_t length = 0; length <= sizeof msg; length++) {
-        rng.fill(key, sizeof key);
-        rng.fill(msg, sizeof msg);
-        check_three(key, msg, length, rng);
-        if (tb::checks_failed > 5) {
-            return;
+        for (int sample = 0; sample < 4; sample++) {
+            rng.fill(key, sizeof key);
+            rng.fill(msg, sizeof msg);
+            check_three(key, msg, length, rng);
+            if (tb::checks_failed > 5) {
+                return;
+            }
         }
     }
 }
 
-// 300 random keys and messages of up to 2,000 bytes.
+// 3,000 random keys and messages of up to 2,000 bytes.
 static void test_random_vs_ref()
 {
     tb::Rng              rng(62);
     uint8_t              key[32];
     std::vector<uint8_t> msg(2000);
-    for (int n = 0; n < 300; n++) {
+    for (int n = 0; n < 3000; n++) {
         size_t length = rng.below((uint32_t)msg.size() + 1);
         rng.fill(key, sizeof key);
         rng.fill(msg.data(), length);

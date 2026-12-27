@@ -5,7 +5,8 @@
  * A package is for one end of the link at one pair of packet rates.  TX_
  * constants describe the channel that end sends, RX_ constants the channel it
  * receives, worked out as peer_start() does.  The rest come from constants.h,
- * exchange.h, schedule.h, kdf.h, wire.h and the primitives' headers.
+ * exchange.h, schedule.h, kdf.h, wire.h, block.h, keyframe.h and the
+ * primitives' headers.
  * Compiling this file also checks every _Static_assert in those headers.
  *
  * It refuses (exit status 1) any configuration that peer_start() refuses, and
@@ -23,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "block.h"
 #include "chacha20.h"
 #include "chacha20poly1305.h"
 #include "channel.h"
@@ -32,12 +34,23 @@
 #include "gf256.h"
 #include "hkdf_sha256.h"
 #include "kdf.h"
+#include "keyframe.h"
 #include "poly1305.h"
 #include "rs.h"
 #include "sha256.h"
 #include "schedule.h"
 #include "session.h"
 #include "wire.h"
+
+/* The queues on the sending side of two fixed-rate links.  No header that this file can include
+ * has them: they are LINKS_QUEUE_MAX of edge/tests/engine_io_links.h (the engine's queue of era
+ * keys in the C model of the links) and OBJECT_RING_SLOTS of peer.h (the receive side's ring of
+ * key objects).  sim/link_model.c includes both headers, and tb_fixed_rate_link.cpp checks these
+ * values against them. */
+enum {
+    LINK_KEY_SEND_QUEUE    = 16,
+    LINK_OBJECT_SEND_QUEUE = 8
+};
 
 /* Prints one line of the package: type, name, value, and a comment if there is one. */
 static void line(const char *type, const char *name, const char *value, const char *comment)
@@ -249,11 +262,26 @@ int main(int argc, char **argv)
     put("WINDOW_BLOCKS", WINDOW_BLOCKS, "REORDER_WINDOW + 1");
     put("LOSS_TIMEOUT_BLOCKS", LOSS_TIMEOUT_BLOCKS, "blocks of later packets before a block is given up");
     put("REJOIN_BLOCKS", REJOIN_BLOCKS, "a counter jump beyond this restarts the window");
+    put("K_MAX", K_MAX, "the most source rows of either channel");
+    put("M_MAX", M_MAX, "the most rows of either channel");
     put("KEEP_ERAS", KEEP_ERAS, "peer era keys kept");
     put("STALL_ERAS", STALL_ERAS, "eras without a new era key before the stall alarm");
     put("FLOOD_FACTOR", FLOOD_FACTOR, "");
     put64("RX_FLOOD_FRAMES", (unsigned long long)FLOOD_FACTOR * era_packets(&rx),
           "the flood alarm rises above this many frames in RX_ERA_NS");
+
+    section("What rx_window_insert returns (block.h, rx_insert_t)");
+    put("RX_INSERTED", RX_INSERTED, "placed");
+    put("RX_LATE", RX_LATE, "its block was already delivered or given up on");
+    put("RX_REPEATED", RX_REPEATED, "that row of that block had already arrived");
+    put("RX_DRAIN_FIRST", RX_DRAIN_FIRST, "not placed: a complete block must be delivered first");
+
+    section("What rx_window_next returns (block.h, rx_drain_t)");
+    put("RX_NOTHING", RX_NOTHING, "the next block is not ready");
+    put("RX_DELIVERED", RX_DELIVERED, "a block, every source arrived");
+    put("RX_RECOVERED", RX_RECOVERED, "a block, some sources rebuilt from repairs");
+    put("RX_LOST", RX_LOST, "a block given up on");
+    put("RX_PREJOIN", RX_PREJOIN, "a block given up on that began before this run was joined");
 
     section("Key frames (PROTOCOL-edge.md 3)");
     put("K_EK", K_EK, "kind");
@@ -268,6 +296,9 @@ int main(int argc, char **argv)
     put("REASM_SLOTS", REASM_SLOTS, "objects reassembled at once");
     put("REASM_PARTS_MAX", REASM_PARTS_MAX, "fragments per object");
     put("REASM_BYTES", REASM_BYTES, "bytes per object being reassembled");
+    put("KF_IGNORED", KF_IGNORED, "kf_reasm_feed: malformed, already done, or over the table's bounds");
+    put("KF_STORED", KF_STORED, "kf_reasm_feed: placed; the object is not complete yet");
+    put("KF_COMPLETE", KF_COMPLETE, "kf_reasm_feed: this fragment completed the object");
     put("KEEP_DK", SCH_KEEP_DK, "own eras a decapsulation key is kept (firmware)");
 
     section("The fixed-rate links (PROTOCOL-edge.md 6.3)");
@@ -275,6 +306,11 @@ int main(int argc, char **argv)
     put("LINK_PIECE_BYTES", LINK_PIECE_BYTES, "snapshot bytes per slot");
     put("LINK_OBJECT_QUEUE", LINK_OBJECT_QUEUE, "key objects the engine's queue holds");
     put("LINK_KEY_QUEUE", LINK_KEY_QUEUE, "era keys the receive diode's queue holds");
+    put("LINK_KEY_SEND_QUEUE", LINK_KEY_SEND_QUEUE, "era keys the engine's own queue holds");
+    put("LINK_OBJECT_SEND_QUEUE", LINK_OBJECT_SEND_QUEUE, "key objects the receive diode's own queue holds");
+    put("LINK_KEY_BYTES", RUN_ID_BYTES + 8 + 32, "an era key on its link: the peer run, the era, the key");
+    put("LINK_OBJECT_BYTES", RUN_ID_BYTES + 32 + 8 + 8 + 1 + 8 + 2 + KEY_OBJ_MAX_BYTES,
+        "a key object on its link: run, root, epoch, stamp, kind, number, length, bytes");
     put("SNAPSHOT_BYTES_MAX", snapshot_bytes, "the largest snapshot");
     put("SNAPSHOT_SLOTS_MAX", snapshot_slots, "slots it takes to cross");
 

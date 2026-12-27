@@ -636,7 +636,7 @@ class Peer:
             raise ValueError(classical_mode_off(mode))
         send_cfg.validate(); recv_cfg.validate()
         if send_cfg.packet_size == recv_cfg.packet_size:
-            # Both ends derive the same K0 from a run id, and only the current run is recognised as this
+            # Both ends derive the same K0 from a run id, and only the current run is recognized as this
             # end's own: a recorded packet of an EARLIER run, sent back to it, would be adopted as a new
             # run of the peer.  With different sizes it is dropped by its size (PROTOCOL-edge.md 4.2).
             raise ValueError(f"both channels use {send_cfg.packet_size}-byte packets: the two packet sizes must "

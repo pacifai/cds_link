@@ -12,13 +12,13 @@
 #      (about an hour, only the Zynq UltraScale+ MPSoC devices), then runs the checks (30-90 minutes).
 #   4. Prints the command that copies the reports back to your Mac.
 #
-# Vivado 2025.2 and earlier need no licence for this part.  2026.1 and later start only with a licence
+# Vivado 2025.2 and earlier need no license for this part.  2026.1 and later start only with a license
 # file, even for the free Basic tier: put it in /workspace as a .lic file (or name it in
 # XILINXD_LICENSE_FILE), and this script uses it.  `bash runpod.sh hostid` prints the host IDs for
-# AMD's licence form.  The licence is tied to the pod's network address, which a new pod changes.
+# AMD's license form.  The license is tied to the pod's network address, which a new pod changes.
 #
 #   bash runpod.sh status       how far it has got
-#   bash runpod.sh hostid       the host IDs to give AMD's licence form
+#   bash runpod.sh hostid       the host IDs to give AMD's license form
 #   bash runpod.sh setup | install [FILE] | run [ARGS]   one step only (ARGS as for run.sh)
 #
 # WORKSPACE=... names another directory than /workspace.  README.md in this folder explains each step.
@@ -66,33 +66,33 @@ source_vivado() {
 session_running() { command -v tmux >/dev/null && tmux has-session -t "$SESSION" 2>/dev/null; }
 
 # ---------------------------------------------------------------------------------------------------------
-# Licences.  From 2026.1, Vivado starts only with a licence file, even for the free Basic tier (which
+# Licenses.  From 2026.1, Vivado starts only with a license file, even for the free Basic tier (which
 # covers the ZU7EV).  2025.2 and earlier need none for this part.
 
 # The year of a Vivado version found in TEXT (a path or a file name), e.g. 2026; empty if none.
 version_year() { { echo "$1" | grep -oE '20[0-9]{2}\.[0-9]' || true; } | head -1 | cut -d. -f1; }
 
-# Whether the installed Vivado (or, given TEXT, that version) needs a licence file.
+# Whether the installed Vivado (or, given TEXT, that version) needs a license file.
 needs_license() {
     local y
     y=$(version_year "${1:-$(settings)}")
     [ -n "$y" ] && [ "$y" -ge 2026 ]
 }
 
-# The licence file to use: XILINXD_LICENSE_FILE if set, else the newest .lic file in $WS; else nothing.
+# The license file to use: XILINXD_LICENSE_FILE if set, else the newest .lic file in $WS; else nothing.
 license_file() {
     if [ -n "${XILINXD_LICENSE_FILE:-}" ]; then echo "$XILINXD_LICENSE_FILE"; return; fi
     { ls -t "$WS"/*.lic 2>/dev/null || true; } | head -1
 }
 
 # ---------------------------------------------------------------------------------------------------------
-# Containers.  Vivado's licence library lists the machine's devices through the system libudev, and
+# Containers.  Vivado's license library lists the machine's devices through the system libudev, and
 # inside a Docker container (a RunPod pod) that call aborts: "realloc(): invalid pointer", then
 # "Abnormal program termination (6)", a second after Vivado starts (systemd issue 19733).
 #
 # udev_stub.py builds a stand-in libudev.so.1 that finds nothing, with the SONAME and the symbol
 # versions that Vivado's binaries ask for (read from them with objdump).  It is preloaded, and the
-# system's libudev.so.1 is pointed at it as well, since a preload alone does not reach the licence
+# system's libudev.so.1 is pointed at it as well, since a preload alone does not reach the license
 # library.  The real library stays on disk: `ls -l /lib/x86_64-linux-gnu/libudev.so.1*` shows it, and
 # runpod.sh puts the link back if asked (bash runpod.sh udev-restore).  The pod is disposable, and
 # nothing else on it uses libudev.  Returns 1 if the stand-in cannot be built.
@@ -145,13 +145,13 @@ cmd_hostid() {
 license_help() {
     cat >&2 <<EOF
 
-Vivado $(echo "$1" | grep -oE '20[0-9]{2}\.[0-9]+' | head -1) starts only with a licence file, even for the free Basic tier.  Either:
+Vivado $(echo "$1" | grep -oE '20[0-9]{2}\.[0-9]+' | head -1) starts only with a license file, even for the free Basic tier.  Either:
 
-  A. Use Vivado 2025.2 instead, which needs no licence for this part: delete $XILINX and the
+  A. Use Vivado 2025.2 instead, which needs no license for this part: delete $XILINX and the
      installer in $WS, download the 2025.2 Linux Self Extracting Web Installer (from AMD's download
      page, "Vivado Archive"), and run this script again.  Best if the pod will be recreated.
 
-  B. Get a free Basic licence for this pod:
+  B. Get a free Basic license for this pod:
      1. Sign in at https://account.amd.com/en/forms/license/license-form.html
      2. Under "Create New Licenses", tick only "Vivado Basic Tier License", then Generate Node-Locked
         License, with host ID type "Ethernet MAC" and this host ID:
@@ -159,11 +159,11 @@ $(cmd_hostid | sed 's/^/          /')
      3. Download the .lic file and copy it to the pod:
           scp -P ${RUNPOD_TCP_PORT_22:-PORT} ~/Downloads/Xilinx.lic root@${RUNPOD_PUBLIC_IP:-IP}:$WS/
      4. Run this script again.
-     The licence is tied to this pod's network address: a new pod needs a new licence.
+     The license is tied to this pod's network address: a new pod needs a new license.
 EOF
 }
 
-# Stops with the explanation above if the installed Vivado needs a licence and there is none.
+# Stops with the explanation above if the installed Vivado needs a license and there is none.
 check_license() {
     local s lic
     s=$(settings)
@@ -171,10 +171,10 @@ check_license() {
     lic=$(license_file)
     if [ -z "$lic" ] || [ ! -f "$lic" ]; then
         license_help "$s"
-        die "no licence file for Vivado $(version_year "$s"); see above"
+        die "no license file for Vivado $(version_year "$s"); see above"
     fi
     export XILINXD_LICENSE_FILE=$lic
-    say "licence: $lic"
+    say "license: $lic"
 }
 
 # ---------------------------------------------------------------------------------------------------------
@@ -230,8 +230,8 @@ find_installer() {
         echo
         echo "No installer in $WS.  On AMD's Vivado download page (amd.com, Support, Downloads), open"
         echo "'Vivado Archive', pick 2025.2 and its entry 'Linux Self Extracting Web Installer' (BIN, a few"
-        echo "hundred MB), not the full image (TAR, over 100 GB).  2025.2 needs no licence for this part;"
-        echo "2026.1 and later need a licence file tied to this pod (bash runpod.sh hostid).  Sign in and"
+        echo "hundred MB), not the full image (TAR, over 100 GB).  2025.2 needs no license for this part;"
+        echo "2026.1 and later need a license file tied to this pod (bash runpod.sh hostid).  Sign in and"
         echo "fill in AMD's form, then right-click the download button, copy the link, and paste it here."
         echo "Links expire after a few minutes."
         echo
@@ -264,9 +264,9 @@ cmd_install() {
     say "installer: $bin"
     if needs_license "$(basename "$bin")" && [ -z "$(license_file)" ]; then
         say "warning: this installer is Vivado $(version_year "$(basename "$bin")") or later, which starts only with a"
-        say "licence file, and there is no .lic file in $WS.  The install goes ahead; before the checks"
+        say "license file, and there is no .lic file in $WS.  The install goes ahead; before the checks"
         say "run, the script stops and explains how to get one (bash runpod.sh hostid prints the host ID)."
-        say "Vivado 2025.2 needs no licence: to use it instead, press Ctrl-C now and see the README."
+        say "Vivado 2025.2 needs no license: to use it instead, press Ctrl-C now and see the README."
         sleep 10
     fi
 
@@ -353,7 +353,7 @@ do_run() {
     use_locale
     source_vivado "$s"
     udev_stub "$(dirname "$s")" || die "cannot build the libudev stand-in that Vivado needs in a container"
-    say "using the libudev stand-in in $UDEV_DIR (Vivado's licence check aborts in a container without it)"
+    say "using the libudev stand-in in $UDEV_DIR (Vivado's license check aborts in a container without it)"
     vivado -version | head -1
     say "running the checks (30 to 90 minutes)"
     (cd "$BOARD" && sh run.sh "$@") || true

@@ -71,6 +71,10 @@ TESTBENCHES = gf256_mul ram chacha20_block chacha20_block_ref poly1305 poly1305_
               symbol_make symbol_make_rx symbol_parse symbol_parse_tx \
               wire_seal wire_seal_rx wire_seal_py wire_open wire_open_tx wire_open_py \
               tx_block tx_block_rx \
+              rx_window rx_window_tx kf_reasm kf_reasm_tx app_fifo app_fifo_small \
+              fixed_rate_link fixed_rate_link_objects snapshot_link \
+              net_pkg_check pcs_tx mac_tx udp_tx udp_tx_rx udp_tx_odd pcs_rx mac_rx udp_rx udp_rx_tx udp_rx_odd \
+              rx_queue rx_queue_tx net_loop net_loop_rx \
               symbol_make_odd symbol_parse_odd wire_seal_odd wire_open_odd tx_block_odd
 
 # The value of a constant of the generated package, e.g. $(call pkg_value,RX_K).
@@ -288,8 +292,124 @@ EDGE_C_tx_block_odd  = $(EDGE_C_tx_block)
 VFLAGS_tx_block_odd  = -GK=$(call pkg_value,TX_K) -GR=$(call pkg_value,TX_R) -GPAYLOAD_BYTES=$(ODD_PAYLOAD_BYTES)
 TBFLAGS_tx_block_odd = -DK=$(call pkg_value,TX_K) -DR=$(call pkg_value,TX_R) -DPAYLOAD_BYTES=$(ODD_PAYLOAD_BYTES)
 
+# The reorder window (rtl/rx), against edge/src/block.c.  rx_window_tx is the window of the other end
+# of the link, which receives the channel this end sends.
+RTL_rx_window     = $(PKG_SV) prim/gf256_pkg.sv prim/rs_decode.sv rx/rx_window.sv
+C_rx_window       = $(C_WIRE) gf256.c rs.c
+EDGE_C_rx_window  = wire.c block.c stream.c
+TBFLAGS_rx_window = -DK=$(call pkg_value,RX_K) -DR=$(call pkg_value,RX_R) \
+                    -DPAYLOAD_BYTES=$(call pkg_value,RX_PAYLOAD_BYTES)
+
+TOP_rx_window_tx     = rx_window
+RTL_rx_window_tx     = $(RTL_rx_window)
+C_rx_window_tx       = $(C_rx_window)
+EDGE_C_rx_window_tx  = $(EDGE_C_rx_window)
+VFLAGS_rx_window_tx  = -GK=$(call pkg_value,TX_K) -GR=$(call pkg_value,TX_R) \
+                       -GPAYLOAD_BYTES=$(call pkg_value,TX_PAYLOAD_BYTES)
+TBFLAGS_rx_window_tx = -DK=$(call pkg_value,TX_K) -DR=$(call pkg_value,TX_R) \
+                       -DPAYLOAD_BYTES=$(call pkg_value,TX_PAYLOAD_BYTES)
+
+# Key-frame reassembly (rtl/rx), against edge/src/keyframe.c.  kf_reasm_tx is that of the other end
+# of the link.
+RTL_kf_reasm     = $(PKG_SV) rx/kf_reasm.sv
+EDGE_C_kf_reasm  = keyframe.c
+TBFLAGS_kf_reasm = -DPAYLOAD_BYTES=$(call pkg_value,RX_PAYLOAD_BYTES) -DFPS=$(call pkg_value,RX_FRAG_PER_SYMBOL)
+
+TOP_kf_reasm_tx     = kf_reasm
+RTL_kf_reasm_tx     = $(RTL_kf_reasm)
+EDGE_C_kf_reasm_tx  = $(EDGE_C_kf_reasm)
+VFLAGS_kf_reasm_tx  = -GPAYLOAD_BYTES=$(call pkg_value,TX_PAYLOAD_BYTES) -GFPS=$(call pkg_value,TX_FRAG_PER_SYMBOL)
+TBFLAGS_kf_reasm_tx = -DPAYLOAD_BYTES=$(call pkg_value,TX_PAYLOAD_BYTES) -DFPS=$(call pkg_value,TX_FRAG_PER_SYMBOL)
+
+# The application FIFO (rtl/mbox), against edge/src/stream.c.  app_fifo_small is a FIFO of 16 bytes,
+# which is full, empty or at its end in most cycles; the C's stream has one length, so that build is
+# compared with a copy of the C functions at 16 bytes, in the testbench.
+RTL_app_fifo    = $(PKG_SV) mbox/app_fifo.sv
+EDGE_C_app_fifo = stream.c
+
+TOP_app_fifo_small     = app_fifo
+RTL_app_fifo_small     = $(RTL_app_fifo)
+VFLAGS_app_fifo_small  = -GBYTES=16
+TBFLAGS_app_fifo_small = -DBYTES=16
+
+# The fixed-rate links (rtl/mbox), against the C model of the links, edge/tests/engine_io_links.c,
+# which sim/link_model.c sets up.  fixed_rate_link is the era-key link, from the engine to the
+# receive diode; fixed_rate_link_objects is the key-object link, from the receive diode to the engine.
+RTL_fixed_rate_link     = $(PKG_SV) mbox/fixed_rate_link.sv
+TEST_C_fixed_rate_link  = engine_io_links.c
+SIM_C_fixed_rate_link   = link_model.c
+TBFLAGS_fixed_rate_link = -DMESSAGE_BYTES=$(call pkg_value,LINK_KEY_BYTES) \
+                          -DSEND_QUEUE=$(call pkg_value,LINK_KEY_SEND_QUEUE) \
+                          -DRECV_QUEUE=$(call pkg_value,LINK_KEY_QUEUE)
+
+TOP_fixed_rate_link_objects     = fixed_rate_link
+RTL_fixed_rate_link_objects     = $(RTL_fixed_rate_link)
+TEST_C_fixed_rate_link_objects  = $(TEST_C_fixed_rate_link)
+SIM_C_fixed_rate_link_objects   = $(SIM_C_fixed_rate_link)
+VFLAGS_fixed_rate_link_objects  = -GMESSAGE_BYTES=$(call pkg_value,LINK_OBJECT_BYTES) \
+                                  -GSEND_QUEUE=$(call pkg_value,LINK_OBJECT_SEND_QUEUE) \
+                                  -GRECV_QUEUE=$(call pkg_value,LINK_OBJECT_QUEUE)
+TBFLAGS_fixed_rate_link_objects = -DOBJECT_LINK -DMESSAGE_BYTES=$(call pkg_value,LINK_OBJECT_BYTES) \
+                                  -DSEND_QUEUE=$(call pkg_value,LINK_OBJECT_SEND_QUEUE) \
+                                  -DRECV_QUEUE=$(call pkg_value,LINK_OBJECT_QUEUE)
+
+# The snapshot link (rtl/mbox), against the same C model.
+RTL_snapshot_link     = $(PKG_SV) mbox/snapshot_link.sv
+TEST_C_snapshot_link  = engine_io_links.c
+SIM_C_snapshot_link   = link_model.c
+TBFLAGS_snapshot_link = -DBYTES_MAX=$(call pkg_value,SNAPSHOT_BYTES_MAX) \
+                        -DPIECE_BYTES=$(call pkg_value,LINK_PIECE_BYTES)
+
+# The Ethernet halves (rtl/net).  They copy no C: each is compared with sim/net_model.h, which writes
+# out the standard's tables and rules.  net_pkg_check is the package's functions with ports
+# (sim/net_pkg_check.sv), and net_loop the seven modules joined by a fiber (sim/net_loop.sv).  udp_tx
+# and rx_queue are built at the packet length of the channel this end sends or receives, and udp_tx_rx,
+# udp_rx_tx and rx_queue_tx at the other channel's, as the other end of the link uses them; udp_tx_odd
+# and udp_rx_odd have a packet of an odd number of bytes, whose last pair of bytes is half full.
+NET_PKG              = $(PKG_SV) net/net_pkg.sv
+RTL_net_pkg_check    = $(NET_PKG) ../sim/net_pkg_check.sv
+RTL_pcs_tx           = $(NET_PKG) net/pcs_tx.sv
+RTL_mac_tx           = $(NET_PKG) net/mac_tx.sv
+RTL_udp_tx           = $(NET_PKG) net/udp_tx.sv
+TBFLAGS_udp_tx       = -DPACKET_BYTES=$(call pkg_value,TX_PACKET_BYTES)
+TOP_udp_tx_rx        = udp_tx
+RTL_udp_tx_rx        = $(RTL_udp_tx)
+VFLAGS_udp_tx_rx     = -GPACKET_BYTES=$(call pkg_value,RX_PACKET_BYTES)
+TBFLAGS_udp_tx_rx    = -DPACKET_BYTES=$(call pkg_value,RX_PACKET_BYTES)
+TOP_udp_tx_odd       = udp_tx
+RTL_udp_tx_odd       = $(RTL_udp_tx)
+VFLAGS_udp_tx_odd    = -GPACKET_BYTES=255
+TBFLAGS_udp_tx_odd   = -DPACKET_BYTES=255
+RTL_pcs_rx           = $(NET_PKG) net/pcs_rx.sv
+RTL_mac_rx           = $(NET_PKG) net/mac_rx.sv
+RTL_udp_rx           = $(NET_PKG) net/udp_rx.sv
+TBFLAGS_udp_rx       = -DPACKET_BYTES=$(call pkg_value,RX_PACKET_BYTES)
+TOP_udp_rx_tx        = udp_rx
+RTL_udp_rx_tx        = $(RTL_udp_rx)
+VFLAGS_udp_rx_tx     = -GPACKET_BYTES=$(call pkg_value,TX_PACKET_BYTES)
+TBFLAGS_udp_rx_tx    = -DPACKET_BYTES=$(call pkg_value,TX_PACKET_BYTES)
+TOP_udp_rx_odd       = udp_rx
+RTL_udp_rx_odd       = $(RTL_udp_rx)
+VFLAGS_udp_rx_odd    = -GPACKET_BYTES=255
+TBFLAGS_udp_rx_odd   = -DPACKET_BYTES=255
+RTL_rx_queue         = $(NET_PKG) net/rx_queue.sv
+VFLAGS_rx_queue      = -GPACKETS=5
+TBFLAGS_rx_queue     = -DPACKET_BYTES=$(call pkg_value,RX_PACKET_BYTES) -DPACKETS=5
+TOP_rx_queue_tx      = rx_queue
+RTL_rx_queue_tx      = $(RTL_rx_queue)
+VFLAGS_rx_queue_tx   = -GPACKET_BYTES=$(call pkg_value,TX_PACKET_BYTES) -GPACKETS=64
+TBFLAGS_rx_queue_tx  = -DPACKET_BYTES=$(call pkg_value,TX_PACKET_BYTES) -DPACKETS=64
+RTL_net_loop         = $(NET_PKG) net/pcs_tx.sv net/mac_tx.sv net/udp_tx.sv net/pcs_rx.sv net/mac_rx.sv \
+                       net/udp_rx.sv net/rx_queue.sv prim/ram.sv ../sim/net_loop.sv
+VFLAGS_net_loop      = -GPACKETS=8
+TBFLAGS_net_loop     = -DPACKET_BYTES=$(call pkg_value,TX_PACKET_BYTES) -DPACKETS=8
+TOP_net_loop_rx      = net_loop
+RTL_net_loop_rx      = $(RTL_net_loop)
+VFLAGS_net_loop_rx   = -GPACKET_BYTES=$(call pkg_value,RX_PACKET_BYTES) -GPACKETS=5
+TBFLAGS_net_loop_rx  = -DPACKET_BYTES=$(call pkg_value,RX_PACKET_BYTES) -DPACKETS=5
+
 # The generated package holds every constant and each module uses a few, so its unused parameters are
-# not warned about.  The vendored reference cores of ref/ (ref/README.md) are not linted at all: they
+# not warned about; the same goes for the Ethernet halves' package.  The vendored reference cores of ref/ (ref/README.md) are not linted at all: they
 # are others' code, used only in simulation.  This Verilator configuration file is the only waiver.
 VLT = $(OBJ)/cds_edge_pkg.vlt
 
@@ -307,6 +427,7 @@ verilator-check:
 $(VLT): Makefile
 	@mkdir -p $(OBJ)
 	@printf '%s\n' '`verilator_config' 'lint_off -rule UNUSEDPARAM -file "*cds_edge_pkg.sv"' \
+	    'lint_off -rule UNUSEDPARAM -file "*net_pkg.sv"' \
 	    'lint_off -file "*/ref/secworks_*"' > $@
 
 # One testbench's module: skipped while its file (the one of RTL_NAME named after the module) says
@@ -339,6 +460,13 @@ format:
 # Each step of `make sim` runs even when one before it failed, with its output, exit status and time
 # kept in SIM_LOGS; then tools/test_summary.py reports, per step, ok or failed and the tests it ran,
 # as at the end of `make tests`.
+# The seed of the FPGA testbenches' random inputs (edge/fpga/sim/tb_common.h): TB_SEED if given,
+# else a fresh one for each run, passed to every testbench and printed with the summary.
+ifeq ($(origin TB_SEED),undefined)
+TB_SEED := $(shell od -An -N8 -tu8 /dev/urandom | tr -d ' ')
+endif
+export TB_SEED
+
 PYTHON    ?= python3
 SIM_LOGS  ?= $(OBJ)/logs
 SIM_STEPS  = pkg-check lint format $(addprefix sim-,$(TESTBENCHES))
@@ -346,6 +474,7 @@ SIM_STEPS  = pkg-check lint format $(addprefix sim-,$(TESTBENCHES))
 sim:
 	@mkdir -p "$(SIM_LOGS)"; rm -f "$(SIM_LOGS)"/*.log "$(SIM_LOGS)"/*.status "$(SIM_LOGS)"/*.seconds \
 	"$(SIM_LOGS)"/summary.txt; \
+	echo "Testbench seed: TB_SEED=$(TB_SEED) (give it to make to repeat this run's inputs)" > "$(SIM_LOGS)/notes"; \
 	for t in $(SIM_STEPS); do start=$$(date +%s); \
 	{ $(MAKE) --no-print-directory $$t; echo $$? > "$(SIM_LOGS)/$$t.status"; } 2>&1 | tee "$(SIM_LOGS)/$$t.log"; \
 	echo $$(( $$(date +%s) - start )) > "$(SIM_LOGS)/$$t.seconds"; done; \
@@ -360,13 +489,23 @@ sim-%: verilator-check
 # of core/primitives/src in sim/obj/c, those of edge/src in sim/obj/c/edge.
 # `c_objects NAME` lists the object files of one testbench.
 c_objects = $(addprefix $(OBJ)/c/,$(patsubst %.c,%.o,$(C_$(1)))) \
-            $(addprefix $(OBJ)/c/edge/,$(patsubst %.c,%.o,$(EDGE_C_$(1))))
+            $(addprefix $(OBJ)/c/edge/,$(patsubst %.c,%.o,$(EDGE_C_$(1)))) \
+            $(addprefix $(OBJ)/c/tests/,$(patsubst %.c,%.o,$(TEST_C_$(1)))) \
+            $(addprefix $(OBJ)/c/sim/,$(patsubst %.c,%.o,$(SIM_C_$(1))))
 $(OBJ)/c/%.o: $(PRIM)/src/%.c $(PRIM_HEADERS)
 	@mkdir -p $(OBJ)/c
 	$(CC) $(C_CFLAGS) -c $< -o $@
 $(OBJ)/c/edge/%.o: ../src/%.c $(HEADERS)
 	@mkdir -p $(OBJ)/c/edge
 	$(CC) $(CFLAGS) -c $< -o $@
+# The C models of edge/tests (TEST_C_NAME), and the C files of sim/ that wrap them for a testbench
+# (SIM_C_NAME).
+$(OBJ)/c/tests/%.o: ../tests/%.c $(HEADERS) $(wildcard ../tests/*.h)
+	@mkdir -p $(OBJ)/c/tests
+	$(CC) $(CFLAGS) -I../tests -c $< -o $@
+$(OBJ)/c/sim/%.o: sim/%.c $(HEADERS) $(wildcard ../tests/*.h sim/*.h)
+	@mkdir -p $(OBJ)/c/sim
+	$(CC) $(CFLAGS) -I../tests -Isim -c $< -o $@
 
 .SECONDEXPANSION:
 $(OBJ)/%/tb: $$(addprefix rtl/,$$(RTL_$$*)) sim/tb_$$(or $$(TOP_$$*),$$*).cpp sim/tb_common.h \
@@ -378,7 +517,7 @@ $(OBJ)/%/tb: $$(addprefix rtl/,$$(RTL_$$*)) sim/tb_$$(or $$(TOP_$$*),$$*).cpp si
 	    $(addprefix $(CURDIR)/,$(call c_objects,$*))
 
 # Kept between runs, so that only what changed is rebuilt.
-.PRECIOUS: $(OBJ)/c/%.o $(OBJ)/c/edge/%.o $(OBJ)/%/tb
+.PRECIOUS: $(OBJ)/c/%.o $(OBJ)/c/edge/%.o $(OBJ)/c/tests/%.o $(OBJ)/c/sim/%.o $(OBJ)/%/tb
 
 sync:
 	@sh ./sync.sh check

@@ -3,7 +3,7 @@
 
     python3 udev_stub.py VIVADO_ROOT OUT_DIR
 
-Vivado's licence library (libXil_lmgr11.so, FlexNet) lists the machine's devices through libudev.
+Vivado's license library (libXil_lmgr11.so, FlexNet) lists the machine's devices through libudev.
 Inside a Docker container, such as a RunPod pod, libudev's udev_enumerate_scan_devices aborts:
 "realloc(): invalid pointer", then "Abnormal program termination (6)" (systemd issue 19733).
 

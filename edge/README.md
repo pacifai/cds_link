@@ -18,7 +18,7 @@ engine (the main thread): era keys, key pairs, encapsulation and decapsulation,
                           the counter and high-water files
 ```
 
-The three parts never share a lock.  The engine publishes one *era snapshot* per era for the transmit thread (a triple-buffered box).  The receive thread hands completed key objects to the engine and takes era keys back from it (two single-producer, single-consumer rings, "SPSC").  Nothing else crosses between them ([`include/ring.h`](include/ring.h), PROTOCOL-edge.md section 6).  One unintended exception comes from vendored code: the RFC 6234 SHA-256 of the default backend has a file-scope scratch variable, and both the engine and the receive thread hash.  At the Makefile's `-O2` the compiler removes it, and the primitives' `make test` checks that; built without optimization, the program could compute a wrong key ([details](../core/primitives/third_party/README.md#a-shared-variable-in-the-rfcs-sha-code)).
+The four threads (feeder, transmit, receive, engine) never share a lock.  The feeder hands bytes to the transmit thread through the lock-free stream.  The engine publishes one *era snapshot* per era for the transmit thread (a triple-buffered box).  The receive thread hands completed key objects to the engine and takes era keys back from it (two single-producer, single-consumer rings, "SPSC").  Nothing else crosses between them ([`include/ring.h`](include/ring.h), PROTOCOL-edge.md section 6).  One unintended exception comes from vendored code: the RFC 6234 SHA-256 of the default backend has a file-scope scratch variable, and both the engine and the receive thread hash.  At the Makefile's `-O2` the compiler removes it, and the primitives' `make test` checks that; built without optimization, the program could compute a wrong key ([details](../core/primitives/third_party/README.md#a-shared-variable-in-the-rfcs-sha-code)).
 
 - **Byte stream, not messages.** Whatever is written on standard input is sent, in order, cut into fixed-size symbols wherever the ticks fall.  The receiving end writes the recovered bytes to standard output with no framing added.  An application that needs record boundaries frames them itself.  Where many agents share the link, a gateway at each end does that, matches answers to requests and shares the backward channel among the agents; none is in this repository (PROTOCOL-edge.md section 8, "Open").
 - **Constant rate.** One packet leaves at every tick.  When the stream has nothing to send, or the era is still under `K0` (no era key agreed yet), the data rows are decoys (`T_DUMMY`); encryption makes them indistinguishable from data on the wire.
@@ -54,8 +54,9 @@ edge/
 ├── include/         one header per module, plus constants.h, ring.h, platform.h, util.h
 ├── src/             one source per module
 │   └── platform/    common.c, sender_linux.c, sender_mac.c
-└── tests/           unit and end-to-end tests, interop with the Python, the threat suite, the sweep,
-                     the per-packet benchmark and the demo recorder; see tests/README.md
+├── tests/           unit and end-to-end tests, interop with the Python, the threat suite, the sweep,
+│                    the per-packet benchmark and the demo recorder; see tests/README.md
+└── fpga/            the edge link on an FPGA: RTL that copies this C, and its tests; see fpga/README.md
 ```
 
 | File | Role in the link |
@@ -125,7 +126,7 @@ Between two data centers the path may be the open Internet or a private line.  W
 - **Addresses.**  Each end sends UDP over IPv4 to the fixed `--dest` and receives on `--listen`, so each needs an address and a port the other can reach.  There is no IPv6, no name lookup and nothing to cross a NAT.
 - **Packet size.**  Packets leave with don't-fragment set.  The largest is 1,024 bytes, 1,052 with the IP and UDP headers, which ordinary paths carry whole.  A path that cannot carry them drops them, and the far end raises the stall alarm.
 - **Rates.**  `--pps` sets the channel this end sends and `--peer-pps` the one it receives.  In a deployment the network designers would fix both rates in the link's hardware; these options stand in for that.  A receiver given the wrong `--peer-pps` opens no data and raises the stall alarm.  Two rules say where to set the rates (PROTOCOL-edge.md, "Where the link runs"):
-  - **One end holds weights** (the main use, and data center ↔ Internet).  That end is the enclave, and the backward channel it sends is the limit: the preset of 500 packets a second or lower, down to 250 (down to 130 if the forward channel is at its floor).  The forward channel runs at 220 packets a second or more: 1.2 Mbit/s of goodput (application data), 1.8 Mbit/s on the wire (PROTOCOL-edge.md 3.1, "How high").  Operating-system ceilings are set aside for now: macOS gives the transmit thread no real-time priority above 2,000 packets a second; Linux has no such limit.
+  - **One end holds weights** (the main use, and data center ↔ Internet).  That end is the enclave, and the backward channel it sends is the limit: the preset of 500 packets a second or lower, down to 250 (down to 130 if the forward channel is at its floor).  The forward channel runs at 220 packets a second or more: 1.2 Mbit/s of goodput (application data), 1.8 Mbit/s on the wire (PROTOCOL-edge.md 3.1, "How high").  These rules ignore operating-system ceilings: macOS gives the transmit thread no real-time priority above 2,000 packets a second; Linux has no such limit.
   - **Both ends hold weights** (two data centers).  The forward channel runs at its floor of 220, since it leaves an enclave too, and the backward channel at 488 packets a second or lower, which is 1 Mbit/s on the wire (0.40 Mbit/s of goodput), down to 130.  The budget counts the wire rate: 1 Mbit/s of goodput would be 1,220 packets a second, 2.5 Mbit/s on the wire.
 
   ```sh
@@ -144,7 +145,7 @@ Between two data centers the path may be the open Internet or a private line.  W
 
   Each link is written `ROLE:PPS:PEER_PPS`, the options its end in this enclave is started with, plus `:trusted` where the sender is trusted hardware.  With no link named it prints the presets and the floors.  `make budget BUDGET_ARGS="..."` at the repository root runs the same.
 - **Floods.**  The receiver takes datagrams from any source address and cheaply rejects what does not authenticate.  Shedding a flood is left to a filter in front of it.
-- **Nothing enforces the limits, for now.**  `--pps` is a number this program is given, and the calculator above only adds such numbers.  Nothing here holds the program to its rate, or stops other traffic leaving the enclave beside the link ([PROTOCOL-edge.md section 8](../SPEC/PROTOCOL-edge.md#8-decisions)).
+- **Nothing here enforces the limits.**  `--pps` is a number this program is given, and the calculator above only adds such numbers.  Nothing here holds the program to its rate, or stops other traffic leaving the enclave beside the link ([PROTOCOL-edge.md section 8](../SPEC/PROTOCOL-edge.md#8-decisions)).
 
 ### Counter files
 

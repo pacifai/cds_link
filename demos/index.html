@@ -21,13 +21,13 @@
     <section class="cds-demo" data-demo="edge" aria-labelledby="demo-edge-h">
       <p class="cds-num">01 · Weight enclave ↔ agents</p>
       <h2 id="demo-edge-h">Edge link</h2>
-      <p>Every packet is encrypted, the same size and sent at a fixed rate, so the link can be neither read nor used covertly. Lost or corrupted packets are rebuilt.</p>
+      <p>Every packet is encrypted, the same size and sent at a fixed rate, so an observer can neither read the traffic nor learn its timing or volume. Lost or corrupted packets are rebuilt.</p>
       <a class="cds-demo-link" data-demo="edge" href="edge/index.html">Open the edge link demo</a>
     </section>
     <section class="cds-demo" data-demo="guard" aria-labelledby="demo-guard-h">
       <p class="cds-num">02 · Enclave accelerator ↔ host CPU</p>
       <h2 id="demo-guard-h">Guard</h2>
-      <p>A pair of devices on the PCIe bus between the host CPU and an accelerator that holds model weights. It withstands link tampering, a hostile host, a leaky accelerator and failed firmware.</p>
+      <p>A pair of devices on the PCIe link between the host CPU and an accelerator that holds model weights. The demo attacks it with link tampering, a hostile host, a leaky accelerator and failed firmware.</p>
       <a class="cds-demo-link" data-demo="guard" href="guard/index.html">Open the guard demo</a>
     </section>
   </div>

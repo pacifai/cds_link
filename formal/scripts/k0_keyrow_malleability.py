@@ -29,9 +29,9 @@ script shows that alteration.  It does not show the stronger variant of 5.6: on 
 link the dropped row is a decoy, whose contents are public, so the attacker can make the
 rebuilt row any application data it chooses.
 
-What is modelled: the real RSCode and symbol layout of ref_python/secure_link.py.  There
+What is modeled: the real RSCode and symbol layout of ref_python/secure_link.py.  There
 is no encryption: which key sealed a row is a label, and the attacker's power is to
-replace a row labelled K0.  What the receiver makes of the forged key row is not modelled.
+replace a row labeled K0.  What the receiver makes of the forged key row is not modeled.
 
 This is the concrete counterpart of `current_rule_unsound` in CdsLink/Delivery.lean,
 which proves the same with a single XOR parity; `fixed_rule_sound` there proves a

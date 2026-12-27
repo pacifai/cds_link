@@ -78,10 +78,25 @@ package cds_edge_pkg;
     localparam int unsigned     WINDOW_BLOCKS              = 9;  // REORDER_WINDOW + 1
     localparam int unsigned     LOSS_TIMEOUT_BLOCKS        = 2;  // blocks of later packets before a block is given up
     localparam int unsigned     REJOIN_BLOCKS              = 1000;  // a counter jump beyond this restarts the window
+    localparam int unsigned     K_MAX                      = 16;  // the most source rows of either channel
+    localparam int unsigned     M_MAX                      = 22;  // the most rows of either channel
     localparam int unsigned     KEEP_ERAS                  = 4;  // peer era keys kept
     localparam int unsigned     STALL_ERAS                 = 3;  // eras without a new era key before the stall alarm
     localparam int unsigned     FLOOD_FACTOR               = 2;
     localparam longint unsigned RX_FLOOD_FRAMES            = 3960;  // the flood alarm rises above this many frames in RX_ERA_NS
+
+    // What rx_window_insert returns (block.h, rx_insert_t)
+    localparam int unsigned     RX_INSERTED                = 0;  // placed
+    localparam int unsigned     RX_LATE                    = 1;  // its block was already delivered or given up on
+    localparam int unsigned     RX_REPEATED                = 2;  // that row of that block had already arrived
+    localparam int unsigned     RX_DRAIN_FIRST             = 3;  // not placed: a complete block must be delivered first
+
+    // What rx_window_next returns (block.h, rx_drain_t)
+    localparam int unsigned     RX_NOTHING                 = 0;  // the next block is not ready
+    localparam int unsigned     RX_DELIVERED               = 1;  // a block, every source arrived
+    localparam int unsigned     RX_RECOVERED               = 2;  // a block, some sources rebuilt from repairs
+    localparam int unsigned     RX_LOST                    = 3;  // a block given up on
+    localparam int unsigned     RX_PREJOIN                 = 4;  // a block given up on that began before this run was joined
 
     // Key frames (PROTOCOL-edge.md 3)
     localparam int unsigned     K_EK                       = 1;  // kind
@@ -96,6 +111,9 @@ package cds_edge_pkg;
     localparam int unsigned     REASM_SLOTS                = 6;  // objects reassembled at once
     localparam int unsigned     REASM_PARTS_MAX            = 16;  // fragments per object
     localparam int unsigned     REASM_BYTES                = 3072;  // bytes per object being reassembled
+    localparam int unsigned     KF_IGNORED                 = 0;  // kf_reasm_feed: malformed, already done, or over the table's bounds
+    localparam int unsigned     KF_STORED                  = 1;  // kf_reasm_feed: placed; the object is not complete yet
+    localparam int unsigned     KF_COMPLETE                = 2;  // kf_reasm_feed: this fragment completed the object
     localparam int unsigned     KEEP_DK                    = 3;  // own eras a decapsulation key is kept (firmware)
 
     // The fixed-rate links (PROTOCOL-edge.md 6.3)
@@ -103,6 +121,10 @@ package cds_edge_pkg;
     localparam int unsigned     LINK_PIECE_BYTES           = 4096;  // snapshot bytes per slot
     localparam int unsigned     LINK_OBJECT_QUEUE          = 4;  // key objects the engine's queue holds
     localparam int unsigned     LINK_KEY_QUEUE             = 4;  // era keys the receive diode's queue holds
+    localparam int unsigned     LINK_KEY_SEND_QUEUE        = 16;  // era keys the engine's own queue holds
+    localparam int unsigned     LINK_OBJECT_SEND_QUEUE     = 8;  // key objects the receive diode's own queue holds
+    localparam int unsigned     LINK_KEY_BYTES             = 56;  // an era key on its link: the peer run, the era, the key
+    localparam int unsigned     LINK_OBJECT_BYTES          = 2379;  // a key object on its link: run, root, epoch, stamp, kind, number, length, bytes
     localparam int unsigned     SNAPSHOT_BYTES_MAX         = 35172;  // the largest snapshot
     localparam int unsigned     SNAPSHOT_SLOTS_MAX         = 9;  // slots it takes to cross
 

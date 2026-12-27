@@ -285,7 +285,7 @@ def landing_page(landing, tabs, demos, titles):
         "",
     ]
     lines += [p for para in lead["paras"] for p in (para, "")]
-    lines += ["**[▶ Open the interactive site](%s)** — the replays below run there in your browser." % SITE, ""]
+    lines += ["**[▶ Open the interactive site](%s)** — each demo below links to its replay there." % SITE, ""]
     for i, tab in enumerate(tabs):
         num = "%02d" % (i + 1)
         card = next((c for c in landing.cards if titles.get(c["demo"]) == tab["name"]), None)
