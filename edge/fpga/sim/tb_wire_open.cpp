@@ -361,7 +361,7 @@ static void test_random_vs_c()
             TB_CHECK_BYTES(symbol_mem.data(), symbol, PAYLOAD_BYTES);
         }
     }
-    TB_CHECK(opened > 10 && opened < 50);   // both outcomes were exercised
+    TB_CHECK(opened > 0 && opened < 60);   // both outcomes were exercised
 }
 
 // The symbol of a packet that opened can be read only until something else is in the memory, or

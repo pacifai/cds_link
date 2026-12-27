@@ -264,16 +264,28 @@ static void hook_forge_header(void *ctx, node_t *to, const uint8_t *p, size_t si
 }
 
 typedef struct {
-    rng_t   *rng;
-    bool     corrupting;
-    unsigned n;
+    rng_t           *rng;
+    bool             corrupting;
+    unsigned         n;
+    const channel_t *ch;
+    uint64_t         block;
+    unsigned         in_block;
 } corrupt_ctx_t;
 
-/** 8 % of packets get one bit flipped anywhere, header included; or, in the control run, are dropped. */
+/**
+ * 8 % of packets get one bit flipped anywhere, header included; or, in the control run, are dropped.  Never
+ * more than r packets of one block, which is what the erasure code repairs (s_drop goes beyond it).
+ */
 static void hook_corrupt(void *ctx, node_t *to, const uint8_t *p, size_t size)
 {
-    corrupt_ctx_t *c = ctx;
-    if (rng_unit(c->rng) < 0.08) {
+    corrupt_ctx_t *c  = ctx;
+    pos_t          at = pos_of(c->ch, p);
+    if (at.block != c->block) {
+        c->block    = at.block;
+        c->in_block = 0;
+    }
+    if (c->in_block < c->ch->r && rng_unit(c->rng) < 0.08) {
+        c->in_block++;
         uint8_t  b[PACKET_BYTES_MAX_CHANNEL];
         uint32_t at = rng_below(c->rng, (uint32_t)size), bit = rng_below(c->rng, 8);
         if (c->corrupting) {
@@ -513,7 +525,7 @@ static void s_corrupt(link_mode_t mode)
     for (int corrupting = 1; corrupting >= 0; corrupting--) {
         sim_t *sim = sim_new(mode, 15);
         sim_key_up(sim);
-        corrupt_ctx_t c = {&sim->rng, corrupting, 0};
+        corrupt_ctx_t c = {&sim->rng, corrupting, 0, sim->external->peer.send_channel, UINT64_MAX, 0};
         node_feed(sim->external, msg, n);
         sim_run(sim, KEYED_TICKS, (adversary_t){hook_corrupt, &c}, NONE);
         sim_drain(sim, NONE, NONE);
@@ -526,7 +538,7 @@ static void s_corrupt(link_mode_t mode)
     }
     bool ok = counts[1][0] == 1 && counts[1][1] == 0 && memcmp(counts[0], counts[1], sizeof counts[0]) == 0;
     pass_fail("Corrupting packets", ok,
-              "%u single-bit corruptions (8 %%, header bytes included): none accepted; the receiver's accepted (%llu), "
+              "%u single-bit corruptions (8 %%, header bytes included, at most r of a block): none accepted; the receiver's accepted (%llu), "
               "recovered (%llu) and delivered counts equal a run that dropped those packets instead; FEC rebuilt every "
               "block, data intact, no block lost", n_cor, (unsigned long long)counts[1][2],
               (unsigned long long)counts[1][3]);

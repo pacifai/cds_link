@@ -487,6 +487,7 @@ static void run_random(tb::Rng &schedule, tb::Rng &takers, unsigned slots, bool 
     uint64_t next_slot  = SLOT_GAP;
     unsigned put_period = SLOT_GAP;
     unsigned done       = 0;
+    uint64_t decoys     = slots_decoy;
     for (uint64_t n = 0; done < slots; n++) {
         bool slot = n == next_slot;
         if (slot) {
@@ -502,7 +503,10 @@ static void run_random(tb::Rng &schedule, tb::Rng &takers, unsigned slots, bool 
                 }
             }
         }
-        bool put = !expect_put.pending && schedule.below(put_period) == 0;
+        // If no slot of the first half found the sending queue empty, the puts stop until one does:
+        // every run has a decoy among its messages.
+        bool pause = done >= slots / 2 && slots_decoy == decoys;
+        bool put   = !pause && !expect_put.pending && schedule.below(put_period) == 0;
         if (put) {
             new_message(schedule);
         }
