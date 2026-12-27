@@ -20,6 +20,7 @@
  * no clock, no network, nothing random but the seeded generators.
  */
 
+#define TEST_INPUTS_FIXED 1   /* the demos' data is recorded (test_seed.h) */
 #include "guard_test.h"
 
 #include <stdarg.h>

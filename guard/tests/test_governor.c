@@ -353,6 +353,7 @@ static void test_readable_is_capped(void)
  */
 static void test_sealed_records(void)
 {
+    FIXED_INPUTS();   /* the answers are the Python reference's, for these inputs */
     static const struct { uint64_t offset; unsigned bytes; } writes[] = {
         { 0x0000, 4 }, { 0xF000, 4028 }, { 0x0100, 256 }, { 0x8000, 64 }, { 0x2000, 1024 },
         { CV_RECORD_OFFSET, CV_RECORD_BYTES },              /* the sixth: sequence 5, the Python's vector */
@@ -985,6 +986,7 @@ static void test_intervals_round_up(void)
  */
 static void test_seal_epochs(void)
 {
+    FIXED_INPUTS();   /* the answers are the Python reference's, for these inputs */
     enum { RECORDS = 6 };                                   /* two at the end of epoch 0, four in epoch 1 */
     static uint8_t records[RECORDS][SEAL_RECORD_BYTES];
     const uint64_t first = CV_RECORD_LATER_SEQUENCE - 5;

@@ -41,6 +41,8 @@ Run every target from the repository's top directory.
 | `make proofs` | builds the Lean 4 proofs in [formal](../formal) and prints the axioms behind each main theorem ([formal/README.md](../formal/README.md) gives the count).  It fails if any theorem rests on an axiom beyond Lean's three standard ones.  Needs Lean 4.36.0 through elan; about 10 seconds |
 | `make clean` | removes everything the Makefiles built |
 
+**Random inputs.**  The C suites and the FPGA testbenches draw their random inputs from one seed per run of `make`: `TEST_SEED` if given, else a fresh one.  `make tests` prints the seed with its summary, and a test program prints `seed: TEST_SEED=n` after a failure; `make tests TEST_SEED=n` (or any one target) repeats those inputs.  Tests that compare with recorded answers, the benchmarks and the demo recorders keep fixed inputs.
+
 The edge link:
 
 | Target | What it does |

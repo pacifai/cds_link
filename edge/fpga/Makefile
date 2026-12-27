@@ -460,12 +460,12 @@ format:
 # Each step of `make sim` runs even when one before it failed, with its output, exit status and time
 # kept in SIM_LOGS; then tools/test_summary.py reports, per step, ok or failed and the tests it ran,
 # as at the end of `make tests`.
-# The seed of the FPGA testbenches' random inputs (edge/fpga/sim/tb_common.h): TB_SEED if given,
+# The seed of the FPGA testbenches' random inputs (edge/fpga/sim/tb_common.h): TEST_SEED if given,
 # else a fresh one for each run, passed to every testbench and printed with the summary.
-ifeq ($(origin TB_SEED),undefined)
-TB_SEED := $(shell od -An -N8 -tu8 /dev/urandom | tr -d ' ')
+ifeq ($(origin TEST_SEED),undefined)
+TEST_SEED := $(shell od -An -N8 -tu8 /dev/urandom | tr -d ' ')
 endif
-export TB_SEED
+export TEST_SEED
 
 PYTHON    ?= python3
 SIM_LOGS  ?= $(OBJ)/logs
@@ -474,7 +474,7 @@ SIM_STEPS  = pkg-check lint format $(addprefix sim-,$(TESTBENCHES))
 sim:
 	@mkdir -p "$(SIM_LOGS)"; rm -f "$(SIM_LOGS)"/*.log "$(SIM_LOGS)"/*.status "$(SIM_LOGS)"/*.seconds \
 	"$(SIM_LOGS)"/summary.txt; \
-	echo "Testbench seed: TB_SEED=$(TB_SEED) (give it to make to repeat this run's inputs)" > "$(SIM_LOGS)/notes"; \
+	echo "Testbench seed: TEST_SEED=$(TEST_SEED) (give it to make to repeat this run's inputs)" > "$(SIM_LOGS)/notes"; \
 	for t in $(SIM_STEPS); do start=$$(date +%s); \
 	{ $(MAKE) --no-print-directory $$t; echo $$? > "$(SIM_LOGS)/$$t.status"; } 2>&1 | tee "$(SIM_LOGS)/$$t.log"; \
 	echo $$(( $$(date +%s) - start )) > "$(SIM_LOGS)/$$t.seconds"; done; \

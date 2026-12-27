@@ -6,9 +6,9 @@
 // that does not apply to the build, "[SKIP] name", and the program ends with "N/M tests passed"
 // and exits non-zero if any test failed or none ran, so that tools/test_summary.py counts the tests.
 //
-// Random inputs come from one seed per run: TB_SEED from the environment (decimal, or hex with 0x),
+// Random inputs come from one seed per run: TEST_SEED from the environment (decimal, or hex with 0x),
 // or else a fresh one.  The seed is printed after each failed test and after the summary line;
-// running the testbench again with that TB_SEED repeats every input.
+// running the testbench again with that TEST_SEED repeats every input.
 //
 // Usage:
 //     #include "Vgf256_mul.h"
@@ -46,12 +46,12 @@ static int                               tests_failed;
 static int                               tests_skipped;
 static std::unique_ptr<VerilatedContext> context;
 
-// The seed of this run's random inputs: TB_SEED if set, else drawn from the system's random source.
+// The seed of this run's random inputs: TEST_SEED if set, else drawn from the system's random source.
 // Fixed at the first call, so a generator constructed before main() sees the same seed.
 inline uint64_t run_seed()
 {
     static const uint64_t seed = [] {
-        const char *text = std::getenv("TB_SEED");
+        const char *text = std::getenv("TEST_SEED");
         if (text != nullptr && *text != 0) {
             return (uint64_t)std::strtoull(text, nullptr, 0);
         }
@@ -87,7 +87,7 @@ inline void run(const char *name, void (*fn)())
     const bool skipped = test_skipped && checks_failed == 0;
     std::printf("[%s] %s\n", checks_failed != 0 ? "FAIL" : skipped ? "SKIP" : "PASS", name);
     if (checks_failed != 0) {
-        std::printf("    seed: TB_SEED=%llu repeats this test's inputs\n", (unsigned long long)run_seed());
+        std::printf("    seed: TEST_SEED=%llu repeats this test's inputs\n", (unsigned long long)run_seed());
     }
     std::fflush(stdout);
     if (skipped) {
@@ -107,7 +107,7 @@ inline int finish()
     if (tests_skipped != 0) {
         std::printf(", %d skipped", tests_skipped);
     }
-    std::printf("\nseed: TB_SEED=%llu\n", (unsigned long long)run_seed());
+    std::printf("\nseed: TEST_SEED=%llu\n", (unsigned long long)run_seed());
     return tests_failed == 0 && tests_run != 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
@@ -265,7 +265,7 @@ struct Clock {
 
 // ---------------------------------------------------------------------------------------------
 // A random generator (xorshift64*).  `stream` tells a testbench's generators apart; each is seeded
-// from it and the run's seed (run_seed), so that the same TB_SEED gives every generator the same
+// from it and the run's seed (run_seed), so that the same TEST_SEED gives every generator the same
 // sequence again.
 
 struct Rng {

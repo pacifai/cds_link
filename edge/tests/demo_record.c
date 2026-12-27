@@ -69,6 +69,7 @@ static rx_insert_t demo_window_insert(rx_window_t *window, const channel_t *chan
                                       unsigned index, const uint8_t *symbol, uint64_t *lost_blocks);
 #define rx_window_next   demo_window_next
 #define rx_window_insert demo_window_insert
+#define TEST_INPUTS_FIXED 1   /* the demos' data is recorded (test_seed.h) */
 #include "link_sim.h"
 #undef rx_window_next
 #undef rx_window_insert

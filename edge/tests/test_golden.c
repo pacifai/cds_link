@@ -39,6 +39,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define TEST_INPUTS_FIXED 1   /* the trace is recorded (test_seed.h) */
 #include "test_main.h"
 
 /* Every call the peer's sources make to platform_random() goes to golden_random() instead. */

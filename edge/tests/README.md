@@ -49,6 +49,8 @@ tests/
 
 One program per module.  Each is a table of `static void test_...(void)` functions run by the shared harness in [`../../core/primitives/tests/test_main.h`](../../core/primitives/tests/test_main.h) (`test_stream` uses only [`check.h`](../../core/primitives/tests/check.h), which lives there too); a failed `CHECK` records the failure and carries on, so one run reports every problem.  Where the Python reference produces a value, the test compares against vectors the reference generated (`../../core/primitives/tests/vectors/*.h`, from `make vectors` in `primitives`).
 
+The random inputs of the unit tests, the threat suites and the end-to-end test's adversary come from the run's seed ([`test_seed.h`](../../core/primitives/tests/test_seed.h)): `TEST_SEED` from the environment, else a fresh one, printed as `seed: TEST_SEED=n` after a failure and at the end.  `TEST_SEED=n make unit` repeats a run's inputs.  Tests that compare with recorded answers, `test_golden`, the benchmark, the hold-up measurement and the demo recorder keep fixed inputs.
+
 | Program | Module | What it checks |
 |---|---|---|
 | `test_stream` | [`stream.c`](../src/stream.c) | the lock-free byte ring from the feeder to the transmit thread: order, partial takes, full ring, wrap of the ring and of the 32-bit counters, zero lengths, mismatched chunk sizes across wraps, a producer/consumer stress run |
@@ -109,7 +111,7 @@ ulimit -r 50; ulimit -l unlimited; make link
 
 ## Interop with the Python reference (`make interop`)
 
-[`interop.sh`](interop.sh) pairs one C peer with one Python peer ([`../../ref_python/pipe_tool.py`](../../ref_python/pipe_tool.py), one end of the link as a raw byte pipe), pipes a file through the link, and compares what comes out: in both directions (C to Python and Python to C), on both channels, four runs in all.  Both peers send all the time, so every run also exercises the key exchange over the reverse channel; the forward runs last several eras.  Each sending peer gets `DEADLINE` seconds (120 by default) to drain, after which the run is failed rather than hanging.  The Python peer takes the opposite role to the C peer.  It needs a Python with `numpy`, `cryptography` and `kyber-py`; set `PY` to that interpreter, as in `PY=/path/to/venv/bin/python3 make interop` (the default is `python3`).
+[`interop.sh`](interop.sh) pairs one C peer with one Python peer ([`../../ref_python/pipe_tool.py`](../../ref_python/pipe_tool.py), one end of the link as a raw byte pipe), pipes a file through the link, and compares what comes out: in both directions (C to Python and Python to C), on both channels, four runs in all.  Both peers send all the time, so every run also exercises the key exchange over the reverse channel; the forward runs last several eras.  Each sending peer gets `DEADLINE` seconds (120 by default) to drain, after which the run is failed rather than hanging.  The Python peer takes the opposite role to the C peer.  It needs a Python with `numpy`, `cryptography` and `kyber-py`; set `PY` to that interpreter, as in `PY=/path/to/venv/bin/python3 make interop`.  Without `PY` it is `python3` if that can load the reference, else `~/.venvs/cds-vectors/bin/python3`; if neither can, the run fails at once and says so.
 
 ## Throughput and latency sweep (`make scale`)
 

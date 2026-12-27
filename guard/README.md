@@ -172,7 +172,7 @@ Each guard reads a stream of TLPs (back to back, each as long as its header says
 
 ## What the tests check
 
-Each program is a table of `static void test_...(void)` functions run by the primitives' harness ([test_main.h](../core/primitives/tests/test_main.h)).  A failed `CHECK` is recorded and the run carries on.  **[Py]** marks a comparison with bytes that the Python reference produced.
+Each program is a table of `static void test_...(void)` functions run by the primitives' harness ([test_main.h](../core/primitives/tests/test_main.h)).  A failed `CHECK` is recorded and the run carries on.  **[Py]** marks a comparison with bytes that the Python reference produced.  The random inputs come from the run's seed ([test_seed.h](../core/primitives/tests/test_seed.h)): `TEST_SEED` from the environment, else a fresh one, printed as `seed: TEST_SEED=n` after a failure and at the end.  The [Py] tests, the benchmark and the demo recorder keep fixed inputs.
 
 The guard's key derivations are also checked against OpenSSL, which shares no code with this repository or the Python reference: `test_v10_derivations_openssl` and `test_v10_passphrase_openssl` in the primitives' [test_kdf.c](../core/primitives/tests/test_kdf.c) ([what they cover](../core/primitives/README.md#test_kdf-the-protocols-key-derivations-16-tests)).
 

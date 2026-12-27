@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "check.h"
+#include "test_seed.h"
 
 /*
  * LONG_TEST is 1 when `make longtest` builds the tests: loops then run
@@ -105,7 +106,11 @@ static inline size_t hex_to_bytes(const char *hex, uint8_t *out)
 
 /**
  * Fills a buffer with a pattern that depends on `seed`, so inputs are
- * distinct and reproducible (the same formula as tests/gen_vectors.py).
+ * distinct and reproducible.  With fixed inputs (test_seed.h) it is the
+ * formula of tests/gen_vectors.py.  Otherwise each byte of that pattern is
+ * XORed with a byte that depends on the run's seed and the byte's position
+ * alone: the bytes change from run to run, and two buffers differ in a run
+ * exactly where their patterns differ.
  *
  * @param buf     buffer to fill
  * @param length  bytes to fill
@@ -113,15 +118,21 @@ static inline size_t hex_to_bytes(const char *hex, uint8_t *out)
  */
 static inline void fill_pattern(uint8_t *buf, size_t length, uint32_t seed)
 {
+    uint64_t run = test_seed_or_zero(), mask = 0;
     for (size_t i = 0; i < length; i++) {
-        buf[i] = (uint8_t)(seed * 131u + i * 7u + (i * i) / 3u);
+        if (run != 0 && i % 8 == 0) {
+            mask = test_seed_mix(run ^ test_seed_mix(i / 8));
+        }
+        buf[i] = (uint8_t)(seed * 131u + i * 7u + (i * i) / 3u) ^ (uint8_t)(mask >> (8 * (i % 8)));
     }
 }
 
 /**
  * Defines main(): prints the backend under test, runs every test in the
  * table, prints PASS or FAIL for each, and exits with EXIT_FAILURE if any
- * test failed.
+ * test failed.  Each test starts with varied inputs unless the program's
+ * are fixed (test_seed.h); the run's seed is printed after a test that
+ * failed and at the end, if any test used it.
  *
  * @param table  the test_case_t array
  */
@@ -134,13 +145,16 @@ static inline void fill_pattern(uint8_t *buf, size_t length, uint32_t seed)
                LONG_TEST ? "  [long test]" : "");                              \
         for (size_t i = 0; i < n_tests; i++) {                                 \
             checks_failed = 0;                                                 \
+            *test_inputs_fixed() = TEST_INPUTS_FIXED;                          \
             (table)[i].fn();                                                   \
             printf("[%s] %s\n", checks_failed == 0 ? "PASS" : "FAIL", (table)[i].name); \
             if (checks_failed != 0) {                                          \
                 n_failed++;                                                    \
+                test_seed_report("    ");                                      \
             }                                                                  \
         }                                                                      \
         printf("\n%zu/%zu tests passed\n", n_tests - n_failed, n_tests);       \
+        test_seed_report("");                                                  \
         return n_failed == 0 ? EXIT_SUCCESS : EXIT_FAILURE;                    \
     }
 

@@ -116,7 +116,7 @@ SIM_SOURCES   = $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/sender_thread.c
 UNIT_BINS = $(UNIT_TESTS:%=test_%) test_modes_on
 ASAN_BINS = $(UNIT_TESTS:%=test_%_asan)
 TSAN_BINS = test_stream_tsan test_ring_tsan
-HEADERS   = $(PRIM)/tests/check.h link_sim.h $(PRIM)/tests/test_main.h $(wildcard $(SRC)/include/*.h) \
+HEADERS   = $(PRIM)/tests/check.h link_sim.h $(PRIM)/tests/test_main.h $(PRIM)/tests/test_seed.h $(wildcard $(SRC)/include/*.h) \
             $(wildcard $(CORE)/include/*.h) $(wildcard $(PRIM)/tests/vectors/*.h)
 
 # Where a module's source is: the three shared with the guard are in $(CORE)/src, the rest in $(SRC)/src.

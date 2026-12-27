@@ -62,6 +62,7 @@
 
 #include "bytes.h"
 #include "check.h"
+#include "test_seed.h"
 #include "constants.h"
 #include "era.h"
 #include "kdf.h"
@@ -963,7 +964,7 @@ typedef struct {
     unsigned           runs_seen;
 } relay_t;
 
-/** xorshift64*: a fixed-seed generator, so every run attacks the same way. */
+/** xorshift64*, seeded from the run's seed (test_seed.h): TEST_SEED repeats a run's attacks. */
 static double relay_rand(relay_t *r)
 {
     uint64_t x = r->prng;
@@ -1248,7 +1249,7 @@ static int e2e_send(e2e_t *e, size_t total, size_t base, long pace_us, const att
         r->mode     = strcmp(e->mode != NULL ? e->mode : link_mode, "pq") == 0 ? MODE_PQ : MODE_CLASSICAL;
         r->key_rows = channel_key_rows(ch, r->mode);
         r->attack   = *attack;
-        r->prng     = UINT64_C(0x9E3779B97F4A7C15);
+        r->prng     = test_seed_mix(UINT64_C(0x9E3779B97F4A7C15) ^ test_run_seed()) | 1;
         if (r->in_fd < 0 || r->out_fd < 0 || pthread_create(&relay_tid, NULL, relay_thread, r) != 0) {
             return -1;
         }
@@ -1590,11 +1591,7 @@ static void test_silence_raises_stall_alarm(void)
  *
  * "Within the budget" is kept by the relay, not left to the seed: it erases
  * (drops or tampers with) at most r packets of any one block.  At these
- * rates the limit is rarely reached.  With the fixed seed it is reached once
- * in a backward run's first 400 blocks, in block 128, which would lose five
- * packets where r is four.  A classical run ends before that block; a
- * quantum-safe run, whose blocks carry six data rows in place of seven and
- * so needs more of them for the same bytes, has data in it.
+ * rates the limit is rarely reached.
  */
 static void test_adversary_within_budget(void)
 {
@@ -1963,6 +1960,7 @@ int main(int argc, char **argv)
         fflush(stdout);
         if (checks_failed != 0) {
             failed[n_failed++] = tests[i].test.name;
+            test_seed_report("    ");
         }
     }
     printf("%zu/%zu tests passed", n_tests - n_failed - n_skipped, n_tests);
@@ -1970,6 +1968,7 @@ int main(int argc, char **argv)
         printf(", %zu skipped (no real-time priority)", n_skipped);
     }
     printf("\n");
+    test_seed_report("");
     for (size_t i = 0; i < n_failed; i++) {
         printf("  failed: %s\n", failed[i]);
     }

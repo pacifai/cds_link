@@ -29,6 +29,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#define TEST_INPUTS_FIXED 1   /* a measurement: the two builds are compared on the same inputs (test_seed.h) */
 #include "link_sim.h"
 
 /* One tick, with the external's engine stepped or held up (as tick_holding in test_threats.c). */
@@ -55,7 +56,7 @@ static void tick(sim_t *sim, bool external_engine)
 /* One run: the external's engine held up for `eras` forward eras. */
 static void run(link_mode_t mode, double eras, unsigned seed)
 {
-    rng_t   mr  = {0x5eed70 + seed};
+    rng_t   mr  = rng_stream(0x5eed70 + seed);
     sim_t  *sim = sim_new(mode, 70 + seed);
     node_t *enc = sim->enclave, *ext = sim->external;
     sim_run_until(sim, both_keyed, NULL, 10 * era_ticks(sim), 10, NONE, NONE);

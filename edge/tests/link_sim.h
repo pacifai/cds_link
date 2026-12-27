@@ -38,6 +38,8 @@
 #include "keyframe.h"
 #include "wire.h"
 
+#include "test_seed.h"
+
 
 /* ------------------------------------------------------------------------ */
 /* The program's sources, compiled into this file                           */
@@ -173,10 +175,25 @@ enum {
 /* Seeded randomness                                                        */
 /* ------------------------------------------------------------------------ */
 
-/** xorshift64*: every scenario's adversary draws from a fixed seed. */
+/** xorshift64*.  rng_stream() makes one; every scenario's adversary draws from its own stream. */
 typedef struct {
     uint64_t s;
 } rng_t;
+
+/**
+ * A generator for stream number `stream`, with the run's seed mixed in (test_seed.h): a
+ * scenario's draws differ from run to run, and TEST_SEED repeats them.  With fixed inputs the
+ * state is `stream` itself.
+ *
+ * @param stream  names the stream; not 0
+ * @return the generator
+ */
+static inline rng_t rng_stream(uint64_t stream)
+{
+    uint64_t seed = test_seed_or_zero();
+    rng_t    r    = {seed != 0 ? test_seed_mix(stream ^ seed) | 1 : stream};
+    return r;
+}
 
 /**
  * @param r  the generator
@@ -755,7 +772,7 @@ static inline sim_t *sim_new(link_mode_t mode, uint64_t seed)
         exit(2);
     }
     sim->mode     = mode;
-    sim->rng.s    = seed * UINT64_C(0x9E3779B97F4A7C15) | 1;
+    sim->rng      = rng_stream(seed * UINT64_C(0x9E3779B97F4A7C15) | 1);
     sim->clock_ns = UINT64_C(1000) * NANOSECONDS_PER_SECOND;
     sim->enclave  = node_new(ROLE_ENCLAVE, mode, sim->clock_ns, &sim->rng);
     sim->external = node_new(ROLE_EXTERNAL, mode, sim->clock_ns, &sim->rng);

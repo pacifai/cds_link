@@ -125,12 +125,12 @@ Its output has the form of the C test programs:
   to the build (for example, vectors of another size),
 - `N/M tests passed` at the end, with the number skipped; a program that ran no test fails,
 - `cycles: what = n` for each cycle count it measures,
-- `seed: TB_SEED=n` after each failed test and at the end.
+- `seed: TEST_SEED=n` after each failed test and at the end.
 
-The random inputs differ from run to run. Each run draws one seed, or takes `TB_SEED` from the
+The random inputs differ from run to run. Each run draws one seed, or takes `TEST_SEED` from the
 environment; `make sim` and `make tests` draw one for the whole run, pass it to every testbench
 and print it with the summary. To repeat a run's inputs, give its seed:
-`make fpga-sim TB_SEED=n`, or `TB_SEED=n make -C edge/fpga sim-NAME` for one testbench.
+`make fpga-sim TEST_SEED=n`, or `TEST_SEED=n make -C edge/fpga sim-NAME` for one testbench.
 
 `sim/tb_common.h` has what the testbenches share: the clock and reset, the random generator, the
 byte conversions and the checks.

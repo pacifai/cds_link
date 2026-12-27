@@ -34,6 +34,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 
+#define TEST_INPUTS_FIXED 1   /* a benchmark measures the same work each run (test_seed.h) */
 #include "bare_pair.h"
 
 #include <time.h>

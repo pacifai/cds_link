@@ -63,7 +63,7 @@ typedef struct {
  */
 static void hold_complete_block(held_t *h, uint64_t seed)
 {
-    rng_t mr = {seed * 7 + 1};
+    rng_t mr = rng_stream(seed * 7 + 1);
     if (sim_stdout == NULL) {
         sim_stdout = sim_stderr = fopen("/dev/null", "w");   /* the receive path's flushes and alarms */
         CHECK(sim_stdout != NULL);
@@ -180,7 +180,7 @@ static void hook_starve_and_trim(void *ctx, node_t *to, const uint8_t *p, size_t
  */
 static void test_adoption_keeps_high_water(void)
 {
-    rng_t mr = {11};
+    rng_t mr = rng_stream(11);
     if (sim_stdout == NULL) {
         sim_stdout = sim_stderr = fopen("/dev/null", "w");
         CHECK(sim_stdout != NULL);

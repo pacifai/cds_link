@@ -101,7 +101,7 @@ TEST_BUILD   = $(BUILD)
 TESTS        = bytes gf256 rs sha256 hkdf chacha20poly1305 keccak x25519 mlkem768 mlkem768_api kdf crosscheck \
                aes256gcm mlkem1024 residue
 TEST_BINS    = $(TESTS:%=$(TEST_BUILD)/test_%)
-TEST_HEADERS = tests/test_main.h tests/check.h $(wildcard tests/vectors/*.h)
+TEST_HEADERS = tests/test_main.h tests/test_seed.h tests/check.h $(wildcard tests/vectors/*.h)
 TEST_CFLAGS  = $(CFLAGS) -Itests -DLONG_TEST=$(LONG)
 
 # The programs whose code differs between the backends: `make test` under the default backend

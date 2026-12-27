@@ -67,6 +67,7 @@ static void test_sizes(void)
 /** Classical: keygen, encaps and decaps reproduce the Python's EK, dk, CT and era secret. */
 static void test_classical_matches_python(void)
 {
+    FIXED_INPUTS();   /* the answers are the Python reference's, for these seeds */
     uint8_t seeds[EX_SEEDS_MAX][32], ek[EX_EK_PQ_BYTES], ct[EX_CT_PQ_BYTES], ss[32], ss2[32];
     dk_t    dk;
     make_ends();
@@ -87,6 +88,7 @@ static void test_classical_matches_python(void)
 /** Quantum-safe: the same, with the three ML-KEM terms. */
 static void test_pq_matches_python(void)
 {
+    FIXED_INPUTS();   /* the answers are the Python reference's, for these seeds */
     uint8_t seeds[EX_SEEDS_MAX][32], ek[EX_EK_PQ_BYTES], ct[EX_CT_PQ_BYTES], ss[32], ss2[32];
     dk_t    dk;
     make_ends();

@@ -93,6 +93,7 @@ static void test_round_trip(void)
 /** A DATA, a CTRL and a FILL cell are the bytes the Python reference makes. */
 static void test_python_cells(void)
 {
+    FIXED_INPUTS();   /* the answers are the Python reference's, for these inputs */
     key_slot_t slot;
     ctrl_msg_t msg;
 
@@ -202,6 +203,7 @@ static void test_malformed(void)
 /** The HELLO: its bytes are the Python's; it parses back; and near misses are refused. */
 static void test_hello(void)
 {
+    FIXED_INPUTS();   /* the answers are the Python reference's, for these inputs */
     hello_t hello, got;
     memset(&hello, 0, sizeof hello);
     hello.role      = HELLO_ROLE_ACCELERATOR;

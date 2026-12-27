@@ -1795,5 +1795,6 @@ int main(int argc, char **argv)
         pair_stop(&P);
     }
     printf("\n  -> %u scenarios, %u unexpected failures, %u documented gaps\n", ran, failures, gaps);
+    test_seed_report("  ");
     return failures == 0 ? 0 : 1;
 }
