@@ -36,7 +36,7 @@ LIBCRYPTO = $(PRIM)/libcdscrypto.a
 MODEL   = model/tlp.c model/cell.c model/policy.c model/datapath.c model/governor.c model/csr.c
 FW      = fw/fw.c $(CORE)/src/exchange.c $(CORE)/src/schedule.c $(CORE)/src/session.c $(CORE)/src/session_file.c
 HEADERS = $(wildcard include/*.h model/*.h fw/*.h softguard/*.h tests/*.h) $(wildcard $(CORE)/include/*.h) \
-          $(PRIM)/tests/check.h $(PRIM)/tests/test_main.h $(wildcard $(PRIM)/tests/vectors/*.h)
+          $(PRIM)/tests/check.h $(PRIM)/tests/test_main.h $(PRIM)/tests/test_seed.h $(wildcard $(PRIM)/tests/vectors/*.h)
 
 TESTS     = cell tlp datapath governor keys pair
 TEST_BINS = $(TESTS:%=tests/test_%)

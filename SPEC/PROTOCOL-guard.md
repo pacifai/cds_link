@@ -2,7 +2,7 @@
 
 The *guard* is a pair of devices placed in a PCIe link between a host and an accelerator.  The *host guard* faces the host's root port, the *accelerator guard* faces the accelerator, and everything between the two guards is sealed.  It is implemented as a C model of the hardware with the control plane as firmware ([guard/](../guard)), and in [Python](../ref_python/guard_ref.py) for the parts both must agree on byte for byte.
 
-The repository's other protocol, the edge link ([version 9](PROTOCOL-edge.md)), is unchanged.  The two share their key schedule and most of their code ([core/](../core)), but no key, even when given the same passphrase.  What carries over from version 9:
+The repository's other protocol is the edge link ([version 9](PROTOCOL-edge.md)).  The two share their key schedule and most of their code ([core/](../core)), but no key, even when given the same passphrase.  What carries over from version 9:
 
 | Version 9, the edge link | Version 10, the guard |
 |---|---|
@@ -21,7 +21,6 @@ The repository's other protocol, the edge link ([version 9](PROTOCOL-edge.md)), 
 
 ## Contents
 
-- [Terms](#terms)
 - [1. Wire format](#1-wire-format)
 - [2. Keys](#2-keys)
 - [3. The era exchange](#3-the-era-exchange)
@@ -32,36 +31,19 @@ The repository's other protocol, the edge link ([version 9](PROTOCOL-edge.md)), 
 - [8. Security properties](#8-security-properties)
 - [9. Tests](#9-tests)
 - [10. Status and limits](#10-status-and-limits)
+- [Glossary](#glossary)
 
-Every number below is defined once, with its range and reason, in [guard_constants.h](../guard/include/guard_constants.h).
-
-## Terms
-
-| Term | Meaning |
-|---|---|
-| TLP | A PCIe transaction-layer packet: header, payload, optional digest.  What hosts and accelerators exchange |
-| inner TLP | A TLP of the host or the accelerator, carried inside cells |
-| hop | One PCIe link.  A guarded link has three: the *tunnel hop* between the guards, and a *plain hop* at each end (host to host guard, accelerator guard to accelerator) |
-| cell | The unit on the tunnel hop: one TLP whose 4,096-byte payload is sealed as a whole |
-| cell time | The time one cell takes on the tunnel hop (65 ns at PCIe 5.0 x16).  The datapath's only clock |
-| run | Everything between two bring-ups: one run id, one pair of roots, a sequence of keys |
-| era | The period of one key: one second's worth of cell times, counted by each guard for the direction it sends |
-| `K0` | The bootstrap key of a run and direction, from long-term secrets and the run id alone |
-| era key | A key that also depends on a fresh exchange.  Only era keys seal data |
-| lane | One direction's keys inside a datapath: the key in use, the next key, the cell counter (cells of the run so far) and the key's own cell count |
-| datapath, control plane | The part of a guard that is hardware (cells, keys in use, policy) and the part that is firmware (exchanges, long-term secrets) |
-| sealed, readable | The two classes of what leaves an accelerator ([section 6.1](#61-two-classes)) |
-| governor | The accelerator guard's sorter and meter of outbound TLPs: it seals what goes to the sealed window and releases the rest at a capped rate ([section 6](#6-policy-at-the-accelerator-guard)) |
+Every number below is defined once, with its range and reason, in [guard_constants.h](../guard/include/guard_constants.h).  The [Glossary](#glossary) at the end defines the terms.
 
 Sizes are in bytes unless marked.  Multi-byte fields are big-endian.
 
 ## 1. Wire format
 
 ```
-cell TLP    = TLP header (12) || sealed cell (4096)
-sealed cell = AES-256-GCM [ cell header (4) || body (4076) ] || tag (16)
+cell TLP    = TLP header (12) ‖ sealed cell (4096)
+sealed cell = AES-256-GCM [ cell header (4) ‖ body (4076) ] ‖ tag (16)
 cell header = type (4 bits) | first-TLP offset (10 bits) | used length (10 bits) | credit return (8 bits)
-nonce       = salt (4, derived with the key) || cell counter (8, never sent): the cell's position in the run
+nonce       = salt (4, derived with the key) ‖ cell counter (8, never sent): the cell's position in the run
 associated data = the TLP header
 ```
 
@@ -88,12 +70,12 @@ A cell that opens but breaks these rules is malformed, which ends the run ([sect
 
 **Credit return.**  Every cell, of any type, returns to the far guard part of the receive window it spent, in units of 64 bytes: what the local side has taken since the last cell or, at an accelerator guard under a guarded policy, what has arrived ([section 5.3](#53-flow-control)).
 
-**The counter is never sent.**  The PCIe link layer under the cells delivers in order and exactly once, so both ends count: the first sealed cell of a run, in each direction, is cell 0, and the count goes on across key changes.  A cell that is dropped, repeated, reordered or altered fails its tag, and so does the next cell after one that was dropped, *including when the next cell is the first under a new key*.  An earlier draft restarted the counter at each key; that let the last cells before a key change be deleted without an alarm ([section 8](#8-security-properties), finding 8 in [formal/README.md](../formal/README.md)).
+**The counter is never sent.**  The PCIe link layer under the cells delivers in order and exactly once, so both ends count: the first sealed cell of a run, in each direction, is cell 0, and the count goes on across key changes.  A cell that is dropped, repeated, reordered or altered fails its tag, and so does the next cell after one that was dropped, *including when the next cell is the first under a new key*.  Restarting the counter at each key would let the last cells before a key change be deleted without an alarm ([section 8](#8-security-properties), finding 8 in [formal/README.md](../formal/README.md)).
 
 **HELLO** is the one cell that is not sealed.  Its 4,096 bytes are
 
 ```
-"CDSLv10\0" (8) || version (1) = 10 || role (1) || have-peer (1) || 0 (1) || own nonce (16) || peer's nonce (16) || zeros
+"CDSLv10\0" (8) ‖ version (1) = 10 ‖ role (1) ‖ have-peer (1) ‖ 0 (1) ‖ own nonce (16) ‖ peer's nonce (16) ‖ zeros
 ```
 
 with role 1 for the host guard and 2 for the accelerator guard, and the direction flag matching the role.  The peer's nonce is zeros until have-peer is 1.  A HELLO with anything after its 44 bytes is refused: nothing rides along.
@@ -118,8 +100,8 @@ Each guard holds, in a key file made by [tools/guard_keygen](../tools/guard_keyg
 From these, once:
 
 ```
-psk    = HKDF(salt = none, ikm = share_a || share_b,                       "cds-link/v10 psk")
-static = HKDF(salt = none, ikm = X25519(own secret, peer public) || pair,  "cds-link/v10 static")
+psk    = HKDF(salt = none, ikm = share_a ‖ share_b,                       "cds-link/v10 psk")
+static = HKDF(salt = none, ikm = X25519(own secret, peer public) ‖ pair,  "cds-link/v10 static")
 ```
 
 HKDF is HKDF-SHA-256 with one block of output.  The pair secret is in `static` for the reason it is in version 9's quantum-safe mode: a quantum computer derives the X25519 term from the two public keys, and nothing public determines the pair secret.
@@ -129,8 +111,8 @@ HKDF is HKDF-SHA-256 with one block of output.  The pair secret is in `static` f
 A run is opened by two fresh 16-byte nonces, one from each guard ([section 4.1](#41-hello-opening-a-run)).  Then, for each direction `d` = `h2a` (host to accelerator) or `a2h`:
 
 ```
-run_id  = host nonce || accelerator nonce
-root_d  = HKDF(salt = run_id, ikm = psk || static, "cds-link/v10 root " || d)
+run_id  = host nonce ‖ accelerator nonce
+root_d  = HKDF(salt = run_id, ikm = psk ‖ static, "cds-link/v10 root " ‖ d)
 K0_d    = cell_key(root_d, ZERO32)
 ```
 
@@ -178,10 +160,10 @@ Sealed records are held to the same figure differently.  A run need not end, and
 The exchange is version 9's quantum-safe exchange with ML-KEM-1024 in place of ML-KEM-768 and its own label; the code is the same ([exchange.c](../core/src/exchange.c), mode `pq1024`).  For one direction, the receiver publishes a key, the sender answers it:
 
 ```
-EK = X25519 public (32) || ML-KEM-1024 ek (1568) || ML-KEM ciphertext to the sender's static key (1568)      3168 bytes
-CT = fresh X25519 public (32) || ML-KEM ciphertext to the EK (1568) || ML-KEM ciphertext to the receiver's static key (1568)      3168 bytes
+EK = X25519 public (32) ‖ ML-KEM-1024 ek (1568) ‖ ML-KEM ciphertext to the sender's static key (1568)      3168 bytes
+CT = fresh X25519 public (32) ‖ ML-KEM ciphertext to the EK (1568) ‖ ML-KEM ciphertext to the receiver's static key (1568)      3168 bytes
 
-S  = SHA-256("cds-link/v10 era secret" || ee || es || se || kem_ee || kem_es || kem_se)
+S  = SHA-256("cds-link/v10 era secret" ‖ ee ‖ es ‖ se ‖ kem_ee ‖ kem_es ‖ kem_se)
 ```
 
 `ee`, `es` and `se` are the three X25519 terms (fresh with ephemeral, fresh with the receiver's identity, the sender's identity with ephemeral); `kem_ee`, `kem_es` and `kem_se` are the ML-KEM shared secrets in the same three roles.  So an era key needs a fresh secret of each side *and* an identity secret of each side, against classical and quantum attackers alike.  An EK and a CT each fit one cell body, so nothing is fragmented.
@@ -211,13 +193,13 @@ HELLOs are not authenticated.  Anyone on the hop can end a run by sending one; a
 Firmware talks to the peer's firmware in control messages, one per CTRL cell:
 
 ```
-message = type (1) || 0 (1) || length (2) || payload
+message = type (1) ‖ 0 (1) ‖ length (2) ‖ payload
 ```
 
 | Type | Payload | Sent by | Meaning |
 |---|---|---|---|
-| 1 EK | own era (8) ‖ EK (3168) | The receiver of a direction, once per era | "Encapsulate to this for my direction" |
-| 2 CT | key number (8) ‖ number of the EK answered (8) ‖ CT (3168) | The sender of a direction, at most once per era | "The next key of my direction is the one this gives you" |
+| 1 EK | own era (8) ‖ EK (3,168) | The receiver of a direction, once per era | "Encapsulate to this for my direction" |
+| 2 CT | key number (8) ‖ number of the EK answered (8) ‖ CT (3,168) | The sender of a direction, at most once per era | "The next key of my direction is the one this gives you" |
 | 3 READY | key number (8) | The receiver, on installing that key | "My receive lane holds it" |
 | 4 POLICY | SHA-256 of the policy in force (32) | The accelerator guard, once per run | [Section 6.5](#65-the-policy-and-its-hash) |
 
@@ -259,7 +241,7 @@ If the era ends and the next key has not been confirmed, the sender keeps the ke
 | A cell fails to open once the run is established ([section 5.4](#54-receiving)) | datapath: tag alarm |
 | An authentic cell breaks a rule: malformed, DATA under `K0`, bad framing, credit never granted | datapath: protocol alarm |
 | A key reaches its cell limit | datapath: key-limit alarm |
-| Control messages arrive faster than firmware reads them | datapath |
+| Control messages arrive faster than firmware reads them | datapath: control-overflow alarm |
 | The peer's HELLO carries a new nonce | control plane |
 | No era key in time, or an era key outlives its grace ([section 4.4](#44-when-a-key-is-late)) | control plane |
 
@@ -333,18 +315,18 @@ The default class is readable, so a mistake in classification costs throughput a
 
 ### 6.2 Sealed records
 
-The format, SEAL-1, is provisional: what the sealed window means to an accelerator's software has to be defined with an accelerator vendor, and this is the simplest format that makes the property testable.  Its predecessor, SEAL-0, had the same layout but sealed every record of a run under the seal root itself.
+The format, SEAL-1, is provisional: what the sealed window means to an accelerator's software has to be defined with an accelerator vendor, and this is the simplest format that makes the property testable.
 
 Whatever the accelerator wrote, the host sees a sequence of *records*, each one memory write of 4,096 bytes:
 
 ```
-record    = run id (32) || sequence number (8) || AES-256-GCM [ offset (8) || length (4) || data || zeros ] (4040) || tag (16)
+record    = run id (32) ‖ sequence number (8) ‖ AES-256-GCM [ offset (8) ‖ length (4) ‖ data ‖ zeros ] (4040) ‖ tag (16)
 
 seal root = HKDF(salt = run id, ikm = storage key, "cds-link/v10 seal key"), and a 4-byte salt likewise under "... seal salt"
 epoch     = sequence number >> 24
-key       = AES-256(seal root, B(epoch, 0)) || AES-256(seal root, B(epoch, 1))
-B(e, i)   = "SEAL-1" (6 bytes of ASCII) || 0 (1) || i (1) || e (8)
-nonce     = salt || sequence number;      associated data = run id || sequence number
+key       = AES-256(seal root, B(epoch, 0)) ‖ AES-256(seal root, B(epoch, 1))
+B(e, i)   = "SEAL-1" (6 bytes of ASCII) ‖ 0 (1) ‖ i (1) ‖ e (8)
+nonce     = salt ‖ sequence number;      associated data = run id ‖ sequence number
 ```
 
 - **One size.**  A write of up to 4,028 bytes becomes one record; a larger one, two.  The offset is where in the window the accelerator wrote, and is inside the ciphertext.
@@ -408,8 +390,9 @@ The policy belongs to the enclave's authority and would arrive signed.  This ver
 | Alarm | Raised when | The run |
 |---|---|---|
 | Tag | A cell fails to open in an established run | ends |
-| Protocol | An authentic cell breaks a rule; control messages overflow | ends |
+| Protocol | An authentic cell breaks a rule | ends |
 | Key limit | A lane wiped a key at its cell limit | ends |
+| Control overflow | Control messages arrive faster than firmware reads them | ends |
 | Stall | A next key is late (once, at the first era missed; under `K0`, at the second short era, since two are the normal bring-up); no peer answers HELLO | goes on |
 | Peer restart | The peer's HELLO carries a new nonce | ends |
 | Late key | An era key outlived its grace, or `K0` its time: failed closed | ends |
@@ -446,7 +429,7 @@ Each is tested by a threat scenario ([section 9](#9-tests)).  Where a theorem pr
 
 - A host that reads or writes accelerator memory outside the allow-list does not reach the accelerator, atomics included.
 - An accelerator that sends all the readable output it can gets the cap and no more, at every moment, restarts included: over any `T` release intervals the host learns at most `burst_bytes + T × readable_bytes_per_era / release_intervals_per_era` bytes from what it sends (`Governor.window_bound`; `Governor.views_le` counts the shape of the output too; a restart drops what is held and keeps the bucket and the clock).
-- That is all the host learns of the accelerator through its guard, provided the accelerator guard returns the window and refuses requests as TLPs arrive ([sections 5.3](#53-flow-control) and [6.4](#64-inbound)), and its firmware never tells the host how many TLPs were lost.  The rest of what the host sees of the guard (the window, which decides when its own writes move, and the refusals) then depends on what crossed the tunnel, on the room toward the tunnel (the host's own taking and the governor's charged output) and on the cell clock, never on when the accelerator takes TLPs.  Two runs with the same arrivals, room, cells and restarts show the host the same window and refusals, cell for cell, wherever the accelerator's takes fall (`Inbound.takes_invisible`; `Inbound.credit_returned`: every byte that arrives is returned, at most 255 units a cell).  Under the earlier rule, which returned the window and refused requests as the accelerator took TLPs, the accelerator could send any bit string through the credit field, one bit a cell (`Inbound.old_rule_takes_signal`); the threat scenario read most of a secret's bits that way ([section 5.3](#53-flow-control)), and now reads chance.  The proofs are in [Inbound.lean](../formal/CdsLink/Guard/Inbound.lean).
+- That is all the host learns of the accelerator through its guard, provided the accelerator guard returns the window and refuses requests as TLPs arrive ([sections 5.3](#53-flow-control) and [6.4](#64-inbound)), and its firmware never tells the host how many TLPs were lost.  The rest of what the host sees of the guard (the window, which decides when its own writes move, and the refusals) then depends on what crossed the tunnel, on the room toward the tunnel (the host's own taking and the governor's charged output) and on the cell clock, never on when the accelerator takes TLPs.  Two runs with the same arrivals, room, cells and restarts show the host the same window and refusals, cell for cell, wherever the accelerator's takes fall (`Inbound.takes_invisible`; `Inbound.credit_returned`: every byte that arrives is returned, at most 255 units a cell).  A rule that returned the window and refused requests as the accelerator took TLPs would let the accelerator send any bit string through the credit field, one bit a cell (`Inbound.old_rule_takes_signal`).  The threat scenario reads most of a secret's bits under that rule ([section 5.3](#53-flow-control)) and only chance under this one.  The proofs are in [Inbound.lean](../formal/CdsLink/Guard/Inbound.lean).
 - An accelerator that varies the sizes, addresses, headers and order of its sealed writes shows the host the same thing as one that does not; records still held when a run ends leave no trace in the places of later ones.
 - A host that alters, splices or invents sealed records gets none of them restored.  It can give a genuine record back again, or an older record in place of a newer one: restore checks that a record is genuine, not that it is current ([section 10](#10-status-and-limits)).
 
@@ -460,15 +443,15 @@ Each is tested by a threat scenario ([section 9](#9-tests)).  Where a theorem pr
 |---|---|---|
 | Primitives | AES-256-GCM against OpenSSL; ML-KEM-1024 against NIST's vectors, kyber-py and the vendored reference; the version-10 derivations against the Python reference | `core/primitives`, `make test` |
 | Shared core in this mode | The exchange and the passphrase identities against the Python reference; key files; the schedule | `guard/tests/test_keys.c` |
-| Wire format | Sealed cells, the HELLO, packing of TLPs into cells, sealed records in two epochs and a policy's hash, byte for byte against the Python reference | `test_cell.c`, `test_datapath.c`, `test_governor.c` |
-| Datapath model | Lanes and hand-over, flow control, what ends a run, the governor's bound with intervals rounded up, places in the window fixed on release, restore across epochs and held to the sealed window, one seal root a run, the allow-list and its refusals, judged and credited on arrival; and noninterference: the host sees the same, cell for cell, whatever the accelerator's take schedule (`test_noninterference`) | `test_datapath.c`, `test_governor.c` |
-| A guard pair | Bring-up, data, a key every era, restarts, late keys, a hung control plane, the policy report, restore across runs; the firmware's speed requirement of [section 4.3](#43-eras-and-the-hand-over-of-keys).  The firmware takes the time a conforming one would, its messages to the peer leaving when its work is done | `test_pair.c` |
-| Threats | 31 scenarios, one per adversary capability, each with a stated outcome | `test_threats.c`, `make guard-threats` |
+| Wire format | Sealed cells, the HELLO, packing of TLPs into cells, sealed records in two epochs and a policy's hash, byte for byte against the Python reference | `guard/tests/test_cell.c`, `guard/tests/test_datapath.c`, `guard/tests/test_governor.c` |
+| Datapath model | Lanes and hand-over, flow control, what ends a run, the governor's bound with intervals rounded up, places in the window fixed on release, restore across epochs and held to the sealed window, one seal root a run, the allow-list and its refusals, judged and credited on arrival; and noninterference: the host sees the same, cell for cell, whatever the accelerator's take schedule (`test_noninterference`) | `guard/tests/test_datapath.c`, `guard/tests/test_governor.c` |
+| A guard pair | Bring-up, data, a key every era, restarts, late keys, a hung control plane, the policy report, restore across runs; the firmware's speed requirement of [section 4.3](#43-eras-and-the-hand-over-of-keys).  The firmware takes the time a conforming one would, its messages to the peer leaving when its work is done | `guard/tests/test_pair.c` |
+| Threats | 31 scenarios, one per adversary capability, each with a stated outcome | `guard/tests/test_threats.c`, `make guard-threats` |
 | Proofs | The tunnel delivers a prefix of what was sent; keys change only to a key held; no key and counter twice; the governor's bound and what the view costs, restarts included; the accelerator guard's inbound rule: the window and the refusals the host sees do not depend on when the accelerator takes TLPs, and every byte that arrives is returned; the numbers of this document | `formal/CdsLink/Guard`, `make proofs` |
-| Speed | The cipher per cell (and the engines a guard needs), one era's exchange, the datapath's work per cell, R measured on the model and the payload throughput it gives at PCIe 5.0 and 6.0, latency in cell times by load | `tests/bench_guard.c`, `make guard-bench` |
-| Two processes | Two `softguard` programs over TCP carry TLPs both ways; the Python reference opens the records the C guard sealed | `tests/demo.sh`, `make guard-demo` |
+| Speed | The cipher per cell (and the engines a guard needs), one era's exchange, the datapath's work per cell, R measured on the model and the payload throughput it gives at PCIe 5.0 and 6.0, latency in cell times by load | `guard/tests/bench_guard.c`, `make guard-bench` |
+| Two processes | Two `softguard` programs over TCP carry TLPs both ways; the Python reference opens the records the C guard sealed | `guard/tests/demo.sh`, `make guard-demo` |
 
-Of the 24 threat scenarios version 9 had when this suite was written, 20 carry over.  Seven of them have a new expected result, because damage is now detected rather than repaired or ignored: injecting, forging, corrupting, dropping, replaying, reordering and delaying.  Four have no counterpart (far-future counters, unknown run ids, key rows at public positions, loss detection).  Eleven are new.  Version 9's suites have grown since (to 25 scenarios in Python, 29 in C); the additions are not mapped here.
+Of version 9's first 24 threat scenarios, 20 carry over.  Seven of them have a new expected result, because damage is detected here rather than repaired or ignored: injecting, forging, corrupting, dropping, replaying, reordering and delaying.  Four have no counterpart (far-future counters, unknown run ids, key rows at public positions, loss detection).  Eleven are new.  Version 9's suites hold 25 scenarios in Python and 29 in C; those after the first 24 are not mapped here.
 
 Not yet done: everything that needs hardware.
 
@@ -488,3 +471,21 @@ Not yet done: everything that needs hardware.
 - **The policy report is vouched for by `K0` alone** ([section 8](#8-security-properties)).  Sending it again once both lanes are on era keys, and enabling data only on that copy, would tie it to the accelerator guard's identity secrets like everything else after bring-up.  This version does not.
 - **HELLOs are not authenticated** ([section 4.1](#41-hello-opening-a-run)).  Authenticating them would not remove the denial of service, which altering a cell also gives; it would need a challenge round to resist replay, and was left out.
 - **Platforms that join CPU and accelerator by something other than PCIe** (NVLink-C2C trays) are out of scope.
+
+## Glossary
+
+| Term | Meaning |
+|---|---|
+| TLP | A PCIe transaction-layer packet: header, payload, optional digest.  What hosts and accelerators exchange |
+| inner TLP | A TLP of the host or the accelerator, carried inside cells |
+| hop | One PCIe link.  A guarded link has three: the *tunnel hop* between the guards, and a *plain hop* at each end (host to host guard, accelerator guard to accelerator) |
+| cell | The unit on the tunnel hop: one TLP whose 4,096-byte payload is sealed as a whole |
+| cell time | The time one cell takes on the tunnel hop (65 ns at PCIe 5.0 x16).  The datapath's only clock |
+| run | Everything between two bring-ups: one run id, one pair of roots, a sequence of keys |
+| era | The period of one key: one second's worth of cell times, counted by each guard for the direction it sends |
+| `K0` | The bootstrap key of a run and direction, from long-term secrets and the run id alone |
+| era key | A key that also depends on a fresh exchange.  Only era keys seal data |
+| lane | One direction's keys inside a datapath: the key in use, the next key, the cell counter (cells of the run so far) and the key's own cell count |
+| datapath, control plane | The part of a guard that is hardware (cells, keys in use, policy) and the part that is firmware (exchanges, long-term secrets) |
+| sealed, readable | The two classes of what leaves an accelerator ([section 6.1](#61-two-classes)) |
+| governor | The accelerator guard's sorter and meter of outbound TLPs: it seals what goes to the sealed window and releases the rest at a capped rate ([section 6](#6-policy-at-the-accelerator-guard)) |

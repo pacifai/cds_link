@@ -5,6 +5,18 @@ A standalone C library of the low-level algorithms both links need below the pac
 
 Every constant, label, byte order and construction comes from those references.  The tests compare each module with values the Python produced (`tests/vectors/*.h`, written by [`tests/gen_vectors.py`](tests/gen_vectors.py) and [`tests/gen_vectors_v10.py`](tests/gen_vectors_v10.py)): rerunning the generators after a change to the Python and seeing no diff shows that the two still agree.  The tests also carry values from sources independent of both implementations ([External test vectors](#external-test-vectors)).
 
+## Contents
+
+- [Building and testing](#building-and-testing)
+- [What is here](#what-is-here)
+- [Quantum safety](#quantum-safety)
+- [Conventions](#conventions)
+- [Tests and benchmark](#tests-and-benchmark)
+  - [Third-party implementations](#third-party-implementations)
+  - [What the tests check](#what-the-tests-check)
+  - [External test vectors](#external-test-vectors)
+  - [Benchmark](#benchmark)
+
 ## Building and testing
 
 The repository root's Makefile runs this suite with the others ([docs/BUILDING.md](../../docs/BUILDING.md)).  From this directory:
@@ -24,7 +36,7 @@ make generated         # rewrite src/mlkem1024.c and include/mlkem1024.h from th
 
 `make vectors` needs a Python with `numpy`, `cryptography` and `kyber-py` (a pure-Python ML-KEM; the vectors were made with kyber-py 1.2.0).  Without `kyber-py` the ML-KEM vectors are skipped with a warning.  The other targets need only a C11 compiler.
 
-**Choosing the implementation: `BACKEND`.**  By default (`BACKEND=lib`) `libcdscrypto.a` puts the vendored [third-party libraries](#third-party-implementations) behind this library's API for SHA-256, HMAC, HKDF, ChaCha20, Poly1305, the AEAD, X25519, SHA-3, SHAKE, Keccak and ML-KEM-768.  `gf256`, `rs`, `kdf`, `aes256gcm` and `mlkem1024` have no vendored counterpart and come from [`src/`](src) under either backend.  `BACKEND=src`, added to any target that builds or runs the library, builds everything from the in-house code instead (`make test BACKEND=src`, `make bench BACKEND=src`, ...).
+**Choosing the implementation: `BACKEND`.**  By default (`BACKEND=lib`) `libcdscrypto.a` puts the vendored [third-party libraries](#third-party-implementations) behind this library's API for SHA-256, HMAC, ChaCha20, Poly1305, the AEAD, X25519, SHA-3, SHAKE, Keccak and ML-KEM-768; HKDF is written in the adapter over the vendored HMAC ([details](third_party/README.md#notes-on-the-adapters)).  `gf256`, `rs`, `kdf`, `aes256gcm` and `mlkem1024` have no vendored counterpart and come from [`src/`](src) under either backend.  `BACKEND=src`, added to any target that builds or runs the library, builds everything from the in-house code instead (`make test BACKEND=src`, `make bench BACKEND=src`, ...).
 
 Under the default backend, `make test` runs the 8 programs whose code differs between backends (`test_sha256`, `test_hkdf`, `test_chacha20poly1305`, `test_keccak`, `test_x25519`, `test_mlkem768_api`, `test_kdf`, `test_residue`) a second time against `src/`, so every in-house module meets its vectors on every run.  Each backend builds in its own directory (`build/lib/` for the default, `build/` for `BACKEND=src`; long tests in `build/lib/long/` or `build/long/`, sanitizer builds in `build/asan/lib/` or `build/asan/`), so switching never mixes objects.  Git ignores `build/`.  Every test program and the benchmark first print which code they are linked with:
 
@@ -53,7 +65,9 @@ Under the default backend, `make test` runs the 8 programs whose code differs be
 
 The inputs over 2 GiB are zeros from `calloc`, which most systems map lazily.  A part whose memory cannot be allocated is skipped with a note, and the two calls over 2^32 + 3 bytes are left out where `size_t` has 32 bits.  The other programs are already exhaustive (`test_gf256`, the k-subsets of `test_rs`) or check fixed published vectors, so they run unchanged.  The RFC 7748 one-million-iteration X25519 vector is left out: at about 300 µs per scalar multiplication it alone would take five minutes.
 
-**Shared with the other suites.**  The edge link's and the guard's tests reuse this directory's `CHECK` macros ([`tests/check.h`](tests/check.h)), its harness ([`tests/test_main.h`](tests/test_main.h)) and its vectors.
+**Shared with the other suites.**  The edge link's and the guard's tests reuse this directory's `CHECK` macros ([`tests/check.h`](tests/check.h)), its harness ([`tests/test_main.h`](tests/test_main.h)), the run's seed ([`tests/test_seed.h`](tests/test_seed.h)) and its vectors.
+
+**Random inputs.**  The inputs that `fill_pattern` makes differ from run to run.  A run has one seed: `TEST_SEED` from the environment, else a fresh one.  A program prints `seed: TEST_SEED=n` after a test that failed and at its end; `TEST_SEED=n make test` repeats that run's inputs.  A test that compares with recorded answers (the Python reference's vectors) starts with `FIXED_INPUTS()` and keeps the fixed pattern.
 
 **Programs with their own rules.**  `test_mlkem768` includes [`src/mlkem768.c`](src/mlkem768.c) to test the module's internal arithmetic directly, and `test_mlkem1024` includes the generated `src/mlkem1024.c` the same way; these two and `test_crosscheck` have their own Makefile rules.  `test_mlkem768_api` tests ML-KEM-768 through the archive instead, so under the default backend it covers the vendored reference and the FIPS 203 input checks the adapter adds to it.
 
@@ -66,8 +80,10 @@ primitives/
 ├── include/             one header per module (table below), plus bytes.h, the shared helpers
 ├── src/                 one source per module
 ├── tests/
-│   ├── test_*.c         one test program per module, plus test_bytes.c, test_mlkem768_api.c and test_crosscheck.c
-│   ├── test_main.h, check.h   the test harness and its CHECK macros, shared with ../../edge and ../../guard
+│   ├── test_*.c         one test program per module, plus test_bytes.c, test_mlkem768_api.c, test_crosscheck.c
+│   │                    and test_residue.c
+│   ├── test_main.h, check.h, test_seed.h   the test harness, its CHECK macros and the run's seed, shared with
+│   │                    ../../edge and ../../guard
 │   ├── bench.c          microseconds per operation (`make bench`)
 │   ├── gen_vectors.py   writes vectors/ from the edge link's Python reference (`make vectors`)
 │   ├── gen_vectors_v10.py   writes the version-10 vectors: AES-GCM from OpenSSL, ML-KEM-1024 from kyber-py
@@ -115,7 +131,7 @@ The code follows the repository's guidelines for code headed to hardware ([docs/
 - **Fixed bounds, no allocation, no recursion, no function pointers.**  Every loop runs over a compile-time maximum (`RS_K_MAX`, 64 SHA-256 rounds, 24 Keccak rounds, 255 ladder steps, 256 lattice coefficients) or over the bytes of one buffer.  The one loop FIPS 203 leaves open-ended, the rejection sampling of ML-KEM's public matrix, is capped at 5 SHAKE128 blocks per polynomial (failing with probability about 2^-261, reported as an error).  The Reed-Solomon decoder's scratch matrix is 2 KB on the stack; ML-KEM-768's decapsulation, its deepest call chain (the re-encryption inside it), uses about 8 KB at `-O2`, ML-KEM-1024's about 9 KB.
 - **No secret-dependent branches or memory indices** in ChaCha20, Poly1305, X25519, ML-KEM (Barrett reduction and compression by multiply-and-shift, implicit rejection by a mask computed arithmetically, `ct_equal_mask`), the tag comparison (`ct_equal`), or the Reed-Solomon code's work on plaintext symbols (`gf_mul_add_row`: eight masked XORs per byte, no table indexed by the data).  The table-based `gf_mul` is used only on public values (the code's coefficients and the decoder's matrix).  Swaps and selections are done by mask.  A comment marks each place where a careless version would branch.
 - **Tables are ROMs.**  SHA-256's `K`, Keccak's round constants and rotation offsets, and ML-KEM's 128 roots of unity (`17^BitRev7(i) mod 3329`) are `static const` with their generating rule in a comment.  The GF(2^8) log/exp tables are built once by `gf256_init()` with the same eight-line loop as the Python, and a test checks them against Python's version.  `gf_mul_bitwise` is the table-free form a hardware multiplier would take.
-- **Randomness is the caller's.**  No function here draws random bytes; key generation takes a seed.  That is what makes every test deterministic.
+- **Randomness is the caller's.**  No function here draws random bytes; key generation takes a seed.  That is what makes every test repeatable from its seed.
 - **Secrets are zeroed** (`secure_zero`) in [`src/`](src) before a buffer that held them goes out of scope, including the field-arithmetic temporaries of X25519 and the per-round temporaries of Keccak.  Scalar locals, such as SHA-256's eight working variables and the `temp` of AES key expansion, are not wiped: C cannot reliably reach a value the compiler keeps in a register.  Under the default backend the vendored code keeps its authors' practice: Monocypher wipes its own temporaries, while the RFC 6234, pq-crystals and XKCP code leave theirs on the stack; the adapters ([libprims.c](third_party/libprims.c), [shims.c](third_party/shims.c)) wipe every copy of secret state they make.
 - **Refusals leave nothing usable.**  `hkdf_sha256` zeroes its output and returns false for a length it cannot serve, so a caller never uses whatever was in the buffer as a key.  The AEADs refuse lengths beyond their standards' limits, far above any protocol message: `chacha20poly1305_seal` a message longer than RFC 8439 allows (2^38 − 64 bytes), `aes256gcm_seal` one longer than SP 800-38D allows (2^36 − 32 bytes) or associated data of 2^61 bytes or more, each with an all-zero ciphertext and tag; `open` then fails as for a wrong tag.  The passphrase identities refuse a role label longer than `KDF_ROLE_BYTES_MAX` (32 bytes), with the keys zeroed, rather than cut it short.
 
@@ -123,7 +139,7 @@ The code follows the repository's guidelines for code headed to hardware ([docs/
 
 ### Third-party implementations
 
-[third_party](third_party) holds well-known, permissively licensed C implementations of the same primitives, vendored unmodified: Monocypher, the RFC 6234 reference code, the pq-crystals ML-KEM reference and the Keccak team's compact FIPS 202.  They are the default backend ([Building and testing](#building-and-testing)).  `test_crosscheck` links them and [`src/`](src) into one program and compares the two on every message length across several blocks, with streaming in odd pieces, and on many keys and seeds.  [third_party/README.md](third_party/README.md) gives versions, licenses, what each library provides, and the few places the adapters add behavior (for example, the FIPS 203 input checks the Kyber reference omits).  It also explains `check-shared`: `make test` fails if an object built from the RFC's SHA code keeps a file-scope scratch variable that two threads would share ([details](third_party/README.md#a-shared-variable-in-the-rfcs-sha-code)).
+`test_crosscheck` links the vendored libraries of [third_party](third_party) and [`src/`](src) into one program and compares the two on every message length across several blocks, with streaming in odd pieces, and on many keys and seeds.  [third_party/README.md](third_party/README.md) covers the libraries themselves, the adapters, and `check-shared`, the check in `make test` for a scratch variable that two threads would share ([details](third_party/README.md#a-shared-variable-in-the-rfcs-sha-code)).
 
 ### What the tests check
 

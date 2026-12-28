@@ -108,6 +108,7 @@ static void test_tlps_cross_intact(void)
 /** Three TLPs queued together become the cells the Python reference makes of them, byte for byte. */
 static void test_packing_matches_python(void)
 {
+    FIXED_INPUTS();   /* the answers are the Python reference's, for these inputs */
     static uint8_t payload[TLP_PAYLOAD_BYTES_MAX], cells[CV_PACK_CELLS][CELL_WIRE_BYTES];
     key_slot_t     slot;
     cell_plain_t   plain;

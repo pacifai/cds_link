@@ -392,7 +392,10 @@ theorem signal_now (bits : List Bool) :
   | nil => rfl
   | cons b bits ih =>
     rw [show signal (b :: bits) = round b ++ signal bits from rfl]
-    cases b <;> simp [round, view, refusals, write, units, creditUnit, creditMax] <;> exact ih
+    cases b <;> simp only [round, write, Bool.false_eq_true, ↓reduceIte, List.cons_append,
+      List.nil_append, view, refusals, Bool.not_true, Bool.and_self, Bool.and_true, List.append_nil,
+      units, Nat.zero_add, creditUnit, Nat.zero_lt_succ, Nat.div_self, creditMax, Nat.reduceLeDiff,
+      Nat.min_eq_left, Nat.one_mul, Nat.sub_self, List.map_cons, List.cons.injEq, true_and] <;> exact ih
 
 /-- **Finding 12: under the old rule the accelerator's takes signal the host.**  With the host
 sending one 64-byte write per cell, the arrivals and cells are the same whatever the

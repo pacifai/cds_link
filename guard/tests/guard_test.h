@@ -70,7 +70,8 @@ typedef struct {
 } test_rng_t;
 
 /**
- * Seeds a generator from a label and a number.
+ * Seeds a generator from a label and a number, and from the run's seed unless the inputs are
+ * fixed (test_seed.h): a test's draws differ from run to run, and TEST_SEED repeats them.
  *
  * @param rng     the generator
  * @param label   names the stream, so streams with one number differ
@@ -84,6 +85,12 @@ static inline void test_rng_seed(test_rng_t *rng, const char *label, uint32_t nu
     sha256_init(&h);
     sha256_update(&h, (const uint8_t *)label, strlen(label));
     sha256_update(&h, n, 4);
+    uint64_t run = test_seed_or_zero();
+    if (run != 0) {
+        uint8_t r[8];
+        store_u64_be(r, run);
+        sha256_update(&h, r, 8);
+    }
     sha256_final(&h, rng->seed);
     rng->counter = 0;
 }

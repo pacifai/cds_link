@@ -205,6 +205,7 @@ static void test_matches_python(void)
 /** Two dozen more seeds against kyber-py, by the digest of everything produced. */
 static void test_matches_python_digests(void)
 {
+    FIXED_INPUTS();   /* the answers are the Python reference's, for these inputs */
     for (uint32_t i = 0; i < PYV_MLKEM1024_DIGESTS; i++) {
         uint8_t  d[32], z[32], m[32], ss[32], digest[32];
         static uint8_t all[EK + DK + CT + 32];

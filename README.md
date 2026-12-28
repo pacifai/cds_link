@@ -1,7 +1,7 @@
 # Cross-Domain Links for SL5 data centers
 
 > **Research prototype.  Reviewed, but not ready for deployment.**
-> - **Authorship.**  Ari Trachtenberg designed the approach *through a collaboration betweewn Pacifai and SL5*; Claude wrote much of the code, and the author has not yet fully reviewed the guard ([Authorship and review](#authorship-and-review)).
+> - **Authorship.**  Ari Trachtenberg designed the approach in a collaboration between Pacifai and SL5; Claude wrote much of the code (see [Authorship and review](#authorship-and-review)).
 > - **Cryptography.**  Some of it is written here, with a future FPGA implementation in mind, rather than taken from an audited library: the guard's AES-256-GCM and ML-KEM-1024, the erasure code, the key derivations, and the adapters to the vendored libraries that supply the rest by default.
 >
 > To report a weakness, see [`SECURITY.md`](SECURITY.md).
@@ -16,7 +16,7 @@ A channel that leaves an enclave is held to a low rate, and that rate bounds wha
 
 An enclave's limit is a budget for the sum of its links.  Each link counts against it at its wire rate (128 kB a second for the limited channel at its preset), or only at its application-data rate when its sender is trusted hardware; [`tools/link_budget.py`](tools/link_budget.py) totals an enclave's links.  Both bounds are proved under stated assumptions about the hardware ([`formal/`](formal), `Exfil.lean`).  In a deployment the rates are fixed in the link's hardware.  In this prototype they are unenforced start-up options, and whoever runs it is trusted to set them correctly.
 
-**The guard** (protocol version 10) works inside the enclave, on the PCIe link between a host and an accelerator.  It is a pair of devices, one at the host's root port and one at the accelerator.  Between them every byte travels in *cells*: sealed packets of one size, one per cell time, keyed by the same once-a-second schedule.  At the accelerator, a *governor* sorts what leaves into sealed output, which the host cannot read, and readable output, which it meters.  What is here is the protocol, a bit-exact C model of the datapath, the control plane as firmware, and `softguard`, which runs the two as a program; there is no hardware design yet.  The guard is left as it stands for now.
+**The guard** (protocol version 10) works inside the enclave, on the PCIe link between a host and an accelerator.  It is a pair of devices, one at the host's root port and one at the accelerator.  Between them every byte travels in *cells*: sealed packets of one size, one per cell time, keyed by the same once-a-second schedule.  At the accelerator, a *governor* sorts what leaves into sealed output, which the host cannot read, and readable output, which it meters.  What is here is the protocol, a bit-exact C model of the datapath, the control plane as firmware, and `softguard`, which runs the two as a program; there is no hardware design yet.  Work on the guard is paused (as of December 2026).
 
 The two links share their key schedule, primitives and conventions, but no key.
 
@@ -27,6 +27,7 @@ The two links share their key schedule, primitives and conventions, but no key.
 - **The slides**: [`docs/Overview.pptx`](docs/Overview.pptx).
 - **The protocols**: [`SPEC/PROTOCOL-edge.md`](SPEC/PROTOCOL-edge.md) for the edge link, [`SPEC/PROTOCOL-guard.md`](SPEC/PROTOCOL-guard.md) for the guard.
 - **Building and testing**: [`docs/BUILDING.md`](docs/BUILDING.md).
+- **The edge link's C, in reading order**: [`docs/C_walkthrough`](docs/C_walkthrough/README.md).
 - **The demos** need no build: open [`demos/edge/index.html`](demos/edge/index.html) or [`demos/guard/index.html`](demos/guard/index.html) to watch either link under attack.  Each replays recorded runs of this code, an untouched wire beside an attacked one ([`demos/README.md`](demos/README.md)).
 
 ## Layout
@@ -35,6 +36,7 @@ The two links share their key schedule, primitives and conventions, but no key.
 cds_link/
 ├── README.md                 this file
 ├── SECURITY.md               what this prototype does not promise, and how to report a weakness
+├── LICENSE                   the MIT license
 ├── Makefile                  every build and test target (`make help`)
 ├── SPEC/
 │   ├── PROTOCOL-edge.md      the edge link's protocol (version 9)
@@ -44,7 +46,7 @@ cds_link/
 ├── core/                     shared by both links: C11, no allocation
 │   ├── primitives/           cryptography (by default mostly from vendored libraries), erasure code, key derivations
 │   └── include/, src/        the per-era key exchange, long-term identities, the key schedule
-├── edge/                     the edge link's C peer, `cdslink`, and its tests
+├── edge/                     the edge link's C peer, `cdslink`, its tests, and fpga/, its port to an FPGA
 ├── guard/                    the guard
 │   ├── model/                the bit-exact C model of the datapath: what will be hardware
 │   ├── fw/                   the control plane: what will be firmware
@@ -55,12 +57,13 @@ cds_link/
 ├── demos/                    replay demos of both links
 ├── tools/                    link_budget.py (what can leave an enclave by its edge links), rcalc.py (the guard's
 │                             budgets), guard_keygen (key files), tlp.py (TLP streams), demo_check.py,
-│                             demo_bundle.py and demo_publish.py (the demos' validator, packager and publisher)
+│                             demo_bundle.py and demo_publish.py (the demos' validator, packager and publisher),
+│                             test_summary.py (the summary report at the end of `make tests`)
 ├── timing_channel/           the covert-channel testbed
-├── docs/                     the slides (Overview.pptx and a conference talk), and the build and test guide
-├── data/                     threat-suite and benchmark output from one cloud machine on 2026-11-24, before
-│                             classical mode was switched off (so the edge suite ran it first), and before
-│                             the vendored libraries became the default (so its timings are the in-house code's)
+├── docs/                     the slides (Overview.pptx and a conference talk), the build and test guide,
+│                             a walkthrough of the edge link's C, and the FPGA plan
+├── data/                     threat-suite and benchmark output from one cloud machine, 2026-11-24, with
+│                             classical mode on and the primitives built from the in-house code (BACKEND=src)
 ├── cds_link.xcworkspace      the Xcode workspace
 └── secure_cds_C.xcodeproj    the Xcode project: the folders above, and schemes all, test, guard and proofs that run `make`
 ```
@@ -72,4 +75,4 @@ Each directory's README lists its own files.
 The design is Ari Trachtenberg's; Claude wrote much of the code from it.
 
 - **Reviewed by the author:** the edge link, the primitives it uses and its proofs.
-- **Not yet fully reviewed by the author:** the guard, which is new (`guard/`, `formal/CdsLink/Guard/`, `ref_python/guard_ref.py`, `tools/`, and the version-10 additions under `core/`).
+- **Not yet fully reviewed by the author:** the guard (`guard/`, `formal/CdsLink/Guard/`, `ref_python/guard_ref.py`, `tools/`, and the version-10 additions under `core/`).

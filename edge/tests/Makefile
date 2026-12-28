@@ -3,7 +3,7 @@
 #   make              run every test: the unit tests, then the end-to-end link tests
 #   make unit         the unit tests only (no network, no real-time priority needed)
 #   make link         the end-to-end tests: the real programs over UDP on loopback
-#   make interop      the C programs against the Python reference (needs the venv; see interop.sh)
+#   make interop      the C programs against the Python reference (needs a Python with numpy, cryptography and kyber-py; PY=... names it; see interop.sh)
 #   make asan         the unit tests under AddressSanitizer + UndefinedBehaviorSanitizer
 #   make tsan         the lock-free rings (stream, ring) under ThreadSanitizer
 #   make scale        the live throughput and latency sweep: two peers (a DEBUG build, cdslink_dbg)
@@ -116,7 +116,7 @@ SIM_SOURCES   = $(SRC)/src/peer.c $(SRC)/src/sender.c $(SRC)/src/sender_thread.c
 UNIT_BINS = $(UNIT_TESTS:%=test_%) test_modes_on
 ASAN_BINS = $(UNIT_TESTS:%=test_%_asan)
 TSAN_BINS = test_stream_tsan test_ring_tsan
-HEADERS   = $(PRIM)/tests/check.h link_sim.h $(PRIM)/tests/test_main.h $(wildcard $(SRC)/include/*.h) \
+HEADERS   = $(PRIM)/tests/check.h link_sim.h $(PRIM)/tests/test_main.h $(PRIM)/tests/test_seed.h $(wildcard $(SRC)/include/*.h) \
             $(wildcard $(CORE)/include/*.h) $(wildcard $(PRIM)/tests/vectors/*.h)
 
 # Where a module's source is: the three shared with the guard are in $(CORE)/src, the rest in $(SRC)/src.

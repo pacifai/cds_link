@@ -1,5 +1,7 @@
 # C_walkthrough
 
+A reading order for the edge link's C, from what the link is for to how its threads meet, ending with a short look at the guard.  Each table lists the files for one step.
+
 ![One end of the link: four threads and no shared lock](edge-threads.svg)
 
 ## Why it exists

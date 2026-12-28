@@ -2,7 +2,7 @@
 
 Well-known C implementations of the same primitives as [src](../src), vendored unmodified.  Each directory holds its upstream license, and all are free for commercial use.  They have two uses:
 
-- **The default backend.**  `make` in the parent directory builds `libcdscrypto.a` (by default, `BACKEND=lib`) with these libraries behind this library's own API, via [shims.c](shims.c) and [libprims.c](libprims.c), and the whole test suite runs against them.  `gf256`, `rs`, `kdf`, `aes256gcm` and `mlkem1024` have no counterpart here and come from `src/` under either backend; `kdf` then runs over the library-backed HKDF, SHA-256, X25519 and ML-KEM-768, and `mlkem1024` over the library-backed SHA-3 and SHAKE.  `make BACKEND=src` builds from `src/` alone.
+- **The default backend.**  `make` in the parent directory builds `libcdscrypto.a` (by default, `BACKEND=lib`) with these libraries behind this library's own API, via [shims.c](shims.c) and [libprims.c](libprims.c), and the whole test suite runs against them.  `gf256`, `rs`, `kdf`, `aes256gcm` and `mlkem1024` have no counterpart here and come from `src/` under either backend; `kdf` then runs over the library-backed SHA-256, X25519 and ML-KEM-768 and the adapter's HKDF (below), and `mlkem1024` over the library-backed SHA-3 and SHAKE.  `make BACKEND=src` builds from `src/` alone.
 - **A cross-check.**  `make test` always includes `test_crosscheck`, which links `src/` and these libraries into one program and compares them on many inputs ([tests/test_crosscheck.c](../tests/test_crosscheck.c)).
 
 ```

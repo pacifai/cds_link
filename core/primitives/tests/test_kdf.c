@@ -296,6 +296,7 @@ static void test_identity_label_length(void)
 /** The run's keys: PSK from its shares, the static secret, both roots, K0 and an era key with their salts. */
 static void test_v10_run_keys(void)
 {
+    FIXED_INPUTS();   /* the answers are the Python reference's, for these inputs */
     uint8_t a[32], b[32], x[32], pair[32], run_id[KDF10_RUN_ID_BYTES], S[32];
     uint8_t psk[32], st[32], h2a[32], a2h[32], key[32], salt[KDF10_CELL_SALT_BYTES];
     fill_pattern(a, 32, K10_SEED_SHARE_A);
@@ -333,6 +334,7 @@ static void test_v10_run_keys(void)
 /** The era secret, the seal key and the nonce. */
 static void test_v10_era_secret_seal_key_nonce(void)
 {
+    FIXED_INPUTS();   /* the answers are the Python reference's, for these inputs */
     uint8_t ee[32], es[32], se[32], kem[KDF_ERA_KEM_TERMS][32], S[32];
     uint8_t storage[32], key[32], salt[KDF10_CELL_SALT_BYTES], nonce[KDF_NONCE_BYTES];
     fill_pattern(ee, 32, K10_SEED_EE);

@@ -14,7 +14,8 @@
 #                    Each one's output is kept in test-logs/ (TEST_LOGS=...), and a summary report
 #                    ends the run: per target, ok or failed, and the tests, threat scenarios and
 #                    checks it ran, passed, failed, skipped or reported as documented gaps.
-#                    RUN_TESTS="short-tests asan" runs only those
+#                    RUN_TESTS="short-tests asan" runs only those.  The tests' random inputs differ
+#                    from run to run; the report ends with the run's seed, and TEST_SEED=n repeats it
 #   make test-summary  that report again, from the logs of the last `make tests`
 #   make short-tests every test suite, in order: the primitives (15 programs, then the 8 whose code
 #                    differs between backends again against src/), the edge link's unit tests (13
@@ -79,7 +80,9 @@
 #
 # Proofs
 #   make proofs      the Lean 4 proofs of both links (formal/): builds them, then prints the axioms behind
-#                    every main theorem, failing if any uses an axiom beyond Lean's three standard ones
+#                    every main theorem, failing if any uses an axiom beyond Lean's three standard ones,
+#                    then checks every theorem for hypotheses that contradict one another and for
+#                    unused variables (formal/scripts/checkers.lean)
 #                    (needs Lean 4.36.0 through elan; LAKE=... names lake)
 #
 # Demos (demos/: replays of recorded runs, an untouched wire beside an attacked one; see demos/README.md)
@@ -130,9 +133,18 @@ ALL_TESTS = short-tests long-tests crosscheck srctest asan tsan interop threats 
 RUN_TESTS ?= $(ALL_TESTS)
 TEST_LOGS ?= test-logs
 
+# The seed of the tests' random inputs (core/primitives/tests/test_seed.h): TEST_SEED if given, else a
+# fresh one for each run of make, passed to every test program and printed with the summary.  Tests that compare with
+# recorded answers, the benchmarks and the demos' recorders keep fixed inputs.
+ifeq ($(origin TEST_SEED),undefined)
+TEST_SEED := $(shell od -An -N8 -tu8 /dev/urandom | tr -d ' ')
+endif
+export TEST_SEED
+
 tests:
 	@mkdir -p "$(TEST_LOGS)"; rm -f "$(TEST_LOGS)"/*.log "$(TEST_LOGS)"/*.status "$(TEST_LOGS)"/*.seconds \
 	"$(TEST_LOGS)"/summary.txt; \
+	echo "Seed of the random inputs: TEST_SEED=$(TEST_SEED) (give it to make to repeat them)" > "$(TEST_LOGS)/notes"; \
 	for t in $(RUN_TESTS); do echo "######## make $$t"; start=$$(date +%s); \
 	{ $(MAKE) $$t; echo $$? > "$(TEST_LOGS)/$$t.status"; } 2>&1 | tee "$(TEST_LOGS)/$$t.log"; \
 	echo $$(( $$(date +%s) - start )) > "$(TEST_LOGS)/$$t.seconds"; echo; done; \
@@ -206,7 +218,7 @@ guard-bench:
 
 proofs:
 	@test -x "$(LAKE)" || { echo "make proofs: no lake at $(LAKE); install elan (formal/README.md) or set LAKE=..."; exit 1; }
-	cd formal && "$(LAKE)" build && "$(LAKE)" env lean scripts/axioms.lean
+	cd formal && "$(LAKE)" build && "$(LAKE)" env lean scripts/axioms.lean && "$(LAKE)" env lean scripts/checkers.lean
 
 demo-data:
 	$(MAKE) -C $(LINK_TESTS) demo-data

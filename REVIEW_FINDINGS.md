@@ -1,31 +1,26 @@
 # Review of cds_link: findings and resume notes
 
-Reviewer: Claude, at the request of Ari Trachtenberg.  Started 2026-12-05 22:11 EST on commit `9900983`
-(branch `main`, clean tree); complete 2026-12-06.  Every item checked again on 2026-12-13 against `8f14141`
-plus that day's uncommitted language edits (the C, Lean and Python differ from `9900983` only in comments,
-user-facing strings and one alias in `timing_channel/client.py`; every cited line number still points at the
-line described).  Vulnerability review on 2026-12-15.  The review itself added only this file (untracked while
-it ran, committed afterward); the fixes recorded below were made later, each at the user's choice.
+Reviewer: Claude, at the request of Ari Trachtenberg.  Started 2026-12-05 22:11 EST on commit `9900983` (branch `main`, clean tree); complete 2026-12-06.  Every item checked again on 2026-12-13 against `8f14141` plus that day's uncommitted language edits (the C, Lean and Python differ from `9900983` only in comments, user-facing strings and one alias in `timing_channel/client.py`; every cited line number still points at the line described).  Vulnerability review on 2026-12-15.  The review itself added only this file (untracked while it ran, committed afterward); the fixes recorded below were made later, each at the user's choice.
 
-**Verdict.**  Review complete (2026-12-06): everything readable read, every suite, benchmark and proof this
-machine can run run, both protocols reviewed as designs.  With the user's go-ahead, elan + Lean 4.36.0 and
-`numpy`, `cryptography`, `kyber-py` (venv `~/.venvs/cds-vectors`, outside the repo) were installed:
-`make proofs` compiles all 152 theorems and the axiom audit passes (F3); `make interop` passes both directions
-on both channels; the 141 Python unit tests pass; `make guard-demo` passes (the Python reference re-opens the C
-guard's sealed records).  Artifacts cleaned.  **No High-severity finding**; the 2026-12-15 vulnerability
-review found no High or Medium issue.
+**Verdict.**  Review complete (2026-12-06): everything readable read, every suite, benchmark and proof this machine can run run, both protocols reviewed as designs.  With the user's go-ahead, elan + Lean 4.36.0 and `numpy`, `cryptography`, `kyber-py` (venv `~/.venvs/cds-vectors`, outside the repo) were installed: `make proofs` compiles all 152 theorems and the axiom audit passes (F3); `make interop` passes both directions on both channels; the 141 Python unit tests pass; `make guard-demo` passes (the Python reference re-opens the C guard's sealed records).  Artifacts cleaned.  **No High-severity finding**; the 2026-12-15 vulnerability review found no High or Medium issue.
 
-**Severity.**  **High**: a claim false in a way that matters for security.  **Medium**: a real error or a
-claim that overstates.  **Low**: imprecise, cosmetic, or of small effect.  "Confirmed" means checked against
-the source by reading; "shown" means the failure was produced by running the code before the fix, and the
-same run checked again after it.  Nothing was confirmed by an exploit unless it says so.
+**Severity.**  **High**: a claim false in a way that matters for security.  **Medium**: a real error or a claim that overstates.  **Low**: imprecise, cosmetic, or of small effect.  "Confirmed" means checked against the source by reading; "shown" means the failure was produced by running the code before the fix, and the same run checked again after it.  Nothing was confirmed by an exploit unless it says so.
 
-Contents: [Current status](#current-status) · [How to resume](#how-to-resume) · [Findings](#findings) · [Vulnerability review](#vulnerability-review-2026-12-15) · [Guard code observations](#guard-code-observations-g-a-to-g-f) · [Settled questions](#settled-questions-q1-to-q5) · [Protocol design review](#protocol-design-review) · [What was checked](#what-was-checked) · [Progress log](#progress-log)
+## Contents
+
+- [Current status](#current-status)
+- [How to resume](#how-to-resume)
+- [Findings](#findings)
+- [Vulnerability review (2026-12-15)](#vulnerability-review-2026-12-15)
+- [Guard code observations (G-a to G-f)](#guard-code-observations-g-a-to-g-f)
+- [Settled questions (Q1 to Q5)](#settled-questions-q1-to-q5)
+- [Protocol design review](#protocol-design-review)
+- [What was checked](#what-was-checked)
+- [Progress log](#progress-log)
 
 ## Current status
 
-As of 2026-12-15: **4 items open, all Low**; 5 weaknesses accepted and documented; everything else closed.
-The trivial notes had no names in the original review; they are numbered T1 to T13 here.
+As of 2026-12-15: **4 items open, all Low**; 5 weaknesses accepted and documented; everything else closed. The trivial notes had no names in the original review; they are numbered T1 to T13 here.
 
 ### Open: not fixed
 
@@ -50,15 +45,13 @@ The trivial notes had no names in the original review; they are numbered T1 to T
 
 - **Not shown by a test** (fixed or settled by reading only): G-d, G-f, V3, Q4.
 - **D12:** the gallery screenshots are still of 2026-12-02; retake them when Chrome is available.
-- **G-h:** a "run ended" output in the register map.  **G-i:** refuse a slot write equal to the key in use;
-  take only a run's first key as `K0`.
+- **G-h:** a "run ended" output in the register map.  **G-i:** refuse a slot write equal to the key in use; take only a run's first key as `K0`.
 - **P4:** an option that raises the sender's counter file above the mark after a rollback.
 - **V7:** `mlock` the whole peer on macOS.  **V8:** or delete `write_hex` and `read_hex` (unused).
 
 ### Closed
 
-Merged from the status tables of 2026-12-13 and 2026-12-15; where a later entry changed a status, the later
-one is given.  Every fix dated 2026-12-13 to 2026-12-15 was uncommitted when recorded.
+Merged from the status tables of 2026-12-13 and 2026-12-15; where a later entry changed a status, the later one is given.  Every fix dated 2026-12-13 to 2026-12-15 was uncommitted when recorded.
 
 | Item | In one line | Status | Date | Note |
 |---|---|---|---|---|
@@ -113,300 +106,162 @@ one is given.  Every fix dated 2026-12-13 to 2026-12-15 was uncommitted when rec
 
 ## How to resume
 
-1. [Current status](#current-status): what is open, accepted, optional and closed; then [Findings](#findings),
-   [Vulnerability review](#vulnerability-review-2026-12-15) and [Settled questions](#settled-questions-q1-to-q5).
-2. [What was checked](#what-was-checked): what was read and not, and the test runs.  Every model-against-C
-   comparison of the original checklist was done.
-3. Test logs of the original review were in the session scratchpad
-   (`/private/tmp/claude-504/s/745037817712/scratchpad/`, which a reboot may clear).  Since 2026-12-15,
-   `make tests` keeps each target's output in `test-logs/` and `make test-summary` prints the last report.
+1. [Current status](#current-status): what is open, accepted, optional and closed; then [Findings](#findings), [Vulnerability review](#vulnerability-review-2026-12-15) and [Settled questions](#settled-questions-q1-to-q5).
+2. [What was checked](#what-was-checked): what was read and not, and the test runs.  Every model-against-C comparison of the original checklist was done.
+3. Test logs of the original review were in the session scratchpad (`/private/tmp/claude-504/s/745037817712/scratchpad/`, which a reboot may clear).  Since 2026-12-15, `make tests` keeps each target's output in `test-logs/` and `make test-summary` prints the last report.
 
 ## Findings
 
 ### F1. `stale_traffic_wipes_keys` states a bound the C does not meet (Low/Medium; confirmed by reading)
 
 **Resolved 2026-12-13.**
-- **Where.**  `formal/README.md` line 131 and finding 11 (line 294); `Replay.lean` lines 1080-1081 ("while no
-  packet is fresh, every `T + 1` datagrams wipe the keys at least once") and 1055-1056, as the file was
-  before its split into `Replay/` (this part is `Replay/Silence.lean`).  C:
-  `edge/src/receiver.c` `check_stall_by_count`.
-- **Problem.**  The C's count alarm wipes only when `fresh_seen <= stall_seen`.  `fresh_seen` is set by any
-  new packet (under `K0` or an era key); `stall_seen` restarts only on a new packet under an era key, on
-  adoption, or on an alarm.  If the last fresh packet opened under `K0` (a key row) at `stall_seen + j`,
-  `1 <= j <= T`, the first alarm does not wipe and the second does: up to `2T + 1` datagrams (forward: 11,881
-  instead of 5,941).  The silence alarm still wipes within `S` ticks (`junk_cannot_silence`).  The SPEC
-  (4.2 step 6, 5.6) was right; only `formal/README.md` and the docstring were wrong.
-- **Fix (the user chose to change the model).**  `Replay/Silence.lean` tells `Kind.fresh` from `Kind.freshK0` and
-  keeps `fresh_seen` as `Clocks.fresh`.  `stale_traffic_wipes_keys` now proves `n` datagrams wipe at least
-  `n / (T + 1) - 1` times, so `2 (T + 1)` always do; `fresh_k0_spares_one_alarm` shows the gap.  Main
-  theorems now 153 (108 edge); README and `docs/BUILDING.md` say so.  Built and audited with Lean 4.36.0 in
-  a Linux VM.  The alarm by era is still not modeled (argued, not proved, not to fire while nothing is fresh).
+- **Where.**  `formal/README.md` line 131 and finding 11 (line 294); `Replay.lean` lines 1080-1081 ("while no packet is fresh, every `T + 1` datagrams wipe the keys at least once") and 1055-1056, as the file was before its split into `Replay/` (this part is `Replay/Silence.lean`).  C: `edge/src/receiver.c` `check_stall_by_count`.
+- **Problem.**  The C's count alarm wipes only when `fresh_seen <= stall_seen`.  `fresh_seen` is set by any new packet (under `K0` or an era key); `stall_seen` restarts only on a new packet under an era key, on adoption, or on an alarm.  If the last fresh packet opened under `K0` (a key row) at `stall_seen + j`, `1 <= j <= T`, the first alarm does not wipe and the second does: up to `2T + 1` datagrams (forward: 11,881 instead of 5,941).  The silence alarm still wipes within `S` ticks (`junk_cannot_silence`).  The SPEC (4.2 step 6, 5.6) was right; only `formal/README.md` and the docstring were wrong.
+- **Fix (the user chose to change the model).**  `Replay/Silence.lean` tells `Kind.fresh` from `Kind.freshK0` and keeps `fresh_seen` as `Clocks.fresh`.  `stale_traffic_wipes_keys` now proves `n` datagrams wipe at least `n / (T + 1) - 1` times, so `2 (T + 1)` always do; `fresh_k0_spares_one_alarm` shows the gap.  Main theorems now 153 (108 edge); README and `docs/BUILDING.md` say so.  Built and audited with Lean 4.36.0 in a Linux VM.  The alarm by era is still not modeled (argued, not proved, not to fire while nothing is fresh).
 
 ### F2. "`scripts/axioms.lean` checks all of this" overstates (Low; confirmed)
 
 **Resolved 2026-12-13.**
-- **Problem.**  `formal/README.md` said the script checks that no theorem uses `sorry` or a non-standard
-  axiom.  It was 152 `#print axioms` lines: it printed, and `make proofs` exited 0 either way.  A grep found
-  no `sorry`, `axiom`, `native_decide`, `unsafe`, `partial`, `implemented_by`, `opaque` or `set_option` in
-  `formal/`, and the 2026-12-06 report was clean, so nothing bad was present.
-- **Fix.**  `#audit t` prints the axioms of `t` and is an error for any outside `propext`,
-  `Classical.choice`, `Quot.sound`; tried with a `sorry`, a declared axiom and `native_decide` (each fails).
-  README, Makefile help and `docs/BUILDING.md` updated.  That parameter tables use no axiom at all is still
-  checked only by reading the report.
+- **Problem.**  `formal/README.md` said the script checks that no theorem uses `sorry` or a non-standard axiom.  It was 152 `#print axioms` lines: it printed, and `make proofs` exited 0 either way.  A grep found no `sorry`, `axiom`, `native_decide`, `unsafe`, `partial`, `implemented_by`, `opaque` or `set_option` in `formal/`, and the 2026-12-06 report was clean, so nothing bad was present.
+- **Fix.**  `#audit t` prints the axioms of `t` and is an error for any outside `propext`, `Classical.choice`, `Quot.sound`; tried with a `sorry`, a declared axiom and `native_decide` (each fails). README, Makefile help and `docs/BUILDING.md` updated.  That parameter tables use no axiom at all is still checked only by reading the report.
 
 ### F3. RESOLVED (2026-12-06): the proofs compile and the axiom audit passes
 
-- Was a limit of the review (no Lean here) until the user approved installing elan and Lean 4.36.0 (as pinned
-  in `formal/lean-toolchain`).  `lake build`: "Build completed successfully (36 jobs)", all 16 files, no
-  warning.  The audit printed 152 theorems (107 edge + 45 guard), none depending on anything outside `propext`,
-  `Classical.choice`, `Quot.sound`.  "Parameter tables use no standard axioms" and "about ten seconds" hold.
-  Re-run 2026-12-13 in a Linux VM: the same (39 with no axiom); after F1 and F2, clean on 153 (108 + 45).
+- Was a limit of the review (no Lean here) until the user approved installing elan and Lean 4.36.0 (as pinned in `formal/lean-toolchain`).  `lake build`: "Build completed successfully (36 jobs)", all 16 files, no warning.  The audit printed 152 theorems (107 edge + 45 guard), none depending on anything outside `propext`, `Classical.choice`, `Quot.sound`.  "Parameter tables use no standard axioms" and "about ten seconds" hold. Re-run 2026-12-13 in a Linux VM: the same (39 with no axiom); after F1 and F2, clean on 153 (108 + 45).
 
 ### F4. Replayed packets count toward the loss timeout of the block being waited for (Low; confirmed by reading and by a test)
 
 **Resolved 2026-12-13 (closes P3).**
-- **Where.**  `edge/src/block.c` `rx_window_insert` lines 144-146: `later_packets++` for a packet of a later
-  block, before the check that returns `RX_REPEATED`; `rx_window_next` gives the head block up at
-  `LOSS_TIMEOUT_BLOCKS * m`.  `receiver.c` (lines 528, 539) does not filter repeats.
-- **Problem.**  `2m` copies of one received packet (24 or 44 datagrams) make the receiver give up a head
-  block whose own packets are only late.  The `constants.h` comment denied a difference from the Python,
-  which times the give-up on a clock (`secure_link.py` line 1173).  Adds little: an on-path attacker can drop
-  anyway.  Shown by a scratch program (forward preset, m = 22, k = 16): 43 copies give `RX_NOTHING`; 44 give
-  `RX_LOST`, and block 0's k-th symbol then comes back `RX_LATE`.
-- **Fix.**  Count a later packet only once inserted (comments, PROTOCOL-edge.md 7, `edge/tests/README.md`).
-  `test_repeats_do_not_time_out`: 132 copies leave the block awaited; 44 new later packets still give it up.
-  Linux VM: `test_block` 17 of 17, 28 threat scenarios, edge traces byte for byte; `make link` not run.
+- **Where.**  `edge/src/block.c` `rx_window_insert` lines 144-146: `later_packets++` for a packet of a later block, before the check that returns `RX_REPEATED`; `rx_window_next` gives the head block up at `LOSS_TIMEOUT_BLOCKS * m`.  `receiver.c` (lines 528, 539) does not filter repeats.
+- **Problem.**  `2m` copies of one received packet (24 or 44 datagrams) make the receiver give up a head block whose own packets are only late.  The `constants.h` comment denied a difference from the Python, which times the give-up on a clock (`secure_link.py` line 1173).  Adds little: an on-path attacker can drop anyway.  Shown by a scratch program (forward preset, m = 22, k = 16): 43 copies give `RX_NOTHING`; 44 give `RX_LOST`, and block 0's k-th symbol then comes back `RX_LATE`.
+- **Fix.**  Count a later packet only once inserted (comments, PROTOCOL-edge.md 7, `edge/tests/README.md`). `test_repeats_do_not_time_out`: 132 copies leave the block awaited; 44 new later packets still give it up. Linux VM: `test_block` 17 of 17, 28 threat scenarios, edge traces byte for byte; `make link` not run.
 
 ### F5. The firmware-speed figures describe a build that is no longer the default (Low/Medium; confirmed by running)
 
 **Resolved 2026-12-13.**
-- **Where.**  `SPEC/PROTOCOL-guard.md` 4.3 ("6.1 to 6.6 ms on an Apple M3 Pro ... 15 to 19 ms on a 2.1 GHz
-  Xeon ... therefore needs optimized code or an ML-KEM engine"); `guard/README.md`; `bench_guard.c` line 215;
-  `edge/tests/README.md`.
-- **Problem.**  Since `f848618` (2026-12-03) the default build (`BACKEND=lib`) takes X25519 from Monocypher:
-  on an Apple M4 (`--quick`) one era's exchange took 1.49 ms against 10.26 ms for `BACKEND=src`, and
-  `data/.../guard-bench.txt` (6.53 ms) is the in-house code's.  About seven times off; "therefore" did not follow.
-- **Fix.**  Re-measured on an Apple-silicon MacBook Air in a Linux VM (gcc 11.4): guard exchange 1.10 ms
-  default vs 9.41 ms `BACKEND=src`; edge 0.69 vs 8.40 ms; `bench_link` quantum-safe about 686 µs vs 8.4 ms,
-  classical about 445 µs vs 6.5 ms.  Each figure now names its build, machine and date, and the docs say a
-  target core must be measured.  `bench_guard.c` prints "in-house code is slow" only for that build, and the
-  time for a core ten times slower (11.0 ms and 94 ms, against 15.6).
+- **Where.**  `SPEC/PROTOCOL-guard.md` 4.3 ("6.1 to 6.6 ms on an Apple M3 Pro ... 15 to 19 ms on a 2.1 GHz Xeon ... therefore needs optimized code or an ML-KEM engine"); `guard/README.md`; `bench_guard.c` line 215; `edge/tests/README.md`.
+- **Problem.**  Since `f848618` (2026-12-03) the default build (`BACKEND=lib`) takes X25519 from Monocypher: on an Apple M4 (`--quick`) one era's exchange took 1.49 ms against 10.26 ms for `BACKEND=src`, and `data/.../guard-bench.txt` (6.53 ms) is the in-house code's.  About seven times off; "therefore" did not follow.
+- **Fix.**  Re-measured on an Apple-silicon MacBook Air in a Linux VM (gcc 11.4): guard exchange 1.10 ms default vs 9.41 ms `BACKEND=src`; edge 0.69 vs 8.40 ms; `bench_link` quantum-safe about 686 µs vs 8.4 ms, classical about 445 µs vs 6.5 ms.  Each figure now names its build, machine and date, and the docs say a target core must be measured.  `bench_guard.c` prints "in-house code is slow" only for that build, and the time for a core ten times slower (11.0 ms and 94 ms, against 15.6).
 
 ### F6. `ref_python/README.md` says a leaked PSK lets an active attacker intercept; it does not (Low/Medium; confirmed against the SPEC, the code and the threat suite)
 
 **Resolved 2026-12-13.**
-- **Problem.**  The "Authentication" row, column "If the PSK leaks (both shares)", said "an *active* attacker
-  on the path can intercept from then on".  Contradicted by the same README, by PROTOCOL-edge.md 5.6, by the
-  derivation (`root` is HKDF over `psk ‖ static_secret`, which needs an identity key) and by the scenario
-  "Stealing the pre-shared key (impersonate)", which passes in both implementations.  The row below (the
-  identity binding) was also dated.
-- **Fix.**  Both cells rewritten: the PSK alone gives nothing; with one end's key file as well, an active
-  attacker can do what that end could; the identity terms are `es` and `se`, with `kem_es` and `kem_se` in
-  quantum-safe mode.
+- **Problem.**  The "Authentication" row, column "If the PSK leaks (both shares)", said "an *active* attacker on the path can intercept from then on".  Contradicted by the same README, by PROTOCOL-edge.md 5.6, by the derivation (`root` is HKDF over `psk ‖ static_secret`, which needs an identity key) and by the scenario "Stealing the pre-shared key (impersonate)", which passes in both implementations.  The row below (the identity binding) was also dated.
+- **Fix.**  Both cells rewritten: the PSK alone gives nothing; with one end's key file as well, an active attacker can do what that end could; the identity terms are `es` and `se`, with `kem_es` and `kem_se` in quantum-safe mode.
 
 ### F7. The default backend's SHA-256 keeps a file-scope scratch variable that two threads of `cdslink` use at once (Low; by reading; the binary built here is not affected)
 
 **Documented and guarded by a build check 2026-12-13; vendored code unchanged at the user's choice.**
-- **Where.**  `core/primitives/third_party/rfc6234/sha224-256.c` line 67, `static uint32_t addTemp;`, used by
-  `SHA224_256AddLength` (line 242).  The engine derives era keys with HKDF while the receive thread calls
-  `run_keys_derive` (`edge/src/receiver.c` line 468) for each trial, which an injector can cause at will.
-- **Problem.**  A data race: a clobbered `addTemp` can give a wrong digest, so a failed trial or an era key
-  the ends do not share (the stall alarm recovers); no secret is exposed.  At `-O2` the variable is optimized
-  away (no `addTemp` symbol in any build here); gcc 11.4 keeps it at `-O0` and `-Og`, and at `-O0` a two-thread
-  run gave 5,449, 8,106 and 5,053 wrong digests of about 2 million.  It contradicts `edge/README.md` ("nothing
-  else crosses between them").  `BACKEND=src` and the guard are not affected.
-- **Done.**  `edge/README.md` and a new section of the third-party README ("A shared variable in the RFC's SHA
-  code") say so.  `check-shared` in `core/primitives/Makefile`, a prerequisite of `test`, fails if the RFC SHA
-  objects have an `addTemp` symbol or `nm` cannot see them; checked both ways in a Linux scratch copy.
-  Still available: make the variable a local (as Qt's copy does) and record it in the third-party README.
+- **Where.**  `core/primitives/third_party/rfc6234/sha224-256.c` line 67, `static uint32_t addTemp;`, used by `SHA224_256AddLength` (line 242).  The engine derives era keys with HKDF while the receive thread calls `run_keys_derive` (`edge/src/receiver.c` line 468) for each trial, which an injector can cause at will.
+- **Problem.**  A data race: a clobbered `addTemp` can give a wrong digest, so a failed trial or an era key the ends do not share (the stall alarm recovers); no secret is exposed.  At `-O2` the variable is optimized away (no `addTemp` symbol in any build here); gcc 11.4 keeps it at `-O0` and `-Og`, and at `-O0` a two-thread run gave 5,449, 8,106 and 5,053 wrong digests of about 2 million.  It contradicts `edge/README.md` ("nothing else crosses between them").  `BACKEND=src` and the guard are not affected.
+- **Done.**  `edge/README.md` and a new section of the third-party README ("A shared variable in the RFC's SHA code") say so.  `check-shared` in `core/primitives/Makefile`, a prerequisite of `test`, fails if the RFC SHA objects have an `addTemp` symbol or `nm` cannot see them; checked both ways in a Linux scratch copy. Still available: make the variable a local (as Qt's copy does) and record it in the third-party README.
 
 ### F8. `test_modes` crashes on Linux (Low; found and confirmed by running, 2026-12-13)
 
 **Resolved 2026-12-13.**
-- **Problem.**  On Ubuntu (gcc 11.4, glibc) `test_modes` and `test_modes_on` segfault.  `test_modes.c`
-  included system headers before `main.c`, whose `_GNU_SOURCE` came too late; `-pthread` gives
-  `_POSIX_C_SOURCE=199506L`, which lacks `strdup`, so its pointer was cut to 32 bits.  macOS is not affected.
-  `make unit` and `make test` ran on and exited 1; gcc 14 would refuse to compile it.
-- **Fix (option b of three tried).**  `test_modes.c` includes `main.c` first, with a comment.  Linux: the
-  three `test_modes` programs pass 5 of 5, all eleven edge unit programs pass, no warning.  Not run on the Mac.
+- **Problem.**  On Ubuntu (gcc 11.4, glibc) `test_modes` and `test_modes_on` segfault.  `test_modes.c` included system headers before `main.c`, whose `_GNU_SOURCE` came too late; `-pthread` gives `_POSIX_C_SOURCE=199506L`, which lacks `strdup`, so its pointer was cut to 32 bits.  macOS is not affected. `make unit` and `make test` ran on and exited 1; gcc 14 would refuse to compile it.
+- **Fix (option b of three tried).**  `test_modes.c` includes `main.c` first, with a comment.  Linux: the three `test_modes` programs pass 5 of 5, all eleven edge unit programs pass, no warning.  Not run on the Mac.
 
 ### F9. On Linux the default build calls `syscall` undeclared in the vendored Kyber `randombytes.c`: a warning with gcc 11.4, an error from gcc 14 (Low; found by building, 2026-12-13; not built with gcc 14)
 
 **Resolved 2026-12-13.**
-- **Problem.**  `core/primitives/Makefile` builds vendored code with `-std=c11` (`VENDOR_CFLAGS`, line 76;
-  line 210).  `third_party/kyber/randombytes.c` defines `_GNU_SOURCE` (line 13) after its includes, so line 46
-  calls `syscall` undeclared.  Never reached (`libprims.c` calls only the `_derand` entry points, lines 380 and
-  386), but gcc 14 would fail the default build.  macOS is not affected.
-- **Fix.**  `-D_DEFAULT_SOURCE` on both vendored compile lines; no vendored file changed.  Linux: primitives
-  224 of 224, every vendored `.c` compiles with gcc 14's errors switched on, edge and guard suites pass.
+- **Problem.**  `core/primitives/Makefile` builds vendored code with `-std=c11` (`VENDOR_CFLAGS`, line 76; line 210).  `third_party/kyber/randombytes.c` defines `_GNU_SOURCE` (line 13) after its includes, so line 46 calls `syscall` undeclared.  Never reached (`libprims.c` calls only the `_derand` entry points, lines 380 and 386), but gcc 14 would fail the default build.  macOS is not affected.
+- **Fix.**  `-D_DEFAULT_SOURCE` on both vendored compile lines; no vendored file changed.  Linux: primitives 224 of 224, every vendored `.c` compiles with gcc 14's errors switched on, edge and guard suites pass.
 
 ## Vulnerability review (2026-12-15)
 
-Scope: memory safety, state changed before authentication, nonce reuse, secrets, files, signals, sockets.
-Three review agents (edge and `core/src`; guard; primitives, adapters, Python); each candidate re-read and run.
-**No High or Medium issue.**  Wire lengths, offsets and indexes are bounded before use; tags are compared in
-constant time before decryption; a forged packet changes only counters, with no per-packet allocation; ML-KEM
-decapsulation checks the key per FIPS 203 and rejects implicitly.  V11 to V13 are open; they are described in
-[Open: not fixed](#open-not-fixed) only.
+Scope: memory safety, state changed before authentication, nonce reuse, secrets, files, signals, sockets. Three review agents (edge and `core/src`; guard; primitives, adapters, Python); each candidate re-read and run. **No High or Medium issue.**  Wire lengths, offsets and indexes are bounded before use; tags are compared in constant time before decryption; a forged packet changes only counters, with no per-packet allocation; ML-KEM decapsulation checks the key per FIPS 203 and rejects implicitly.  V11 to V13 are open; they are described in [Open: not fixed](#open-not-fixed) only.
 
 ### V1. A new run could lower the high-water mark (Low; shown by a test)
 
-**Resolved 2026-12-15.**  `edge/src/receiver.c` `adopt_run` stored `high = counter` after `flush_window` and
-`drain` had raised it to `(block + 1) * m - 1`, so the mark could fall by up to m - 1 and spent counters become
-eligible for a trial again.  Only without `--counter-file`, and an old packet would still need to authenticate
-under its run's `K0`.  `test_adoption_keeps_high_water` (`test_receiver.c`) failed before.  Fix: store only a
-higher counter.
+**Resolved 2026-12-15.**  `edge/src/receiver.c` `adopt_run` stored `high = counter` after `flush_window` and `drain` had raised it to `(block + 1) * m - 1`, so the mark could fall by up to m - 1 and spent counters become eligible for a trial again.  Only without `--counter-file`, and an old packet would still need to authenticate under its run's `K0`.  `test_adoption_keeps_high_water` (`test_receiver.c`) failed before.  Fix: store only a higher counter.
 
 ### V2. The counter files were read through links and accepted if others could write them (Low; shown by two tests)
 
-**Resolved 2026-12-15.**  `edge/src/persist.c` `persist_read_u64` used a plain `open` (writes were already
-sound).  A local user who can write the file or its directory could lower the mark (the P4 class) or push the
-counter near 2^64 (no start); not nonce reuse.  `test_read_refuses_link` and
-`test_read_refuses_writable_by_others` failed before.  Fix: `O_NOFOLLOW`, then `fstat`: a regular file of the
-effective user, no group or other write bit, else `EPERM` (readable by others is allowed); `persist.h` says so.
+**Resolved 2026-12-15.**  `edge/src/persist.c` `persist_read_u64` used a plain `open` (writes were already sound).  A local user who can write the file or its directory could lower the mark (the P4 class) or push the counter near 2^64 (no start); not nonce reuse.  `test_read_refuses_link` and `test_read_refuses_writable_by_others` failed before.  Fix: `O_NOFOLLOW`, then `fstat`: a regular file of the effective user, no group or other write bit, else `EPERM` (readable by others is allowed); `persist.h` says so.
 
 ### V3. A failed directory flush was ignored (Low; by reading, not shown)
 
-**Resolved 2026-12-15.**  `persist_write_u64` ended with `(void)sync_directory(path)`, and `peer.c` then
-publishes `counter_limit`.  After a power loss the next run would wait behind the peer's mark (about 35 minutes
-at 2,000 packets a second); no counter reuse.  Fix: `EIO` is a write failure; other errors stay ignored
-(filesystems that cannot flush a directory).  Not run: no I/O error could be produced.
+**Resolved 2026-12-15.**  `persist_write_u64` ended with `(void)sync_directory(path)`, and `peer.c` then publishes `counter_limit`.  After a power loss the next run would wait behind the peer's mark (about 35 minutes at 2,000 packets a second); no counter reuse.  Fix: `EIO` is a write failure; other errors stay ignored (filesystems that cannot flush a directory).  Not run: no I/O error could be produced.
 
 ### V4. softguard's `--tlp-out` could leave plaintext readable by others, or write it into another file (Low; shown)
 
-**Resolved 2026-12-15.**  `guard/softguard/main.c` opened with `O_TRUNC | O_NOFOLLOW, 0600`: an existing 0666
-file stayed 0666, and a hard link emptied another file.  Fix: `open_tlp_out` takes an existing regular file only
-if it is the user's with one link, then sets 0600 and empties it; pipes and character devices as before.
+**Resolved 2026-12-15.**  `guard/softguard/main.c` opened with `O_TRUNC | O_NOFOLLOW, 0600`: an existing 0666 file stayed 0666, and a hard link emptied another file.  Fix: `open_tlp_out` takes an existing regular file only if it is the user's with one link, then sets 0600 and empties it; pipes and character devices as before.
 
 ### V5. softguard kept draining after a failed write (Low; shown)
 
-**Resolved 2026-12-15.**  In the local-output loop, `break` left only the inner `for`, so more TLPs were taken
-and their credit returned (4 "Broken pipe" errors for one failure, 1 after the fix); `EAGAIN` was fatal.  Fix:
-a flag leaves the outer loop; `EAGAIN`/`EWOULDBLOCK` wait with `poll(POLLOUT)`.
+**Resolved 2026-12-15.**  In the local-output loop, `break` left only the inner `for`, so more TLPs were taken and their credit returned (4 "Broken pipe" errors for one failure, 1 after the fix); `EAGAIN` was fatal.  Fix: a flag leaves the outer loop; `EAGAIN`/`EWOULDBLOCK` wait with `poll(POLLOUT)`.
 
 ### V6. Some signals ended `cdslink` without `peer_stop` (Low; shown)
 
-**Resolved 2026-12-15.**  `edge/main.c` handled only SIGINT and SIGTERM, installed after `peer_start`; SIGHUP
-and SIGQUIT killed it with no final high-water write and no wiping.  Shown with two live peers (the mark came
-back after SIGTERM, not SIGHUP).  Fix: the four stop signals are blocked with `pthread_sigmask` before
-`peer_start`, handlers installed, then unblocked once the input thread has started.
+**Resolved 2026-12-15.**  `edge/main.c` handled only SIGINT and SIGTERM, installed after `peer_start`; SIGHUP and SIGQUIT killed it with no final high-water write and no wiping.  Shown with two live peers (the mark came back after SIGTERM, not SIGHUP).  Fix: the four stop signals are blocked with `pthread_sigmask` before `peer_start`, handlers installed, then unblocked once the input thread has started.
 
 ### V7. Keys could reach a core file (Low; hardening, not shown)
 
-**Resolved 2026-12-15.**  `edge/main.c` sets `RLIMIT_CORE` 0 and, on Linux, `PR_SET_DUMPABLE` 0.  On macOS
-only the transmit side and the snapshot box are `mlock`ed; the rest of the peer can be swapped.
+**Resolved 2026-12-15.**  `edge/main.c` sets `RLIMIT_CORE` 0 and, on Linux, `PR_SET_DUMPABLE` 0.  On macOS only the transmit side and the snapshot box are `mlock`ed; the rest of the peer can be swapped.
 
 ### V8 to V10. The Python (Low; V8 and V10 shown, V9 by reading)
 
 **Resolved 2026-12-15.**
-- **V8.**  `ref_python/secure_link.py` `write_hex(..., secret=True)` kept an existing 0644 file's mode.  Now
-  `O_NOFOLLOW`, owner and link check, `fchmod`, `ftruncate`.  Nothing calls `write_hex`.
-- **V9.**  Trial gaps (PROTOCOL-edge.md 5.3 relies on their being unforeseeable) came from
-  `random.Random(os.urandom(32))`, whose state follows from 624 outputs.  Now `random.SystemRandom()`; the 141
-  unit tests still pass.
-- **V10.**  `timing_channel/server.py` buffered 20 MB with no newline.  Now `readline(MAX_CONTROL_LINE)`
-  (65,536); a longer line is refused once and the connection closed.
+- **V8.**  `ref_python/secure_link.py` `write_hex(..., secret=True)` kept an existing 0644 file's mode.  Now `O_NOFOLLOW`, owner and link check, `fchmod`, `ftruncate`.  Nothing calls `write_hex`.
+- **V9.**  Trial gaps (PROTOCOL-edge.md 5.3 relies on their being unforeseeable) came from `random.Random(os.urandom(32))`, whose state follows from 624 outputs.  Now `random.SystemRandom()`; the 141 unit tests still pass.
+- **V10.**  `timing_channel/server.py` buffered 20 MB with no newline.  Now `readline(MAX_CONTROL_LINE)` (65,536); a longer line is refused once and the connection closed.
 
 ## Guard code observations (G-a to G-f)
 
 Found by reading (2026-12-05/06); fixed 2026-12-13 with three new tests in `test_governor.c` (19 now).
-- **G-a.**  `governor.c` `restore()` checked only alignment, length and wrap, so a genuine record sealed under a
-  policy with a larger window landed beyond the present `sealed_bytes`, bypassing the allow-list (6.4).
-  Confirmed by running (a record at 0xC000 restored under an 8-page window).
+- **G-a.**  `governor.c` `restore()` checked only alignment, length and wrap, so a genuine record sealed under a policy with a larger window landed beyond the present `sealed_bytes`, bypassing the allow-list (6.4). Confirmed by running (a record at 0xC000 restored under an 8-page window).
 - **G-b (trivial).**  `gov_tick` added `tokens + refill` in 32 bits; fails safe (burst capped at 786,420).
 - **G-c (dropped: documented).**  A forged HELLO ends a run; PROTOCOL-guard.md 4.1 and 10 say so.
 - **G-d (trivial).**  `dp_pop_tlp` left its local TLP buffer unwiped on the drop and wait paths.
-- **G-e.**  `csr.c` `csr_seal_key_write` always reset `seal_sequence`; a second write of one root would reuse
-  an AES-GCM nonce.  `fw.c` writes once a run, so this needed a firmware fault.
+- **G-e.**  `csr.c` `csr_seal_key_write` always reset `seal_sequence`; a second write of one root would reuse an AES-GCM nonce.  `fw.c` writes once a run, so this needed a firmware fault.
 - **G-f (trivial, softguard only).**  While the link was down `tlps_refused_in` counted loop passes, not TLPs.
 
 ## Settled questions (Q1 to Q5)
 
 Not findings: each was checked and settled; recorded so they are not raised again without checking.
-- **Q1.**  `receiver.c` `drain_keys` stores a handed-over key in slot `era % KEEP_ERAS` without an age check.
-  An old key arrives only if the engine was held up for eras, and the next authenticated packet retires it; a
-  late key can overwrite a newer one in the same slot (that era counts `not_ready`): robustness only.
-- **Q2.**  Sealed-record nonces (salt ‖ sequence under a per-run seal root) and lane `position` never repeat
-  under one key; matches `Guard.Nonce.records_nodup` and `SenderNoncesFresh`.  The caveat (SEAL_KEY writable
-  twice) became G-e, now fixed.
-- **Q3.**  `fw.c` `prepare_era` never replaces a confirmed pending key; READY is matched by key number.
-  Matches `KeySwitch.Step.offer`.
-- **Q4.**  No path lets the accelerator's own TLPs end a run (`tlp_parse` and `unpack` share
-  `tlp_total_bytes`; non-TLP input stops softguard reading; a full queue is back-pressure), so
-  `Governor.Step.restart` charging nothing is sound.  By reading only.
-- **Q5.**  The guard uses `core/src/exchange.c` in mode `pq1024` with version-10 labels: the same six terms in
-  the same order as `Symbolic.lean`.
+- **Q1.**  `receiver.c` `drain_keys` stores a handed-over key in slot `era % KEEP_ERAS` without an age check. An old key arrives only if the engine was held up for eras, and the next authenticated packet retires it; a late key can overwrite a newer one in the same slot (that era counts `not_ready`): robustness only.
+- **Q2.**  Sealed-record nonces (salt ‖ sequence under a per-run seal root) and lane `position` never repeat under one key; matches `Guard.Nonce.records_nodup` and `SenderNoncesFresh`.  The caveat (SEAL_KEY writable twice) became G-e, now fixed.
+- **Q3.**  `fw.c` `prepare_era` never replaces a confirmed pending key; READY is matched by key number. Matches `KeySwitch.Step.offer`.
+- **Q4.**  No path lets the accelerator's own TLPs end a run (`tlp_parse` and `unpack` share `tlp_total_bytes`; non-TLP input stops softguard reading; a full queue is back-pressure), so `Governor.Step.restart` charging nothing is sound.  By reading only.
+- **Q5.**  The guard uses `core/src/exchange.c` in mode `pq1024` with version-10 labels: the same six terms in the same order as `Symbolic.lean`.
 
 ## Protocol design review
 
-Asked for by the user at 23:02 on 2026-12-05: whether the protocols themselves have weaknesses, not whether
-documents and code agree.
+Asked for by the user at 23:02 on 2026-12-05: whether the protocols themselves have weaknesses, not whether documents and code agree.
 
 ### Edge link, version 9
 
-**Result.**  No way found for an attacker lacking the PSK, or lacking both key files, to read, alter, inject or
-replay application data; such an attacker can deny service where the SPEC says.  The weaknesses are on the
-accepted side (a holder of one end's long-term keys), plus P4, P5 and wording (P2, P7).
+**Result.**  No way found for an attacker lacking the PSK, or lacking both key files, to read, alter, inject or replay application data; such an attacker can deny service where the SPEC says.  The weaknesses are on the accepted side (a holder of one end's long-term keys), plus P4, P5 and wording (P2, P7).
 
 Sound as far as reading goes:
-- **Nonces.**  The counter under keys tied to the random `run_id`: a rolled-back counter file gives a lock-out,
-  not nonce reuse.  **Era exchange.**  A thief of one end's keys can pose as that end only; no passive reading.
-- **Reflection.**  Refused by `own_run`, packet size, and two channels never sharing a size.  The edge suite has
-  no reflection scenario (the guard's does).
-- **Run adoption under a flood.**  A genuine key row is tried once in 1.5 m blocks whatever the flood (33
-  forward blocks, 0.36 s), as 5.3 says.  **Replays, positions, downgrade.**  As 5.1 says; the counter fixes a
-  packet's row, block, era and run; the mode is configured, not negotiated.  **No oracle** (5.5).
-- **Forward secrecy.**  "About four seconds" follows from `KEEP_ERAS` = 4 and `KEEP_DK` = 3; delay cannot
-  stretch it.  The arithmetic of 4.1 (243 / 274 / 366 and 376 / 463 / 869; spares 0.027 s, 0.033 s) is right.
+- **Nonces.**  The counter under keys tied to the random `run_id`: a rolled-back counter file gives a lock-out, not nonce reuse.  **Era exchange.**  A thief of one end's keys can pose as that end only; no passive reading.
+- **Reflection.**  Refused by `own_run`, packet size, and two channels never sharing a size.  The edge suite has no reflection scenario (the guard's does).
+- **Run adoption under a flood.**  A genuine key row is tried once in 1.5 m blocks whatever the flood (33 forward blocks, 0.36 s), as 5.3 says.  **Replays, positions, downgrade.**  As 5.1 says; the counter fixes a packet's row, block, era and run; the mode is configured, not negotiated.  **No oracle** (5.5).
+- **Forward secrecy.**  "About four seconds" follows from `KEEP_ERAS` = 4 and `KEEP_DK` = 3; delay cannot stretch it.  The arithmetic of 4.1 (243 / 274 / 366 and 376 / 463 / 869; spares 0.027 s, 0.033 s) is right.
 
 Notes (all Low):
-- **P1.  The era secret does not bind the exchange's transcript.**  `EK`, `CT`, the era numbers and the run are
-  not hashed in; X25519 secrets do not bind their inputs.  Only a holder of one end's keys can alter them, for a
-  denial of service.  Hashing them into `era_secret` is one line each side.
-- **P2.  "The next era" after a compromise was optimistic.**  The intruder holds the `EK` secret the sender is
-  about to answer, so the next era is still exposed.  The suites show two to three eras (`s_break_in`: "3 eras
-  later"; the guard's "the last 2.64 eras after the copy").
+- **P1.  The era secret does not bind the exchange's transcript.**  `EK`, `CT`, the era numbers and the run are not hashed in; X25519 secrets do not bind their inputs.  Only a holder of one end's keys can alter them, for a denial of service.  Hashing them into `era_secret` is one line each side.
+- **P2.  "The next era" after a compromise was optimistic.**  The intruder holds the `EK` secret the sender is about to answer, so the next era is still exposed.  The suites show two to three eras (`s_break_in`: "3 eras later"; the guard's "the last 2.64 eras after the copy").
 - **P3.**  F4 at the protocol level: an injector who cannot drop could make the C give up a slow block.
-- **P4.  Resetting the high-water file after a rollback lets every recorded run back in.**  `K0` depends only on
-  the run id and long-term secrets (`receiver.c` lines 454, 468), so one recorded packet above the lowered mark
-  re-adopts the old run and locks out the genuine one.  Shown by `p4_test.c`: one replayed packet re-adopted run
-  A and B's next 9,900 packets were refused; no data delivered twice.  Remedy: raise the sender's counter file
-  above the mark (or replace the keys).
-- **P5.  Era keys are kept longer than they can be used.**  A key is dead once the 8-block window leaves its era
-  (`receiver.c` line 478); wiping it then would cut "about four seconds" to one or two.
-- **P6.  A holder of one end's keys can have the last 8 blocks delivered again (C).**  Adopting a made-up run
-  and then the genuine run again resets the window `REORDER_WINDOW` blocks back (`block.c` line 93); same-run
-  packets are checked against the window only, and the era key is rebuilt from the carousel.  Shown end to
-  end: 8 blocks (116,760 bytes) delivered a second time.  `Replay.data_nodup` does not exclude it (its attacker
-  holds no key).
-- **P7.  Which end a key thief can fool.**  A thief of A's keys cannot fool A, but toward B can do all A can,
-  and reads what B sends to A.  Section 7, `ref_python/README.md` line 532 and 5.6 ("reads nothing") said
-  otherwise.
+- **P4.  Resetting the high-water file after a rollback lets every recorded run back in.**  `K0` depends only on the run id and long-term secrets (`receiver.c` lines 454, 468), so one recorded packet above the lowered mark re-adopts the old run and locks out the genuine one.  Shown by `p4_test.c`: one replayed packet re-adopted run A and B's next 9,900 packets were refused; no data delivered twice.  Remedy: raise the sender's counter file above the mark (or replace the keys).
+- **P5.  Era keys are kept longer than they can be used.**  A key is dead once the 8-block window leaves its era (`receiver.c` line 478); wiping it then would cut "about four seconds" to one or two.
+- **P6.  A holder of one end's keys can have the last 8 blocks delivered again (C).**  Adopting a made-up run and then the genuine run again resets the window `REORDER_WINDOW` blocks back (`block.c` line 93); same-run packets are checked against the window only, and the era key is rebuilt from the carousel.  Shown end to end: 8 blocks (116,760 bytes) delivered a second time.  `Replay.data_nodup` does not exclude it (its attacker holds no key).
+- **P7.  Which end a key thief can fool.**  A thief of A's keys cannot fool A, but toward B can do all A can, and reads what B sends to A.  Section 7, `ref_python/README.md` line 532 and 5.6 ("reads nothing") said otherwise.
 
 ### Guard, version 10
 
-**Result.**  The tunnel's cryptography and the governor's accounting hold up as designed; G-a and G-e are
-protocol matters too.
+**Result.**  The tunnel's cryptography and the governor's accounting hold up as designed; G-a and G-e are protocol matters too.
 
 Sound as far as reading goes:
-- **HELLO.**  Each guard's fresh nonce is half of every run id (`fw.c` lines 99, 110-111, 208-218), so no forged
-  or replayed HELLO makes a key recur; reflection is refused by role and direction.  Denial of service only.
-- **Hand-over.**  Every interleaving of `CT`, READY and the era boundary checked: the sender never arms a key the
-  receiver's next slot does not hold.  **AES-GCM limits.**  The 2.5 table recomputed; position never restarts
-  in a run; one failed tag ends an established run.
-- **Governor.**  932 bytes an interval, five intervals and 78 ms for the largest TLP; nothing the accelerator
-  controls reaches the host outside the bucket.  **Stolen key files.**  The host guard's file gives the host's
-  view only; governor and storage key are at the accelerator guard.
+- **HELLO.**  Each guard's fresh nonce is half of every run id (`fw.c` lines 99, 110-111, 208-218), so no forged or replayed HELLO makes a key recur; reflection is refused by role and direction.  Denial of service only.
+- **Hand-over.**  Every interleaving of `CT`, READY and the era boundary checked: the sender never arms a key the receiver's next slot does not hold.  **AES-GCM limits.**  The 2.5 table recomputed; position never restarts in a run; one failed tag ends an established run.
+- **Governor.**  932 bytes an interval, five intervals and 78 ms for the largest TLP; nothing the accelerator controls reaches the host outside the bucket.  **Stolen key files.**  The host guard's file gives the host's view only; governor and storage key are at the accelerator guard.
 
 Notes:
-- **G-h (Low to Medium for hardware).**  4.5 and 8 claim a run's end looks like a link that went down and came
-  back, but nothing required the guard to tell its local side; an interposer could then remove chosen TLPs for
-  one altered cell and one alarm.  A guard must take its hop down or raise an error when a run ends; and the
-  mirror rule for the accelerator's own hop was unsaid.
-- **G-g (Low).**  POLICY is the run's first control message, under `K0` (`fw.c` lines 185-189, 259-271), so a
-  `K0` holder can rewrite it during bring-up.  Re-sending it under era keys would bind it to the identity key.
-- **G-i (wording).**  The datapath knows a key is `K0` only from firmware's label (`csr_slot_write`'s `era_key`),
-  so the rule does not hold when firmware errs; section 8 words it rightly.
+- **G-h (Low to Medium for hardware).**  4.5 and 8 claim a run's end looks like a link that went down and came back, but nothing required the guard to tell its local side; an interposer could then remove chosen TLPs for one altered cell and one alarm.  A guard must take its hop down or raise an error when a run ends; and the mirror rule for the accelerator's own hop was unsaid.
+- **G-g (Low).**  POLICY is the run's first control message, under `K0` (`fw.c` lines 185-189, 259-271), so a `K0` holder can rewrite it during bring-up.  Re-sending it under era keys would bind it to the identity key.
+- **G-i (wording).**  The datapath knows a key is `K0` only from firmware's label (`csr_slot_write`'s `era_key`), so the rule does not hold when firmware errs; section 8 words it rightly.
 - As P1, the era secret binds no transcript or key number; a `K0` holder at bring-up gains only a failed run.
 
 ## What was checked
@@ -430,30 +285,13 @@ Notes:
 | Protocols as designs | Both SPECs read again in full | See [Protocol design review](#protocol-design-review) |
 | Code for vulnerabilities (2026-12-15) | Three agents, then re-read and run | V1 to V13 |
 
-Read in part: `data/` (where cited); `edge/tests/test_threats.c`, `test_link.c`, `ref_python/link_tests.py`.
-Not read: the vendored libraries (apart from F7's lines); other test sources; the Python apart from cited lines;
-the demo pages' JavaScript and `demos/shared/KIT.md` (read for wording on 2026-12-13, not checked against
-`demo.js`); the recordings (validated and re-made, not read).
+Read in part: `data/` (where cited); `edge/tests/test_threats.c`, `test_link.c`, `ref_python/link_tests.py`. Not read: the vendored libraries (apart from F7's lines); other test sources; the Python apart from cited lines; the demo pages' JavaScript and `demos/shared/KIT.md` (read for wording on 2026-12-13, not checked against `demo.js`); the recordings (validated and re-made, not read).
 
 **Test runs.**
-- **2026-12-05/06** (C in a `git archive HEAD` scratch copy; macOS arm64, Apple clang 21): `make unit`, `asan`,
-  `srctest`, `crosscheck`, `tsan` exit 0, no report; `threats` 28 and `guard-threats` 31 scenarios, no failure
-  or gap; `guard-bench` both backends (F5); `longtest` 14 of 14; `demo-check` valid; `demo-data` at HEAD gives
-  all 23 trace files byte for byte; timing self-test; the F4 and P4 programs; `proofs` (F3); `interop` 4 of 4;
-  `unit_tests.py` 141 OK (1 skipped, deprecated classical mode); `secure_link.py` smoke test intact;
-  `guard-demo` (300 TLPs byte for byte; 40 sealed records re-opened by the Python reference).
-- **`make link`** 10 of 12, then 11 of 12: harness, not link, so not findings (a check that the relay forwarded
-  every packet would tell a slow host from a silenced link).  `test_unknown_run_costs_no_more_than_a_bad_tag`'s
-  single relay thread fell behind (42 µs a `sendto` in the sandbox) and dropped genuine packets ("wrote 0
-  bytes"); `test_loss_at_budget_is_repaired` stopped the receiver after a fixed 400 ms (passed on rerun).
-- **2026-12-13** (Linux VM, gcc 11.4): `demo_check.py`, `unit_tests.py` (141 OK, 20 skipped for want of
-  ML-KEM there), timing self-test, `make proofs`; then the runs listed under each fix.
-- **2026-12-15**, after the V fixes (macOS arm64, default backend): `make tests` 15/15 targets ok, 1148 tests,
-  90 threat scenarios and 1 documented gap (P6's), 7 checks, 8m57s; `unit_tests.py` and the timing self-test
-  pass.  An earlier run had 9 exit-127 failures when `cdslink` vanished during another writer's work (its `EX_`
-  renames, `edge/main.c` option comments, `docs/C_walkthrough/`: in the tree, not part of this review); reruns
-  passed.  `make tests` now prints a summary (`tools/test_summary.py`, logs in `test-logs/`; `RUN_TESTS`
-  selects targets, not `TESTS`, which sub-makes already use).
+- **2026-12-05/06** (C in a `git archive HEAD` scratch copy; macOS arm64, Apple clang 21): `make unit`, `asan`, `srctest`, `crosscheck`, `tsan` exit 0, no report; `threats` 28 and `guard-threats` 31 scenarios, no failure or gap; `guard-bench` both backends (F5); `longtest` 14 of 14; `demo-check` valid; `demo-data` at HEAD gives all 23 trace files byte for byte; timing self-test; the F4 and P4 programs; `proofs` (F3); `interop` 4 of 4; `unit_tests.py` 141 OK (1 skipped, deprecated classical mode); `secure_link.py` smoke test intact; `guard-demo` (300 TLPs byte for byte; 40 sealed records re-opened by the Python reference).
+- **`make link`** 10 of 12, then 11 of 12: harness, not link, so not findings (a check that the relay forwarded every packet would tell a slow host from a silenced link).  `test_unknown_run_costs_no_more_than_a_bad_tag`'s single relay thread fell behind (42 µs a `sendto` in the sandbox) and dropped genuine packets ("wrote 0 bytes"); `test_loss_at_budget_is_repaired` stopped the receiver after a fixed 400 ms (passed on rerun).
+- **2026-12-13** (Linux VM, gcc 11.4): `demo_check.py`, `unit_tests.py` (141 OK, 20 skipped for want of ML-KEM there), timing self-test, `make proofs`; then the runs listed under each fix.
+- **2026-12-15**, after the V fixes (macOS arm64, default backend): `make tests` 15/15 targets ok, 1148 tests, 90 threat scenarios and 1 documented gap (P6's), 7 checks, 8m57s; `unit_tests.py` and the timing self-test pass.  An earlier run had 9 exit-127 failures when `cdslink` vanished during another writer's work (its `EX_` renames, `edge/main.c` option comments, `docs/C_walkthrough/`: in the tree, not part of this review); reruns passed.  `make tests` now prints a summary (`tools/test_summary.py`, logs in `test-logs/`; `RUN_TESTS` selects targets, not `TESTS`, which sub-makes already use).
 
 ## Progress log
 

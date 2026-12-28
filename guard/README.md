@@ -15,21 +15,30 @@ An accelerator that holds model weights is joined to its host by PCIe.  A *guard
                                                                             · sealed or capped on what goes out
 ```
 
-**Terms used below** (the full list is in [the specification](../SPEC/PROTOCOL-guard.md#terms)):
-
-- **TLP**: a PCIe *transaction-layer packet* (header, optional payload, optional digest), the unit in which hosts and accelerators exchange reads, writes and completions.  An *inner TLP* is one of theirs, carried inside cells.
-- **cell**: the fixed 4,108-byte unit on the tunnel hop, one PCIe write whose 4,096-byte payload is sealed as a whole.  A **cell time** is the slot for one cell: 65 ns at PCIe 5.0 x16 (version 5.0, sixteen lanes).
-- **run**: one keyed session between the two guards.  It opens with an exchange of **HELLO** cells, the only cells not sealed, each carrying a fresh random nonce, and it ends at the first sign of interference.
-- **era**: about one second.  Each direction gets a new key every era.  **`K0`** is a run's bootstrap key, derived from the HELLO nonces and the long-term secrets.  It carries the first key exchange and never any data.  While a guard still sends under `K0` its eras are *short*, a sixty-fourth of a second.
-- **EK / DK / CT**: an ML-KEM *encapsulation key* (public), its *decapsulation key* (secret), and the *ciphertext* that answers an EK and carries a shared secret.
-- **PSK**: the pre-shared key, installed on both guards as two separate shares.
-- **CSR**: *control and status registers*, the only interface the firmware has to the datapath ([fw/csr.h](fw/csr.h)).
-- **wire / guarded profile**: the two kinds of policy.  *Wire* only seals the tunnel hop.  *Guarded* adds the allow-list, the sealed window and the cap on readable output.
-- **R**: payload carried per byte on the tunnel hop, over the same on a plain PCIe link: the throughput ratio.
+The terms used below (TLP, cell, run, era, `K0` and the rest) are in the [Glossary](#glossary) at the end.
 
 The protocol is [SPEC/PROTOCOL-guard.md](../SPEC/PROTOCOL-guard.md) (version 10); this page summarizes it.  The guard is the second link in this repository.  The first, the [edge link](../edge) (version 9), joins a weight enclave to the subnet of agents that use it, and data centers to one another; the two share their key management ([../core](../core)) and no key.
 
-**Contents:** [What is here](#what-is-here) · [Security guarantees](#security-guarantees) · [What changed from the edge link](#what-changed-from-the-edge-link-and-what-was-given-up) · [What is not covered](#what-is-not-covered) · [Building and testing](#building-and-testing) · [softguard](#softguard) · [What the tests check](#what-the-tests-check) · [How fast it is](#how-fast-it-is-make-bench) · [Proofs](#proofs)
+## Contents
+
+- [What is here](#what-is-here)
+- [Security guarantees](#security-guarantees)
+- [What changed from the edge link, and what was given up](#what-changed-from-the-edge-link-and-what-was-given-up)
+- [What is not covered](#what-is-not-covered)
+- [Building and testing](#building-and-testing)
+- [softguard](#softguard)
+- [What the tests check](#what-the-tests-check)
+  - [`test_cell`: the wire format (7 tests)](#test_cell-the-wire-format-7-tests)
+  - [`test_tlp`: TLPs (4 tests)](#test_tlp-tlps-4-tests)
+  - [`test_datapath`: two datapath models joined cell for cell (13 tests)](#test_datapath-two-datapath-models-joined-cell-for-cell-13-tests)
+  - [`test_governor`: the policy (19 tests)](#test_governor-the-policy-19-tests)
+  - [`test_keys`: the shared core in the guard's mode (5 tests)](#test_keys-the-shared-core-in-the-guards-mode-5-tests)
+  - [`test_pair`: two whole guards (11 tests)](#test_pair-two-whole-guards-11-tests)
+  - [`test_threats`: the threat suite (31 scenarios)](#test_threats-the-threat-suite-31-scenarios)
+  - [`demo.sh`: two processes](#demosh-two-processes)
+- [How fast it is: `make bench`](#how-fast-it-is-make-bench)
+- [Proofs](#proofs)
+- [Glossary](#glossary)
 
 ## What is here
 
@@ -67,7 +76,7 @@ Each guarantee below holds in the C model and is checked by a scenario of the th
 
 - The host reaches only the accelerator ranges on the allow-list, atomics included.  Requests outside it are refused, and answered by the guard if they expect an answer.
 - Readable output never exceeds the cap, at any moment and across restarts: over `T` release intervals, at most `burst + T × cap per interval` bytes (`Governor.window_bound`).  The default is 60,000 bytes per era, 0.48 Mbit/s: the application data the edge link's backward channel carried in its classical mode, kept as the starting figure.  In quantum-safe mode that channel carries 0.41 Mbit/s.
-- Nothing else of the accelerator reaches the host: the accelerator guard returns credit and answers refused requests as TLPs arrive, not as the accelerator takes them, so the host's own backpressure and its refusals do not depend on the accelerator (`Inbound.takes_invisible`, `Inbound.credit_returned`; `Inbound.old_rule_takes_signal` is the channel the earlier rule left open).  The price: an accelerator that falls more than 1 MiB behind in taking TLPs loses them, and the host's driver must pace what it sends to what the accelerator sinks.
+- Nothing else of the accelerator reaches the host: the accelerator guard returns credit and answers refused requests as TLPs arrive, not as the accelerator takes them, so the host's own backpressure and its refusals do not depend on the accelerator (`Inbound.takes_invisible`, `Inbound.credit_returned`; returning credit as the accelerator takes TLPs would open a channel, `Inbound.old_rule_takes_signal`).  The price: an accelerator that falls more than 1 MiB behind in taking TLPs loses them, and the host's driver must pace what it sends to what the accelerator sinks.
 - Sealed output shows the host nothing but how many records leave in each release interval.  The sizes, addresses, headers and order of the accelerator's writes are hidden, and the cap is charged for the count (`Governor.views_le`).
 - Sealed records that the host altered, spliced or invented are not restored to the accelerator.  A genuine record given back twice, or an older one in place of a newer one, is restored: restore checks that a record is genuine, not that it is current.
 
@@ -172,11 +181,11 @@ Each guard reads a stream of TLPs (back to back, each as long as its header says
 
 ## What the tests check
 
-Each program is a table of `static void test_...(void)` functions run by the primitives' harness ([test_main.h](../core/primitives/tests/test_main.h)).  A failed `CHECK` is recorded and the run carries on.  **[Py]** marks a comparison with bytes that the Python reference produced.
+Each program is a table of `static void test_...(void)` functions run by the primitives' harness ([test_main.h](../core/primitives/tests/test_main.h)).  A failed `CHECK` is recorded and the run carries on.  **[Py]** marks a comparison with bytes that the Python reference produced.  The random inputs come from the run's seed ([test_seed.h](../core/primitives/tests/test_seed.h)): `TEST_SEED` from the environment, else a fresh one, printed as `seed: TEST_SEED=n` after a failure and at the end.  The [Py] tests, the benchmark and the demo recorder keep fixed inputs.
 
 The guard's key derivations are also checked against OpenSSL, which shares no code with this repository or the Python reference: `test_v10_derivations_openssl` and `test_v10_passphrase_openssl` in the primitives' [test_kdf.c](../core/primitives/tests/test_kdf.c) ([what they cover](../core/primitives/README.md#test_kdf-the-protocols-key-derivations-16-tests)).
 
-#### `test_cell`: the wire format (7 tests)
+### `test_cell`: the wire format (7 tests)
 - `test_layout`: the sizes of the specification's section 1; the twelve header bytes of every cell; the flags.
 - `test_round_trip`: each cell type survives sealing and opening, every field and the whole body.
 - `test_python_cells`: a DATA, a CTRL and a FILL cell match the Python's bytes (OpenSSL's AES-GCM). [Py]
@@ -185,12 +194,12 @@ The guard's key derivations are also checked against OpenSSL, which shares no co
 - `test_hello`: the HELLO matches the Python's bytes [Py] and parses back; nine near misses are refused.
 - `test_control_messages`: messages of nine lengths go into a cell and come back; cells that misstate their message are refused.
 
-#### `test_tlp`: TLPs (4 tests)
+### `test_tlp`: TLPs (4 tests)
 - `test_total_bytes`: fifteen first words give the right length, or are refused (prefixes, reserved formats).
 - `test_build_and_parse`, `test_refusal`: the writes, reads, completions and refusals that the guard builds parse back to what was asked for.  A refusal carries the request's 10-bit tag, traffic class and attributes, in all 256 combinations of their bits.
 - `test_parse_kinds_and_lengths`: twenty-five type codes sort into the kinds that the policy tells apart; AtomicOps and deferrable writes are requests with an address that expect an answer.
 
-#### `test_datapath`: two datapath models joined cell for cell (13 tests)
+### `test_datapath`: two datapath models joined cell for cell (13 tests)
 - `test_link_never_idles`: with nothing to carry, one cell goes out every cell time, and no two are alike.
 - `test_tlps_cross_intact`: 300 TLPs of every size each way at once; small ones share cells, large ones straddle them.
 - `test_packing_matches_python`: three TLPs queued together become the cells that the Python reference makes. [Py]
@@ -205,7 +214,7 @@ The guard's key derivations are also checked against OpenSSL, which shares no co
 - `test_control_messages`: they cross in order and ahead of data; if not read, they end the run rather than being lost silently.
 - `test_hello_and_restart`: the HELLO goes out while there is no key; RESTART leaves no key in memory.
 
-#### `test_governor`: the policy (19 tests)
+### `test_governor`: the policy (19 tests)
 - `test_policy_encoding_and_checks`: a policy's canonical bytes and hash match the Python's [Py]; twenty-three policies that the accounting or the 4 KiB rule cannot cover, that wrap past 2^64 or that name another era length are refused, by the datapath too.
 - `test_no_policy_no_data`, `test_data_before_policy`, `test_wire_profile`: without a policy nothing flows, and a second one is refused until a restart; a DATA cell that arrives before the policy ends the run; under the wire profile everything flows.
 - `test_readable_is_capped`: with far more offered than the cap, the bound of the specification's section 6.3 holds at every cell time over 40 eras, across a restart.  Output leaves only on the release clock, and the cap is 90 % used.
@@ -220,16 +229,16 @@ The guard's key derivations are also checked against OpenSSL, which shares no co
 - `test_refill_does_not_wrap`: with a cap of 2^32 − 1 bytes in one interval, the bucket fills to the burst at every interval.
 - `test_allow_list`: fourteen inbound TLPs against a four-row list, to the word at the edges of the range, atomics among them.  Refused requests are answered by the guard even when the cap lets nothing else out.
 - `test_refused_on_arrival`, `test_refusal_without_room`, `test_dropped_when_full`: with an accelerator that takes nothing, refusals come back in the cell time of the request and the host's writes never wait; a refusal that finds no room is counted and not sent, and the ones sent are the first, in order; TLPs that find the queue toward the accelerator full are lost and counted, and the run goes on.
-- `test_noninterference`: the same host twice, against an accelerator that takes all it can every cell time and one that takes nothing for 400 cell times and then follows a secret bit pattern: which TLPs the host's guard accepted and when, and what it delivered and when, are the same in both, cell for cell, over 1,600 cell times.  (Built against the earlier rule, which returned credit and refused as the accelerator took TLPs, the same test fails at the first refusal, in the second cell time.)
+- `test_noninterference`: the same host twice, against an accelerator that takes all it can every cell time and one that takes nothing for 400 cell times and then follows a secret bit pattern: which TLPs the host's guard accepted and when, and what it delivered and when, are the same in both, cell for cell, over 1,600 cell times.  A guard that returned credit and refused as the accelerator took TLPs would fail this test at the first refusal, in the second cell time.
 
-#### `test_keys`: the shared core in the guard's mode (5 tests)
+### `test_keys`: the shared core in the guard's mode (5 tests)
 - `test_exchange_matches_python`: EK, CT and the era secret for fixed seeds match the Python's (kyber-py, OpenSSL's X25519). [Py]
 - `test_exchange_binds_identities`: any one identity secret wrong, at either end, gives a different secret.
 - `test_passphrase_identities`: both guards' secrets from a phrase match the Python's [Py]; the edge link gets unrelated keys from the same phrase.
 - `test_key_files`: files from `guard_keygen` load at both guards and agree; the wrong role's or the edge link's are refused, and a second run into the same directory writes nothing and leaves the first run's files (the four refusal messages it prints are expected).
 - `test_schedule`: six eras in both directions, a fresh secret each; a CT for a key pair wiped since is refused.
 
-#### `test_pair`: two whole guards (11 tests)
+### `test_pair`: two whole guards (11 tests)
 
 The pair, and the threat suite below, run the firmware as it would run beside hardware.  Both datapaths send a cell every cell time, and the firmware takes time for its work: what it sends to the peer (EK, CT, READY) leaves only when the work is done.  By default it takes 3.9 ms for one era's exchange, the speed the specification asks for ([guard_test.h](tests/guard_test.h), `fw_delay_t`).
 
@@ -243,9 +252,9 @@ The pair, and the threat suite below, run the firmware as it would run beside ha
 - `test_policy_report`: the host guard learns the policy's hash, and passes data only for the one it expects.
 - `test_seal_and_restore_across_runs`: records sealed in one run are restored in the next, the control plane deriving the keys.
 
-#### `test_threats`: the threat suite (31 scenarios)
+### `test_threats`: the threat suite (31 scenarios)
 
-One scenario per adversary capability, each reported PASS, GAP (a documented weakness) or FAIL, with what was measured.  Twenty carry over from the edge link's suite.  Seven of those have a new expected result, because the guard detects damage that the edge link repaired or ignored.  *Dropping the cells before a key change* was added when the proofs found that an earlier counter rule let it pass unnoticed ([formal/README.md](../formal/README.md), finding 8).  The output is in the three groups below; `[new]` marks the eleven scenarios with no counterpart in the edge link's suite.
+One scenario per adversary capability, each reported PASS, GAP (a documented weakness) or FAIL, with what was measured.  Twenty carry over from the edge link's suite.  Seven of those have a new expected result, because the guard detects damage that the edge link repaired or ignored.  *Dropping the cells before a key change* checks finding 8 of [formal/README.md](../formal/README.md#fixed).  The output is in the three groups below; `[new]` marks the eleven scenarios with no counterpart in the edge link's suite.
 
 | On the tunnel hop | With keys | At the ends |
 |---|---|---|
@@ -259,9 +268,9 @@ One scenario per adversary capability, each reported PASS, GAP (a documented wea
 | Injecting HELLOs; reflecting cells at their sender | Peer restart | Signaling by when TLPs are taken |
 | Live attack, both directions | | |
 
-`./tests/test_threats WORD...` runs the scenarios whose names contain one of the words.  Every scenario is seeded, so its result repeats.
+`./tests/test_threats WORD...` runs the scenarios whose names contain one of the words.  Every scenario draws its inputs from the run's seed, so `TEST_SEED=n` repeats its result.
 
-#### `demo.sh`: two processes
+### `demo.sh`: two processes
 
 `demo.sh` runs two `softguard` programs over TCP.  With key files and the wire profile, 300 TLPs fed to each come out of the other byte for byte.  With the guarded profile, 40 writes into the sealed window reach the host side as 40 records; the Python reference opens them with the storage key and gets the 40 writes back, so the C guard's records are the reference's records.  That last step needs a Python with `cryptography` and `kyber-py` (`PYTHON=... make demo`); without them it is skipped and says so.
 
@@ -281,19 +290,20 @@ The benchmark is [`tests/bench_guard.c`](tests/bench_guard.c), built twice.  `BE
 | 6. R and throughput measured on the model | Payload delivered over cells sent at saturation, for accelerator payloads of 256 to 4,096 bytes, beside [rcalc](../tools/rcalc.py)'s formula and in flit mode.  Then the same as Gbit/s of payload at PCIe 5.0 and 6.0 x16: a plain hop, the tunnel, and the guarded link end to end |
 | 7. Latency | Through a guard pair, in cell times, by offered load (10 to 99 %), with what that is at PCIe 5.0 and 6.0 |
 
-Figures from a full `make bench` on 2026-11-24, on an Apple M3 Pro (Apple clang, OpenSSL 3.6.5 from MacPorts), machine otherwise idle.  The build was the in-house code's, which was then the default and is now `BACKEND=src`; only the exchange's row depends on that:
+Figures from a full `make bench` on 2026-11-24, on an Apple M3 Pro (Apple clang, OpenSSL 3.6.5 from MacPorts), machine otherwise idle, built with `BACKEND=src`.  Only the exchange's rows depend on the backend; the second of them is from another machine:
 
 | Measure | Result |
 |---|---|
 | Seal or open one cell | 67 to 71 µs with the reference AES; 0.5 µs with OpenSSL's hardware AES (64 Gbit/s on one core) |
 | Cores of that speed one guard needs | 16 at PCIe 5.0 x16, 29 at 6.0 |
-| One era's X25519 + ML-KEM-1024 exchange, per guard | 6.1 ms (5.5 ms with ML-KEM-768) with the in-house code: 0.6 % of a one-second era.  With the default build, whose X25519 is the vendored library's: 1.1 ms (0.7 ms), measured on 2026-12-13 on an Apple-silicon MacBook Air in a Linux VM with gcc, where the in-house code took 9.4 ms (8.4 ms) |
+| One era's X25519 + ML-KEM-1024 exchange, per guard, `BACKEND=src` | 6.1 ms (5.5 ms with ML-KEM-768): 0.6 % of a one-second era |
+| The same, default build (X25519 from the vendored library) | 1.1 ms (0.7 ms), against 9.4 ms (8.4 ms) for `BACKEND=src` on the same machine: an Apple-silicon MacBook Air, in a Linux VM with gcc, 2026-12-13 |
 | `softguard`'s ceiling, reference cipher | about 3,600 cells a second each way (116 Mbit/s of TLPs) |
 | R measured on the model | agrees with rcalc's to the third decimal at every payload size, and to the fourth at all but 2,048 bytes (1.0194 at 256-byte payloads, 0.9922 at 4,096) |
 | Payload throughput end to end, one direction | PCIe 5.0 x16: 461 Gbit/s at 256-byte payloads (the plain hops' rate), 497 at 4,096 (the tunnel's rate, 3.9 Gbit/s below a plain link).  PCIe 6.0 x16: 882 to 933 Gbit/s, 0.8 % below a plain link at every size |
 | Latency | one cell time at 10 % load; p99 of 4 cell times at 90 % and 40 at 99 % (queueing near capacity) |
 
-An earlier run on a 2.1 GHz two-core Xeon took 220 to 240 µs a cell with the reference AES and 0.6 µs with AES-NI (18 and 33 cores), and 15 to 19 ms for an era's exchange (the in-house code).
+On a 2.1 GHz two-core Xeon, a run took 220 to 240 µs a cell with the reference AES and 0.6 µs with AES-NI (18 and 33 cores), and 15 to 19 ms for an era's exchange (the in-house code).
 
 **Why R can be above 1, and why that is not a faster link.**  Below PCIe 6, every TLP on a plain link pays 8 bytes of framing (a start token and a link CRC) on top of its header and payload.  The tunnel sends one large TLP per cell.  It pays that framing, a 12-byte header, a 4-byte cell header and a 16-byte tag once per 4,116 bytes on the wire, 40 bytes in all, and it packs the inner TLPs back to back with only their own headers.  At 256-byte payloads a plain link spends 8 of every 280 bytes on framing (2.9 %), while the cell spends 40 of 4,116 (0.97 %).  So the tunnel hop carries about 2 % more payload per wire byte: R = 1.0194.  The break-even is near 800-byte payloads, and at 4,096 bytes the cell's overhead dominates (R = 0.9922).
 
@@ -309,7 +319,21 @@ Software figures size the cipher engines and confirm the protocol's arithmetic; 
 - keys change only to a key the receiver holds;
 - no key and counter are used twice, with nothing persisted, and no seal key protects more than 2^24 records;
 - the governor's bound, including what the shape of the output reveals, restarts included;
-- the accelerator guard's inbound rule: the credit and refusals the host sees are the same wherever the accelerator's takes fall, every byte that arrives is returned, and the earlier rule let the accelerator send any bit string through the credit field ([Inbound.lean](../formal/CdsLink/Guard/Inbound.lean));
+- the accelerator guard's inbound rule: the credit and refusals the host sees are the same wherever the accelerator's takes fall, every byte that arrives is returned, and returning credit as the accelerator takes TLPs would let it send any bit string through the credit field ([Inbound.lean](../formal/CdsLink/Guard/Inbound.lean));
 - the numbers in [SPEC/PROTOCOL-guard.md](../SPEC/PROTOCOL-guard.md), among them that an era holds at most the intervals its policy names and that an epoch of records stays within a key's limit.
 
 [formal/README.md](../formal/README.md) lists the theorems.
+
+## Glossary
+
+The full list is in [the specification](../SPEC/PROTOCOL-guard.md#glossary).
+
+- **TLP**: a PCIe *transaction-layer packet* (header, optional payload, optional digest), the unit in which hosts and accelerators exchange reads, writes and completions.  An *inner TLP* is one of theirs, carried inside cells.
+- **cell**: the fixed 4,108-byte unit on the tunnel hop, one PCIe write whose 4,096-byte payload is sealed as a whole.  A **cell time** is the slot for one cell: 65 ns at PCIe 5.0 x16 (version 5.0, sixteen lanes).
+- **run**: one keyed session between the two guards.  It opens with an exchange of **HELLO** cells, the only cells not sealed, each carrying a fresh random nonce, and it ends at the first sign of interference.
+- **era**: about one second.  Each direction gets a new key every era.  **`K0`** is a run's bootstrap key, derived from the HELLO nonces and the long-term secrets.  It carries the first key exchange and never any data.  While a guard still sends under `K0` its eras are *short*, a sixty-fourth of a second.
+- **EK / DK / CT**: an ML-KEM *encapsulation key* (public), its *decapsulation key* (secret), and the *ciphertext* that answers an EK and carries a shared secret.
+- **PSK**: the pre-shared key, installed on both guards as two separate shares.
+- **CSR**: *control and status registers*, the only interface the firmware has to the datapath ([fw/csr.h](fw/csr.h)).
+- **wire / guarded profile**: the two kinds of policy.  *Wire* only seals the tunnel hop.  *Guarded* adds the allow-list, the sealed window and the cap on readable output.
+- **R**: payload carried per byte on the tunnel hop, over the same on a plain PCIe link: the throughput ratio.

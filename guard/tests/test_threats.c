@@ -1669,6 +1669,15 @@ static verdict_t live_attack(void)
     EXPECT(h2a.wrong == 0 && a2h.wrong == 0);
     EXPECT(h2a.delivered > 1000 && a2h.delivered > 1000);
     EXPECT(runs > 10);
+    /* The writes still on their way when the interference stops arrive, intact and in order, before the
+     * fresh traffic of expect_recovery starts. */
+    P.hook[HOST] = P.hook[ACC] = NULL;
+    for (unsigned t = 0; t < ERA; t++) {
+        pair_tick(&P);
+        flow_receive(&h2a, ACC);
+        flow_receive(&a2h, HOST);
+    }
+    EXPECT(h2a.wrong == 0 && a2h.wrong == 0);
     expect_recovery(95);
     snprintf(detail, sizeof detail, "both directions under interference for 200 eras (injected %u, forged %u, altered "
              "%u, dropped %u, repeated %u): %llu runs; %u + %u writes delivered, every one intact and in order, 0 "
@@ -1795,5 +1804,6 @@ int main(int argc, char **argv)
         pair_stop(&P);
     }
     printf("\n  -> %u scenarios, %u unexpected failures, %u documented gaps\n", ran, failures, gaps);
+    test_seed_report("  ");
     return failures == 0 ? 0 : 1;
 }

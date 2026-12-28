@@ -60,6 +60,8 @@ open CdsLink
 #audit Position.rowKind_spec
 #audit Position.first_packet_is_key_row
 #audit Position.era_mono
+#audit Position.index_lt
+#audit Position.era_of_block
 
 #audit Counter.counters_nodup
 #audit Counter.runs_ordered
@@ -118,6 +120,7 @@ open CdsLink
 #audit Delivery.fixed_rule_sound
 #audit Delivery.fixed_rule_K0_era
 
+#audit Carousel.slot_lt
 #audit Carousel.slotOfCounter_lt
 #audit Carousel.fragment_in_pass
 #audit Carousel.pass_slot_in_era
@@ -153,6 +156,16 @@ open CdsLink
 #audit Links.takes_invisible
 #audit Links.dated_within_two_slots
 #audit Links.keep_dk_margin_with_links
+
+#audit Store.power_loss_old_or_new
+#audit Store.write_reads_new
+#audit Store.never_below_done
+#audit Store.read_never_falls
+#audit Store.writes_spare_read_copy
+#audit Store.torn_fails_from_check_word
+#audit Store.half_written_can_go_back
+#audit Store.counters_nodup_with_store
+#audit Store.runs_ordered_with_store
 
 -- The guard (protocol version 10)
 open CdsLink.Guard

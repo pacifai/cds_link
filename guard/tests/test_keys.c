@@ -64,6 +64,7 @@ static void seeds_from(uint8_t seeds[EX_SEEDS_MAX][32], const unsigned *numbers,
 /** EK, CT and the era secret are the Python reference's for the same seeds; both ends reach the same secret. */
 static void test_exchange_matches_python(void)
 {
+    FIXED_INPUTS();   /* the answers are the Python reference's, for these inputs */
     static const unsigned keygen_seeds[] = { X10_KEYGEN_XS, X10_KEYGEN_D, X10_KEYGEN_Z, X10_KEYGEN_M_SE };
     static const unsigned encaps_seeds[] = { X10_ENCAPS_XS, X10_ENCAPS_M_EE, X10_ENCAPS_M_ES };
     static dk_t dk;
@@ -94,6 +95,7 @@ static void test_exchange_matches_python(void)
 /** The era secret needs each end's identity, both halves: with any one of them wrong, decapsulation gives another secret. */
 static void test_exchange_binds_identities(void)
 {
+    FIXED_INPUTS();   /* the answers are the Python reference's, for these inputs */
     static dk_t                dk;
     static exchange_identity_t wrong;
     static uint8_t             other_ek[MLKEM1024_EK_BYTES], other_dk[MLKEM1024_DK_BYTES];

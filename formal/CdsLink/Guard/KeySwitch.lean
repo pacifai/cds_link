@@ -212,7 +212,7 @@ theorem inv_step {s s' : St} (hs : Inv s) (h : Step s s') : Inv s' := by
       | some q =>
         have := hs.fresh_pend q.1 q.2 hq
         simp only [hq] at hp
-        split at hp <;> (simp at hp; omega)
+        split at hp <;> (simp only [Option.some.injEq, Prod.mk.injEq, Bool.true_eq] at hp; omega)
     · intro id hp
       cases hq : s.pend with
       | none => simp [hq] at hp
@@ -251,7 +251,7 @@ theorem inv_step {s s' : St} (hs : Inv s) (h : Step s s') : Inv s' := by
       | some q =>
         have := hs.armed_pend q.1 q.2 hq a ha
         simp only [hq] at hp
-        split at hp <;> (simp at hp; omega)
+        split at hp <;> (simp only [Option.some.injEq, Prod.mk.injEq, Bool.true_eq] at hp; omega)
   | switch id h =>
     obtain ⟨hnil, hnext⟩ := hs.pend_true id h
     have hid := hs.fresh_pend id true h

@@ -54,6 +54,7 @@
 #include "exchange.h"
 #include "session.h"
 
+#define TEST_INPUTS_FIXED 1   /* a benchmark measures the same work each run (test_seed.h) */
 #include "link_sim.h"
 
 #ifndef CRYPTO_BACKEND

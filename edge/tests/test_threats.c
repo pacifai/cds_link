@@ -264,16 +264,28 @@ static void hook_forge_header(void *ctx, node_t *to, const uint8_t *p, size_t si
 }
 
 typedef struct {
-    rng_t   *rng;
-    bool     corrupting;
-    unsigned n;
+    rng_t           *rng;
+    bool             corrupting;
+    unsigned         n;
+    const channel_t *ch;
+    uint64_t         block;
+    unsigned         in_block;
 } corrupt_ctx_t;
 
-/** 8 % of packets get one bit flipped anywhere, header included; or, in the control run, are dropped. */
+/**
+ * 8 % of packets get one bit flipped anywhere, header included; or, in the control run, are dropped.  Never
+ * more than r packets of one block, which is what the erasure code repairs (s_drop goes beyond it).
+ */
 static void hook_corrupt(void *ctx, node_t *to, const uint8_t *p, size_t size)
 {
-    corrupt_ctx_t *c = ctx;
-    if (rng_unit(c->rng) < 0.08) {
+    corrupt_ctx_t *c  = ctx;
+    pos_t          at = pos_of(c->ch, p);
+    if (at.block != c->block) {
+        c->block    = at.block;
+        c->in_block = 0;
+    }
+    if (c->in_block < c->ch->r && rng_unit(c->rng) < 0.08) {
+        c->in_block++;
         uint8_t  b[PACKET_BYTES_MAX_CHANNEL];
         uint32_t at = rng_below(c->rng, (uint32_t)size), bit = rng_below(c->rng, 8);
         if (c->corrupting) {
@@ -505,7 +517,7 @@ static void s_forge_header(link_mode_t mode)
 /* 5. Corrupting packets: exactly as good to the attacker as losing them. */
 static void s_corrupt(link_mode_t mode)
 {
-    rng_t    mr  = {0x5eed15};
+    rng_t    mr  = rng_stream(0x5eed15);
     size_t   n   = 40000;
     uint8_t *msg = random_message(&mr, n);
     uint64_t counts[2][5];
@@ -513,7 +525,7 @@ static void s_corrupt(link_mode_t mode)
     for (int corrupting = 1; corrupting >= 0; corrupting--) {
         sim_t *sim = sim_new(mode, 15);
         sim_key_up(sim);
-        corrupt_ctx_t c = {&sim->rng, corrupting, 0};
+        corrupt_ctx_t c = {&sim->rng, corrupting, 0, sim->external->peer.send_channel, UINT64_MAX, 0};
         node_feed(sim->external, msg, n);
         sim_run(sim, KEYED_TICKS, (adversary_t){hook_corrupt, &c}, NONE);
         sim_drain(sim, NONE, NONE);
@@ -526,7 +538,7 @@ static void s_corrupt(link_mode_t mode)
     }
     bool ok = counts[1][0] == 1 && counts[1][1] == 0 && memcmp(counts[0], counts[1], sizeof counts[0]) == 0;
     pass_fail("Corrupting packets", ok,
-              "%u single-bit corruptions (8 %%, header bytes included): none accepted; the receiver's accepted (%llu), "
+              "%u single-bit corruptions (8 %%, header bytes included, at most r of a block): none accepted; the receiver's accepted (%llu), "
               "recovered (%llu) and delivered counts equal a run that dropped those packets instead; FEC rebuilt every "
               "block, data intact, no block lost", n_cor, (unsigned long long)counts[1][2],
               (unsigned long long)counts[1][3]);
@@ -536,7 +548,7 @@ static void s_corrupt(link_mode_t mode)
 /* 6. Dropping packets: within the budget, and beyond it. */
 static void s_drop(link_mode_t mode)
 {
-    rng_t    mr  = {0x5eed16};
+    rng_t    mr  = rng_stream(0x5eed16);
     size_t   n   = 40000;
     uint8_t *msg = random_message(&mr, n);
     sim_t   *sim = sim_new(mode, 16);
@@ -574,7 +586,7 @@ static void s_drop(link_mode_t mode)
 /* 7. Replaying packets within a run. */
 static void s_replay_within(link_mode_t mode)
 {
-    rng_t      mr  = {0x5eed18};
+    rng_t      mr  = rng_stream(0x5eed18);
     size_t     n   = 40000;
     uint8_t   *msg = random_message(&mr, n);
     sim_t     *sim = sim_new(mode, 18);
@@ -601,7 +613,7 @@ static void s_replay_within(link_mode_t mode)
 /* 8. Reordering. */
 static void s_reorder(link_mode_t mode)
 {
-    rng_t          mr  = {0x5eed19};
+    rng_t          mr  = rng_stream(0x5eed19);
     size_t         n   = 40000;
     uint8_t       *msg = random_message(&mr, n);
     sim_t         *sim = sim_new(mode, 19);
@@ -728,7 +740,7 @@ static bool runs_two(sim_t *sim, void *ctx)
 /* 11. Replaying a recorded earlier run. */
 static void s_replay_old_run(link_mode_t mode)
 {
-    rng_t    mr  = {0x5eed22};
+    rng_t    mr  = rng_stream(0x5eed22);
     sim_t   *sim = sim_new(mode, 22);
     node_t  *enc = sim->enclave;
     sim_key_up(sim);
@@ -798,7 +810,7 @@ static bool key_and_dk_gone(sim_t *sim, void *ctx)
 /* 12. Recording now, decrypting later (forward secrecy). */
 static void s_forward_secrecy(link_mode_t mode)
 {
-    rng_t            mr  = {0x5eed23};
+    rng_t            mr  = rng_stream(0x5eed23);
     sim_t           *sim = sim_new(mode, 23);
     node_t          *enc = sim->enclave, *ext = sim->external;
     const channel_t *ch  = ext->peer.send_channel;
@@ -965,7 +977,7 @@ static void hook_capture(void *ctx, node_t *to, const uint8_t *p, size_t size)
 /* 14, 15. Stealing the pre-shared key: decryption, then impersonation (a spoofed new run). */
 static void s_stolen_psk(link_mode_t mode)
 {
-    rng_t            mr  = {0x5eed25};
+    rng_t            mr  = rng_stream(0x5eed25);
     sim_t           *sim = sim_new(mode, 25);
     node_t          *enc = sim->enclave, *ext = sim->external;
     const channel_t *ch  = ext->peer.send_channel;
@@ -1048,7 +1060,7 @@ static void s_stolen_psk(link_mode_t mode)
 /* 16. A peer restart recovers. */
 static void s_restart(link_mode_t mode)
 {
-    rng_t   mr  = {0x5eed26};
+    rng_t   mr  = rng_stream(0x5eed26);
     sim_t  *sim = sim_new(mode, 26);
     node_t *enc = sim->enclave;
     sim_run_until(sim, both_keyed, NULL, 10 * era_ticks(sim), 10, NONE, NONE);
@@ -1187,7 +1199,7 @@ static void s_stolen_identity(link_mode_t mode)
 /* 18. Key rows at public positions: targeted loss, with and without the era key held. */
 static void s_key_rows(link_mode_t mode)
 {
-    rng_t mr = {0x5eed28};
+    rng_t mr = rng_stream(0x5eed28);
 
     /* (a) The receiver holds the era key: every key row of half an era destroyed. */
     sim_t           *sim = sim_new(mode, 28);
@@ -1250,7 +1262,7 @@ static void s_key_rows(link_mode_t mode)
 /* 19. Loss detection: a half-delivered block is given up once the stream has moved on, not never. */
 static void s_loss_detection(link_mode_t mode)
 {
-    rng_t            mr  = {0x5eed30};
+    rng_t            mr  = rng_stream(0x5eed30);
     sim_t           *sim = sim_new(mode, 30);
     node_t          *enc = sim->enclave, *ext = sim->external;
     const channel_t *ch  = ext->peer.send_channel;
@@ -1313,7 +1325,7 @@ static void hook_hold_blocks(void *ctx, node_t *to, const uint8_t *p, size_t siz
 /* 20. Delaying the stream: late packets are still delivered. */
 static void s_delay(link_mode_t mode)
 {
-    rng_t            mr  = {0x5eed31};
+    rng_t            mr  = rng_stream(0x5eed31);
     sim_t           *sim = sim_new(mode, 31);
     node_t          *enc = sim->enclave, *ext = sim->external;
     const channel_t *ch  = ext->peer.send_channel;
@@ -1338,7 +1350,7 @@ static void s_delay(link_mode_t mode)
 /* 21. A quantum adversary who also has the pre-shared key: passive. */
 static void s_quantum_passive(link_mode_t mode)
 {
-    rng_t            mr  = {0x5eed32};
+    rng_t            mr  = rng_stream(0x5eed32);
     sim_t           *sim = sim_new(mode, 32);
     node_t          *enc = sim->enclave, *ext = sim->external;
     const channel_t *ch  = ext->peer.send_channel;
@@ -1419,7 +1431,7 @@ static bool ct_to_substitute(sim_t *sim, void *ctx)
 /* 22. A quantum adversary with the pre-shared key, active: posing as either end. */
 static void s_quantum_active(link_mode_t mode)
 {
-    rng_t            mr  = {0x5eed33};
+    rng_t            mr  = rng_stream(0x5eed33);
     sim_t           *sim = sim_new(mode, 33);
     node_t          *enc = sim->enclave, *ext = sim->external;
     const channel_t *ch  = ext->peer.send_channel;
@@ -1839,7 +1851,7 @@ static void s_silence(link_mode_t mode)
      * era, which came in ahead of it, opens that era's data.  (Wiping at every alarm by count once took that
      * key just after the era's first key row, and its data was lost.) */
     {
-        rng_t        mr  = {0x5eed56};
+        rng_t        mr  = rng_stream(0x5eed56);
         sim_t       *sim = sim_new(mode, 56);
         node_t      *enc = sim->enclave;
         size_t       n   = 100000, got0 = enc->got.len;
@@ -1862,7 +1874,7 @@ static void s_silence(link_mode_t mode)
 
     /* E: the control.  Genuine traffic with junk every 20 ms: no alarm, data intact. */
     {
-        rng_t    mr  = {0x5eed50};
+        rng_t    mr  = rng_stream(0x5eed50);
         sim_t   *sim = sim_new(mode, 54);
         node_t  *enc = sim->enclave;
         sim_key_up(sim);
@@ -1917,7 +1929,7 @@ static void s_engine_held(link_mode_t mode)
     char                each[128] = "";
     bool                ok        = true;
     for (unsigned v = 0; v < sizeof stalls / sizeof stalls[0]; v++) {
-        rng_t       mr  = {0x5eed60 + v};
+        rng_t       mr  = rng_stream(0x5eed60 + v);
         sim_t      *sim = sim_new(mode, 60 + v);
         node_t     *enc = sim->enclave, *ext = sim->external;
         receiver_t *rx  = &enc->peer.receiver;
@@ -2171,7 +2183,7 @@ static void *feed_thread(void *arg)
             off += n > 0 ? (size_t)n : 0;
         }
     } else {
-        rng_t   r = {0xfeed};
+        rng_t   r = rng_stream(0xfeed);
         uint8_t chunk[4096];
         while (!atomic_load(f->stop)) {
             rng_bytes(&r, chunk, sizeof chunk);
@@ -2420,7 +2432,7 @@ static int relay_open(relay_t *r, const channel_t *ch, uint16_t to_port, double 
     r->to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     r->ch     = ch;
     r->inject = inject;
-    r->rng.s  = seed;
+    r->rng    = rng_stream(seed);
     r->block  = UINT64_MAX;
     atomic_init(&r->stop, false);
     return r->in_fd >= 0 && r->out_fd >= 0 ? 0 : -1;
@@ -2429,7 +2441,7 @@ static int relay_open(relay_t *r, const channel_t *ch, uint16_t to_port, double 
 /* 28. A live attack on both directions at once. */
 static void live_attack(link_mode_t mode)
 {
-    rng_t    mr    = {0x11fe};
+    rng_t    mr    = rng_stream(0x11fe);
     size_t   n_f   = 300000, n_b = 30000;
     uint8_t *msg_f = random_message(&mr, n_f), *msg_b = random_message(&mr, n_b);
     relay_t *rf = calloc(1, sizeof *rf), *rb = calloc(1, sizeof *rb);
@@ -2678,6 +2690,7 @@ int main(int argc, char **argv)
         printf("\n  -> %d scenarios, %d unexpected failures, %d documented gaps%s\n", n_results, n_fail, n_gap,
                live ? "" : " (offline only: the two live scenarios were skipped)");
         fflush(stdout);
+        test_seed_report("  ");
         total_fail += n_fail;
     }
     return total_fail == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

@@ -17,7 +17,8 @@
 # channel and receives the forward one, the external the reverse.
 #
 # Needs a Python with numpy, cryptography and kyber-py.  Set PY to that
-# interpreter; it defaults to the venv the vectors were generated with.
+# interpreter.  Without PY it is python3 if that can load the reference,
+# else ~/.venvs/cds-vectors/bin/python3.
 set -e
 
 CDSLINK=${1:-./cdslink}
@@ -26,8 +27,15 @@ MODES=${*:-pq}
 for mode in $MODES; do
     case $mode in pq|classical) ;; *) echo "usage: $0 [PATH_TO_CDSLINK [pq|classical ...]]"; exit 2 ;; esac
 done
-PY=${PY:-$HOME/.venvs/cds-vectors/bin/python3}
 PY_REF=../../ref_python
+# Whether the interpreter $1 can load the reference (and so has the modules it needs).
+can_load() { (cd "$PY_REF" && "$1" -E -s -B -c 'import pipe_tool' >/dev/null 2>&1); }
+if [ -z "$PY" ]; then
+    PY=python3
+    if ! can_load "$PY" && can_load "$HOME/.venvs/cds-vectors/bin/python3"; then
+        PY=$HOME/.venvs/cds-vectors/bin/python3
+    fi
+fi
 SECRET="interop test passphrase"
 DEADLINE=${DEADLINE:-120}   # seconds a sending peer may take before the run is failed (a sender holds its
                             # data until the first era key is agreed, PROTOCOL-edge.md 4.1: normally ~2 s)
@@ -36,6 +44,11 @@ trap 'rm -rf "$TMP"; kill $(jobs -p) 2>/dev/null || true' EXIT
 
 if [ ! -x "$CDSLINK" ]; then echo "no cdslink at $CDSLINK (run: make cdslink)"; exit 2; fi
 if [ ! -f "$PY_REF/pipe_tool.py" ]; then echo "no $PY_REF/pipe_tool.py"; exit 2; fi
+if ! can_load "$PY"; then
+    echo "$PY cannot load $PY_REF/pipe_tool.py: it needs numpy, cryptography and kyber-py (set PY=...)"
+    (cd "$PY_REF" && "$PY" -E -s -B -c 'import pipe_tool' 2>&1 | tail -1) || true
+    exit 2
+fi
 
 # Test inputs: the forward run lasts about three eras at 2,000 pps, the backward one at 500 pps.
 head -c 3000000 /dev/urandom > "$TMP/fwd.bin"
